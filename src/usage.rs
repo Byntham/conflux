@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -143,12 +143,18 @@ pub fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) 
             continue;
         };
         let minutes = header(h, &format!("x-codex-{key}-window-minutes")).and_then(|v| v.parse::<i64>().ok());
+        let known = s.windows.iter().find(|w| w.key == key).and_then(|w| w.resets_at);
         let reset = header(h, &format!("x-codex-{key}-reset-at"))
             .and_then(parse_reset)
             .or_else(|| {
                 header(h, &format!("x-codex-{key}-reset-after-seconds"))
                     .and_then(|v| v.parse::<i64>().ok())
-                    .map(|secs| now + chrono::Duration::seconds(secs))
+                    .map(|secs| now + TimeDelta::seconds(secs))
+                    .map(|at| {
+                        known
+                            .filter(|k| *k > now && at > now && (*k - at).abs() < TimeDelta::seconds(10))
+                            .unwrap_or(at)
+                    })
             });
         s.upsert(Window {
             key: key.into(),

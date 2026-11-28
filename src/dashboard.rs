@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use base64::Engine;
@@ -19,9 +19,31 @@ const PAGE: &str = include_str!("dashboard.html");
 const FONT: &[u8] = include_bytes!("dashboard.woff2");
 const INSTALL_BASE: &str = "https://raw.githubusercontent.com/Byntham/conflux/main";
 
-pub async fn page() -> Response {
-    let page = PAGE.replace("__VERSION__", update::CURRENT);
-    ([(header::CACHE_CONTROL, "no-store")], Html(page)).into_response()
+type Asks = Query<BTreeMap<String, String>>;
+
+fn content_tag(body: &str) -> String {
+    format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(&Sha256::digest(body)[..12]))
+}
+
+fn unless_tag_seen(asked: &HeaderMap, tag: String, cache: &'static str, body: impl IntoResponse) -> Response {
+    let seen = asked
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|seen| seen.as_bytes() == tag.as_bytes());
+    let named = [(header::ETAG, tag), (header::CACHE_CONTROL, cache.into())];
+    if seen {
+        return (StatusCode::NOT_MODIFIED, named).into_response();
+    }
+    (named, body).into_response()
+}
+
+pub async fn page(headers: HeaderMap) -> Response {
+    static SERVED: OnceLock<(String, String)> = OnceLock::new();
+    let (page, tag) = SERVED.get_or_init(|| {
+        let page = PAGE.replace("__VERSION__", update::CURRENT);
+        let tag = content_tag(&page);
+        (page, tag)
+    });
+    unless_tag_seen(&headers, tag.clone(), "no-cache", Html(page.as_str()))
 }
 
 pub async fn font() -> Response {
@@ -77,20 +99,19 @@ async fn admitted(app: &App, from: SocketAddr) -> Result<Caller, ApiError> {
 
 fn unless_already_seen(asked: &HeaderMap, body: &Value) -> Response {
     let text = body.to_string();
-    let tag = format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(&Sha256::digest(&text)[..12]));
-    let named = [(header::ETAG, tag.clone()), (header::CACHE_CONTROL, "no-store".into())];
-    if asked
-        .get(header::IF_NONE_MATCH)
-        .is_some_and(|seen| seen.as_bytes() == tag.as_bytes())
-    {
-        return (StatusCode::NOT_MODIFIED, named).into_response();
-    }
-    (named, [(header::CONTENT_TYPE, "application/json")], text).into_response()
+    let tag = content_tag(&text);
+    unless_tag_seen(
+        asked,
+        tag,
+        "no-store",
+        ([(header::CONTENT_TYPE, "application/json")], text),
+    )
 }
 
 pub async fn data(
     State(app): State<Arc<App>>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
+    Query(asks): Asks,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
@@ -125,15 +146,17 @@ pub async fn data(
             m.outdated &= m.role != "hub";
         }
     }
-    let core = json!({
+    let mut core = json!({
         "hub": { "name": name, "port": app.cfg.port, "version": update::CURRENT, "state": state },
         "guest": !owner,
         "latest_version": app.updater.latest(),
         "accounts": accounts,
         "machines": machines,
-        "usage_written_at": owner.then(|| app.requests.ledger().written_at()).flatten(),
         "add_machine": owner.then(|| add_machine(&name)),
     });
+    if asks.get("usage").is_some_and(|v| v == "1") {
+        core["usage_written_at"] = json!(owner.then(|| app.requests.ledger().written_at()).flatten());
+    }
     Ok(unless_already_seen(&headers, &core))
 }
 
@@ -148,8 +171,14 @@ pub async fn history(
     Ok(unless_already_seen(&headers, &json!({ "usage_history": history })))
 }
 
-pub async fn requests(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let log = json!({ "requests": app.requests.recent(), "requests_hour": app.requests.last_hour() });
+pub async fn requests(State(app): State<Arc<App>>, Query(asks): Asks, headers: HeaderMap) -> Response {
+    let changes = app.requests.changes(asks.get("after").map(String::as_str));
+    let log = json!({
+        "requests": changes.requests,
+        "cursor": changes.cursor,
+        "full": changes.full,
+        "requests_hour": app.requests.last_hour(),
+    });
     unless_already_seen(&headers, &log)
 }
 

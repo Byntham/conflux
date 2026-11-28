@@ -760,7 +760,7 @@
     </div>
     <main>
       <div id="connection" class="alerts" hidden></div>
-      <div id="unavailable" hidden><div class="page-head"><div><h1 id="down-title"></h1></div></div><div class="unavailable"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><strong id="unavailable-title">Can't reach the hub</strong><span id="unavailable-detail">Retrying every second.</span></div></div>
+      <div id="unavailable" hidden><div class="page-head"><div><h1 id="down-title"></h1></div></div><div class="unavailable"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><strong id="unavailable-title">Can't reach the hub</strong><span id="unavailable-detail">Retrying every few seconds.</span></div></div>
 
       <section id="view-overview" hidden>
         <div class="page-head">
@@ -888,16 +888,24 @@ const HOUR_MS = 3600000;
 const REQUEST_ROWS = 100;
 const STALE_USAGE_MS = 30 * 60000;
 const PAGE_VERSION = "__VERSION__";
-const POLL_MS = 1000;
+const POLL_MS = 3000;
+const REQUESTS_POLL_MS = 1000;
 const POLL_TIMEOUT_MS = 10000;
+const REQUESTS_KEPT = 500;
 const DASHBOARD = "/conflux/api/dashboard";
 const SECTIONS = { overview: `${DASHBOARD}/history`, requests: `${DASHBOARD}/requests` };
+const SECTION_EVERY_MS = { overview: 60000, requests: 0 };
 const SECTION_PARTS = { overview: ["pool"], requests: ["requests-sub", "stats", "chart-key", "chart", "request-log"] };
+const WRITE_UNKNOWN = Symbol("write unknown");
 const seen = new Map();
 const rendered = new Map();
 let latest = null;
 let core = null;
 let section = {};
+let sectionAnswer = null;
+let sectionDueAt = 0;
+let requestRows = new Map();
+let requestCursor = null;
 let refreshing = null;
 let hubClockAhead = 0;
 let requestFilter = "all";
@@ -938,9 +946,10 @@ async function api(method, path, body) {
   }));
 }
 
-async function unlessSeen(path) {
+async function unlessSeen(url) {
+  const path = url.split("?")[0];
   const known = seen.get(path);
-  const res = await fetch(path, { headers: known ? { "if-none-match": known.tag } : {}, signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+  const res = await fetch(url, { headers: known ? { "if-none-match": known.tag } : {}, signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
   const hubClock = Date.parse(res.headers.get("date"));
   if (hubClock) hubClockAhead = hubClock - Date.now();
   if (res.status === 304 && known) return known.data;
@@ -970,6 +979,8 @@ function ago(iso) {
   if (s < 86400) return `${Math.floor(s / 3600)}h\u00a0ago`;
   return `${Math.floor(s / 86400)}d\u00a0ago`;
 }
+
+const minutesAgo = (iso) => (Date.now() - new Date(iso) < 60000 ? "under 1m\u00a0ago" : ago(iso));
 
 function windowName(w) {
   if (w.key === "five_hour") return "5 hour";
@@ -1904,7 +1915,7 @@ function drawPoolTip() {
 }
 
 const USAGE_REFRESH_MS = 60000;
-const USAGE_MIN_GAP_MS = 10000;
+const USAGE_MIN_GAP_MS = 30000;
 const USAGE_DAYS = { "7d": 7, "30d": 30, "90d": 90 };
 const USAGE_TYPES = [["input", "Input"], ["cache_read", "Cache read"], ["cache_write", "Cache write"], ["output", "Output"], ["fast", "Fast mode"]];
 const compact = new Intl.NumberFormat("en", { notation: "compact", minimumSignificantDigits: 3, maximumSignificantDigits: 3 });
@@ -1987,7 +1998,7 @@ async function loadUsage(background = false) {
   if (!background) usagePending = null;
   const token = ++usageToken;
   usageLoadedAt = performance.now();
-  usageWrittenAt = latest?.usage_written_at ?? null;
+  usageWrittenAt = latest && "usage_written_at" in latest ? latest.usage_written_at : WRITE_UNKNOWN;
   if (!background) $("usage-body").classList.add("loading");
   if (!usage && !background) setHtml("usage-body", `<div class="card empty">Loading usage…</div>`);
   const range = usageRange;
@@ -2331,9 +2342,9 @@ function setConnection(ok, message, refused = false) {
   $("unavailable").hidden = ok || Boolean(latest);
   $("down-title").textContent = titleCase(currentView());
   setHtml("unavailable-title", refused ? masked(detail) : "Can't reach the hub");
-  $("unavailable-detail").textContent = refused ? "This page fills in once you're approved." : "Retrying every second.";
+  $("unavailable-detail").textContent = refused ? "This page fills in once you're approved." : "Retrying every few seconds.";
   if (!latest) $("hub-line").textContent = ok ? "" : "Waiting for the hub";
-  setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">Can't reach the hub</div><div class="alert-detail">${masked(detail)}. Showing the last data received, retrying every second.</div></div></div>`);
+  setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">Can't reach the hub</div><div class="alert-detail">${masked(detail)}. Showing the last data received, retrying every few seconds.</div></div></div>`);
 }
 
 function currentView() {
@@ -2362,11 +2373,26 @@ function render(d) {
 
 let movingTo = null;
 
+function mergeRequests(answer) {
+  if (answer.full) requestRows = new Map();
+  for (const r of answer.requests) requestRows.set(r.id, r);
+  const requests = [...requestRows.values()].sort((a, b) => b.id - a.id).slice(0, REQUESTS_KEPT);
+  requestRows = new Map(requests.map((r) => [r.id, r]));
+  requestCursor = answer.cursor;
+  return { requests, requests_hour: answer.requests_hour };
+}
+
+function sectionUrl(view) {
+  if (view !== "requests" || !requestCursor) return SECTIONS[view];
+  return `${SECTIONS.requests}?${qs({ after: requestCursor })}`;
+}
+
 async function load() {
   if (document.hidden) return;
+  const onUsage = !$("view-usage").hidden;
   let fresh;
   try {
-    fresh = await unlessSeen(DASHBOARD);
+    fresh = await unlessSeen(onUsage ? `${DASHBOARD}?usage=1` : DASHBOARD);
   } catch (e) {
     setConnection(false, e.message, e.status === 403);
     const moved = e.message.match(/the hub moved to (\S+?)\.\s/);
@@ -2384,21 +2410,28 @@ async function load() {
   render({ ...core, ...section });
   if (first) setConnection(true);
   let failed = null;
-  if (SECTIONS[view] && !document.hidden) {
+  if (SECTIONS[view] && !document.hidden && performance.now() >= sectionDueAt) {
     try {
-      const fetched = await unlessSeen(SECTIONS[view]);
-      if (currentView() === view && fetched !== section) {
-        section = fetched;
-        render({ ...core, ...section });
+      const fetched = await unlessSeen(sectionUrl(view));
+      if (currentView() === view) {
+        sectionDueAt = performance.now() + SECTION_EVERY_MS[view];
+        if (fetched !== sectionAnswer) {
+          sectionAnswer = fetched;
+          section = view === "requests" ? mergeRequests(fetched) : fetched;
+          render({ ...core, ...section });
+        }
       }
     } catch (e) {
       if (currentView() === view) failed = e;
     }
   }
   setConnection(!failed, failed?.message);
+  if (!onUsage || $("view-usage").hidden || document.hidden) return;
+  const written = core.usage_written_at ?? null;
+  if (usageWrittenAt === WRITE_UNKNOWN) usageWrittenAt = written;
   const since = performance.now() - usageLoadedAt;
-  const stale = since > USAGE_REFRESH_MS || ((since > USAGE_MIN_GAP_MS || !usage) && (core.usage_written_at ?? null) !== usageWrittenAt);
-  if (!$("view-usage").hidden && !document.hidden && stale) loadUsage(true);
+  const stale = since > USAGE_REFRESH_MS || ((since > USAGE_MIN_GAP_MS || !usage) && written !== usageWrittenAt);
+  if (stale) loadUsage(true);
 }
 
 function refresh() {
@@ -2658,7 +2691,7 @@ function accountMenu(a) {
     : "";
   const usage = a.needs_login
     ? `<button role="menuitem" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button><hr>`
-    : `<button role="menuitem" data-act="usage" data-id="${id}">Check usage now${a.usage.updated_at ? `<span class="menu-sub">Checked ${esc(ago(a.usage.updated_at))}</span>` : ""}</button><hr>`;
+    : `<button role="menuitem" data-act="usage" data-id="${id}">Check usage now${a.usage.updated_at ? `<span class="menu-sub">Checked ${esc(minutesAgo(a.usage.updated_at))}</span>` : ""}</button><hr>`;
   return `${usage}${overage}<button role="menuitem" data-act="toggle" data-id="${id}" data-on="${!a.enabled}">${a.enabled ? "Disable account" : "Enable account"}</button><hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" data-name="${esc(a.email || a.id)}" data-kind="${esc(accountKind(a))}">Remove account</button>`;
 }
 
@@ -2886,9 +2919,11 @@ $("modal").addEventListener("close", () => clearInterval(loginTimer));
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {
   section = {};
+  sectionAnswer = null;
+  sectionDueAt = 0;
   if (core) latest = { ...core };
   showView();
-  refresh();
+  poll();
 });
 let usageWidth = window.innerWidth;
 window.addEventListener("resize", () => {
@@ -3041,7 +3076,7 @@ async function poll() {
     await refresh();
   } finally {
     clearTimeout(pollTimer);
-    if (!document.hidden) pollTimer = setTimeout(poll, POLL_MS);
+    if (!document.hidden) pollTimer = setTimeout(poll, currentView() === "requests" ? REQUESTS_POLL_MS : POLL_MS);
   }
 }
 

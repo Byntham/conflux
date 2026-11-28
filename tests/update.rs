@@ -258,6 +258,7 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
     })
     .await;
 
+    let old_log: Value = reqwest::get(&request_log).await.unwrap().json().await.unwrap();
     let asked: Value = http
         .post(format!("{base}/conflux/api/update"))
         .json(&json!({}))
@@ -273,6 +274,34 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
     })
     .await;
     hub.later_pids.push(new_pid);
+    let ids = |log: &Value| -> Vec<Value> {
+        log["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect()
+    };
+    let old_ids = ids(&old_log);
+    assert!(!old_ids.is_empty());
+    let (old_epoch, _) = old_log["cursor"].as_str().unwrap().split_once('.').unwrap();
+    for cursor in [
+        old_log["cursor"].as_str().unwrap().to_string(),
+        format!("{old_epoch}.0"),
+    ] {
+        let resumed: Value = reqwest::get(format!("{request_log}?after={cursor}"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            resumed["full"], true,
+            "a page that read the old hub's log gets the new hub's whole log, because the new hub counts changes from zero: {cursor}"
+        );
+        let new_ids = ids(&resumed);
+        assert!(old_ids.iter().all(|id| new_ids.contains(id)), "{old_ids:?} {new_ids:?}");
+    }
 
     for _ in 0..5 {
         assert!(

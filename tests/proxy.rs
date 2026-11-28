@@ -957,8 +957,25 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     };
     let dashboard = || async { read("").await.0 };
     let request_log = || async { read("/requests").await.0 };
+    let log_after = |cursor: &serde_json::Value| {
+        let url = format!(
+            "{}/conflux/api/dashboard/requests?after={}",
+            h.base,
+            cursor.as_str().unwrap()
+        );
+        let http = h.http.clone();
+        async move {
+            http.get(url)
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap()
+        }
+    };
     let (idle, seen) = read("").await;
-    assert!(idle["usage_written_at"].is_null());
+    assert!(read("?usage=1").await.0["usage_written_at"].is_null());
     assert!(
         idle["requests"].is_null() && idle["usage_history"].is_null(),
         "the page every client polls leaves out the request log and the quota history"
@@ -985,8 +1002,11 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         .await
         .unwrap();
     let mut streaming = serde_json::Value::Null;
+    let mut cursor = serde_json::Value::Null;
     for _ in 0..80 {
-        streaming = request_log().await["requests"][0].clone();
+        let log = request_log().await;
+        assert_eq!(log["full"], true);
+        (streaming, cursor) = (log["requests"][0].clone(), log["cursor"].clone());
         if streaming["usage"]["cache_read"] == 900 {
             break;
         }
@@ -999,16 +1019,18 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     assert_eq!(streaming["streaming"], true);
     assert_eq!(r.text().await.unwrap(), sse);
 
-    let page = h
+    let page = h.http.get(format!("{}/", h.base)).send().await.unwrap();
+    assert_eq!(page.headers()["cache-control"], "no-cache");
+    let page_tag = page.headers()["etag"].clone();
+    assert!(page.text().await.unwrap().contains("<title>conflux</title>"));
+    let reload = h
         .http
         .get(format!("{}/", h.base))
+        .header("if-none-match", &page_tag)
         .send()
         .await
-        .unwrap()
-        .text()
-        .await
         .unwrap();
-    assert!(page.contains("<title>conflux</title>"));
+    assert_eq!(reload.status(), 304, "a reload of the same build skips the page");
 
     let mut record = serde_json::Value::Null;
     for _ in 0..40 {
@@ -1025,6 +1047,19 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     assert_eq!(record["usage"]["cache_write_1h"], 15);
     assert_eq!(record["usage"]["speed"], "fast");
     assert_eq!(record["usage"]["output"], 44);
+    let since_streaming = log_after(&cursor).await;
+    assert_eq!(since_streaming["full"], false);
+    assert_eq!(
+        since_streaming["requests"],
+        json!([record]),
+        "a page that saw the row streaming gets only that row again once it finishes"
+    );
+    let quiet = log_after(&since_streaming["cursor"]).await;
+    assert_eq!(
+        (&quiet["full"], &quiet["requests"]),
+        (&json!(false), &json!([])),
+        "rows the page already has are not sent again"
+    );
     let changed = ask("").header("if-none-match", &seen).send().await.unwrap();
     assert_eq!(changed.status(), 200, "a changed dashboard is sent again");
     let changed: serde_json::Value = changed.json().await.unwrap();
@@ -1055,7 +1090,11 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         "the first write of a day deletes files past retention"
     );
     assert!(kept.exists());
-    assert!(dashboard().await["usage_written_at"].is_i64());
+    assert!(read("?usage=1").await.0["usage_written_at"].is_i64());
+    assert!(
+        dashboard().await.get("usage_written_at").is_none(),
+        "only the Usage view asks when the ledger changed, so a ledger write leaves other pollers' tag alone"
+    );
 
     h.add(Provider::Grok, "g").await;
     let incomplete = json!({"type": "response.incomplete", "response": {"service_tier": "priority", "usage": {
@@ -1172,6 +1211,7 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         latency_ms: 1,
         usage: Default::default(),
         streaming: false,
+        revision: 0,
     };
     h.app.requests.add(logged(chrono::Duration::minutes(90)));
     let mut edge_of_hour = logged(chrono::Duration::seconds(3599));
@@ -1182,6 +1222,31 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     }
     let v = request_log().await;
     assert_eq!(v["requests"].as_array().unwrap().len(), 500);
+    let newest = h.app.requests.add(logged(chrono::Duration::minutes(1))).id;
+    let since_full = log_after(&v["cursor"]).await;
+    assert_eq!(since_full["full"], false);
+    let ids: Vec<_> = since_full["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["id"])
+        .collect();
+    assert_eq!(
+        ids,
+        [&json!(newest)],
+        "a page polls for the rows added since its last answer"
+    );
+    let (epoch, revision) = v["cursor"].as_str().unwrap().split_once('.').unwrap();
+    let other_hub = json!(format!("{}.{revision}", epoch.parse::<u64>().unwrap().wrapping_add(1)));
+    let ahead = json!(format!("{epoch}.{}", revision.parse::<u64>().unwrap() + 10_000));
+    for cursor in [other_hub, ahead] {
+        let reset = log_after(&cursor).await;
+        assert_eq!(
+            (&reset["full"], reset["requests"].as_array().unwrap().len()),
+            (&json!(true), 500),
+            "a cursor from another hub gets the whole log, so the page replaces its rows: {cursor}"
+        );
+    }
     let hour = &v["requests_hour"];
     let bars: u64 = hour["minutes"]
         .as_array()
