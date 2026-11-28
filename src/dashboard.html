@@ -35,7 +35,7 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body:not(.loaded) main section { display: none; }
-  body.guest :is([data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-view="requests"], [data-view="usage"], [data-view="threads"], .panels) { display: none !important; }
+  body.guest :is([data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-view="requests"], [data-view="usage"], [data-view="threads"], .panels) { display: none !important; }
   html { -webkit-text-size-adjust: 100%; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scrollbar-gutter: stable; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter Variable", Inter, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
   svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
@@ -1015,7 +1015,7 @@ function renderAlerts(d) {
   const rows = [];
   const moving = d.hub.state && d.hub.state.state === "moving";
   $("hub-alert").hidden = !moving;
-  setHtml("hub-alert", moving ? `<div class="alert-row warn" role="status">${icon("alert")}<div class="alert-text"><div class="alert-title">The hub is moving to ${masked(d.hub.state.hub)}</div><div class="alert-detail">Requests are paused until it finishes.</div></div><button class="btn" data-cancel-move>Cancel</button></div>` : "");
+  setHtml("hub-alert", moving ? `<div class="alert-row warn" role="status">${icon("alert")}<div class="alert-text"><div class="alert-title">The hub is moving${d.hub.state.hub ? ` to ${masked(d.hub.state.hub)}` : ""}</div><div class="alert-detail">Requests are paused until it finishes.</div></div><button class="btn" data-cancel-move>Cancel</button></div>` : "");
   for (const a of d.accounts.filter((x) => x.needs_login)) {
     rows.push(`<div class="alert-row">${icon("alert")}<div class="alert-text"><div class="alert-title">${esc(accountKind(a))} account needs a new login</div><div class="alert-detail">${breakableEmail(mask(a.email || a.id))}</div></div>${loginButton(a, true)}</div>`);
   }
