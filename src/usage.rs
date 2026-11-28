@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone, Timelike, Utc};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -93,7 +93,9 @@ fn parse_reset(raw: &str) -> Option<DateTime<Utc>> {
         let secs = if n > 1e12 { n / 1000.0 } else { n };
         return Utc.timestamp_opt(secs as i64, 0).single();
     }
-    DateTime::parse_from_rfc3339(raw).ok().map(|d| d.with_timezone(&Utc))
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .and_then(|d| d.with_timezone(&Utc).with_nanosecond(0))
 }
 
 fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {

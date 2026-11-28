@@ -1642,11 +1642,21 @@ async fn a_healthy_poll_clears_the_overage_flag() {
         Reply::Json(
             200,
             vec![],
-            json!({"five_hour": {"utilization": 3.0}, "seven_day": {"utilization": 9.0}}).to_string(),
+            json!({"five_hour": {"utilization": 3.0, "resets_at": "2030-01-01T00:00:00.174582+00:00"}, "seven_day": {"utilization": 9.0}}).to_string(),
         ),
     );
     h.app.usage.poll(&h.app.store.get(&id).unwrap()).await.unwrap();
     assert!(!h.app.usage.get(&id).overage_in_use);
+    let polled = h.app.usage.get(&id).windows[0].resets_at;
+    let mut headers = http::HeaderMap::new();
+    headers.insert("anthropic-ratelimit-unified-5h-utilization", "0.03".parse().unwrap());
+    headers.insert("anthropic-ratelimit-unified-5h-reset", "1893456000".parse().unwrap());
+    h.app.usage.observe_headers(&id, Provider::Claude, &headers);
+    assert_eq!(
+        h.app.usage.get(&id).windows[0].resets_at,
+        polled,
+        "the usage endpoint's fractional reset and the headers' whole-second reset are the same, so the dashboard's tag holds"
+    );
 }
 
 #[tokio::test]
