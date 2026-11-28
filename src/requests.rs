@@ -64,12 +64,33 @@ pub struct RequestRecord {
     pub usage: TokenUsage,
     #[serde(default)]
     pub streaming: bool,
+    #[serde(skip)]
+    pub revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct LogEpoch(u64);
+
+impl Default for LogEpoch {
+    fn default() -> Self {
+        Self(rand::random())
+    }
+}
+
+pub struct RequestChanges {
+    pub requests: Vec<RequestRecord>,
+    pub cursor: String,
+    pub full: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct LogState {
     next_id: u64,
     records: VecDeque<RequestRecord>,
+    #[serde(skip)]
+    epoch: LogEpoch,
+    #[serde(skip)]
+    revision: u64,
     #[serde(skip)]
     carried_over: u64,
     #[serde(default)]
@@ -83,7 +104,9 @@ struct LogState {
 impl LogState {
     fn push(&mut self, mut r: RequestRecord) -> u64 {
         self.next_id += 1;
+        self.revision += 1;
         r.id = self.next_id;
+        r.revision = self.revision;
         self.records.push_back(r);
         let hour_ago = Utc::now() - HOUR;
         while self.records.len() > MAX_RECORDS
@@ -99,6 +122,8 @@ impl LogState {
     fn change(&mut self, id: u64, change: impl FnOnce(&mut RequestRecord)) {
         if let Some(r) = self.records.iter_mut().rev().find(|r| r.id == id) {
             change(r);
+            self.revision += 1;
+            r.revision = self.revision;
             self.tell_successor(id);
         }
     }
@@ -197,8 +222,29 @@ impl RequestLog {
     }
 
     pub fn recent(&self) -> Vec<RequestRecord> {
+        self.changes(None).requests
+    }
+
+    pub fn changes(&self, cursor: Option<&str>) -> RequestChanges {
         let st = self.state.lock().unwrap();
-        st.records.iter().rev().take(RECENT_ROWS).cloned().collect()
+        let since = cursor
+            .and_then(|c| c.split_once('.'))
+            .and_then(|(epoch, revision)| Some((epoch.parse().ok()?, revision.parse::<u64>().ok()?)))
+            .filter(|&(epoch, revision)| LogEpoch(epoch) == st.epoch && revision <= st.revision)
+            .map(|(_, revision)| revision);
+        let requests = st
+            .records
+            .iter()
+            .rev()
+            .take(RECENT_ROWS)
+            .filter(|r| since.is_none_or(|since| r.revision > since))
+            .cloned()
+            .collect();
+        RequestChanges {
+            requests,
+            cursor: format!("{}.{}", st.epoch.0, st.revision),
+            full: since.is_none(),
+        }
     }
 
     pub fn cache_hit(&self, account: &str) -> Option<u64> {
@@ -651,6 +697,7 @@ mod tests {
             latency_ms: 1,
             usage: TokenUsage::default(),
             streaming: false,
+            revision: 0,
         };
         let first = log.add(rec("first")).id;
         log.set_usage(

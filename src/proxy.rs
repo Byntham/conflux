@@ -542,6 +542,7 @@ pub fn log_attempt(
         latency_ms: started.elapsed().as_millis() as u64,
         usage: TokenUsage::default(),
         streaming: status < 400,
+        revision: 0,
     })
 }
 

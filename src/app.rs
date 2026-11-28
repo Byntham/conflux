@@ -397,9 +397,9 @@ impl App {
             .route("/conflux/api/dashboard/history", get(dashboard::history))
             .route("/conflux/api/status", get(api::status))
             .merge(owner_only)
+            .merge(t3)
             .layer(CompressionLayer::new());
         axum::Router::new()
-            .merge(t3)
             .merge(compressed)
             .merge(proxied)
             .route("/conflux/move/commit", post(hubmove::commit))

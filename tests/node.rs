@@ -115,6 +115,18 @@ async fn request_flows_through_node_and_hub() {
         304,
         "an unchanged dashboard is not sent again through the node"
     );
+    let usage_view: Value = unpacked
+        .get(format!("{}/conflux/api/dashboard?usage=1", n.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        usage_view["usage_written_at"].is_i64(),
+        "the node passes the Usage view's question on to the hub: {usage_view}"
+    );
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone, Timelike, Utc};
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -93,7 +93,9 @@ fn parse_reset(raw: &str) -> Option<DateTime<Utc>> {
         let secs = if n > 1e12 { n / 1000.0 } else { n };
         return Utc.timestamp_opt(secs as i64, 0).single();
     }
-    DateTime::parse_from_rfc3339(raw).ok().map(|d| d.with_timezone(&Utc))
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .and_then(|d| d.with_timezone(&Utc).with_nanosecond(0))
 }
 
 fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -143,12 +145,18 @@ pub fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) 
             continue;
         };
         let minutes = header(h, &format!("x-codex-{key}-window-minutes")).and_then(|v| v.parse::<i64>().ok());
+        let known = s.windows.iter().find(|w| w.key == key).and_then(|w| w.resets_at);
         let reset = header(h, &format!("x-codex-{key}-reset-at"))
             .and_then(parse_reset)
             .or_else(|| {
                 header(h, &format!("x-codex-{key}-reset-after-seconds"))
                     .and_then(|v| v.parse::<i64>().ok())
-                    .map(|secs| now + chrono::Duration::seconds(secs))
+                    .map(|secs| now + TimeDelta::seconds(secs))
+                    .map(|at| {
+                        known
+                            .filter(|k| *k > now && at > now && (*k - at).abs() < TimeDelta::seconds(10))
+                            .unwrap_or(at)
+                    })
             });
         s.upsert(Window {
             key: key.into(),

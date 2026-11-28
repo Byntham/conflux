@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use chrono::{DurationRound, TimeDelta};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,6 +17,7 @@ use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
 use crate::machines;
 use crate::oauth::{self, DevicePoll, DeviceToken, Pkce};
+use crate::usage::Snapshot;
 use crate::{dashboard, setup, update};
 
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
@@ -96,8 +98,15 @@ pub struct AccountView {
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub billing_blocked: Option<String>,
     pub cooldowns: Vec<crate::router::Cooldown>,
-    pub usage: crate::usage::Snapshot,
+    pub usage: Snapshot,
     pub cache_hit: Option<u64>,
+}
+
+fn to_the_minute(mut usage: Snapshot) -> Snapshot {
+    usage.updated_at = usage
+        .updated_at
+        .map(|at| at.duration_trunc(TimeDelta::minutes(1)).unwrap_or(at));
+    usage
 }
 
 pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
@@ -120,7 +129,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         expires_at: c.grant.expires_at,
         billing_blocked: app.router.billing_blocked(&e.id),
         cooldowns: app.router.cooldowns(&e.id),
-        usage: app.usage.get(&e.id),
+        usage: to_the_minute(app.usage.get(&e.id)),
         cache_hit: None,
     }
 }

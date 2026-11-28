@@ -52,22 +52,38 @@ async fn relays_frames_with_account_auth_and_beta() {
         let frame = json!({"type": "response.create", "model": model, "prompt_cache_key": key, "input": []});
         Message::Text(frame.to_string().into())
     };
+    let dashboard_tag = || async {
+        let r = h
+            .http
+            .get(format!("{}/conflux/api/dashboard", h.base))
+            .send()
+            .await
+            .unwrap();
+        r.headers()["etag"].clone()
+    };
     let nested_key = json!({"type": "response.create", "response": {"model": "gpt-6.1-sol", "prompt_cache_key": "k1"}});
     ws.send(Message::Text(nested_key.to_string().into())).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "codex.rate_limits");
     let done = next_json(&mut ws).await.unwrap();
     assert_eq!(done["response"]["token"], "at-c");
+    let mut tags = vec![dashboard_tag().await];
 
     ws.send(keyed("gpt-6.2-sol", "k2")).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["id"], "resp_at-c_2");
     while next_json(&mut ws).await.unwrap()["type"] != "response.completed" {}
+    tags.push(dashboard_tag().await);
     let nested = json!({"type": "response.create", "model": 5, "response": {"model": "gpt-6.2-astra"}});
     ws.send(Message::Binary(nested.to_string().into_bytes().into()))
         .await
         .unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["id"], "resp_at-c_3");
     while next_json(&mut ws).await.unwrap()["type"] != "response.completed" {}
+    tags.push(dashboard_tag().await);
+    assert!(
+        tags.windows(2).any(|pair| pair[0] == pair[1]),
+        "turns that leave the quota alone keep the dashboard's tag, so pollers get a 304: {tags:?}"
+    );
     let now = chrono::Utc::now();
     let kept: Vec<_> = h
         .app
@@ -104,6 +120,35 @@ async fn relays_frames_with_account_auth_and_beta() {
 
     let snap = h.app.usage.get(&id);
     assert_eq!(snap.windows[0].used_pct, 33.0);
+    let report = |after: &'static str| {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-codex-primary-used-percent", http::HeaderValue::from_static("33"));
+        headers.insert(
+            "x-codex-primary-reset-after-seconds",
+            http::HeaderValue::from_static(after),
+        );
+        h.app.usage.observe_headers(&id, Provider::Codex, &headers);
+        h.app.usage.get(&id).windows[0].resets_at.unwrap()
+    };
+    let known = snap.windows[0].resets_at.unwrap();
+    assert_eq!(
+        report("101"),
+        known,
+        "a second of drift in the countdown keeps the known reset"
+    );
+    assert!(
+        report("7200") > known + chrono::Duration::hours(1),
+        "a new window replaces it"
+    );
+    report("0");
+    assert!(
+        report("5") > chrono::Utc::now(),
+        "a reset that already passed gives way to a new one even when they are close"
+    );
+    assert!(
+        report("0") <= chrono::Utc::now(),
+        "a reset that is due now replaces a future one even when they are close"
+    );
 
     let mut ws = open(&h, &[("session_id", "s1")]).await.unwrap();
     for key in ["k3", "k4"] {

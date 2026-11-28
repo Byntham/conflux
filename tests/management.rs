@@ -61,6 +61,17 @@ async fn auth_files_match_what_t3_decodes() {
         .json()
         .await
         .unwrap();
+    let packed = reqwest::Client::builder()
+        .no_gzip()
+        .build()
+        .unwrap()
+        .get(format!("{}/v0/management/auth-files", h.base))
+        .header("authorization", key(&h))
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(packed.headers()["content-encoding"], "gzip");
     let files = v["files"].as_array().unwrap();
     assert_eq!(files.len(), 3);
     let g = files.iter().find(|f| f["id"] == grok.as_str()).unwrap();
