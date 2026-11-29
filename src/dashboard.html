@@ -633,7 +633,7 @@
     #menu button { min-height: 44px; }
     .nav { flex: 1; flex-direction: row; justify-content: space-around; }
     .nav a { flex: 1; flex-direction: column; gap: 1px; padding: 9px 2px 7px; font-size: 12.5px; }
-    .nav a:hover { background: none; }
+    .nav a:is(:hover, [aria-current="page"]) { background: none; }
     .nav a[aria-current="page"]::before { left: 22%; right: 22%; top: -1px; bottom: auto; width: auto; height: 3px; border-radius: 0 0 2px 2px; }
     .nav a svg { width: 19px; height: 19px; }
     .nav .count { display: none; }
