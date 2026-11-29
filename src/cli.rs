@@ -14,6 +14,12 @@ use crate::{app, hubmove, link, node, service, supervisor};
 #[command(
     name = "conflux",
     version,
+    disable_version_flag = true,
+    arg = clap::Arg::new("version")
+        .short('v')
+        .long("version")
+        .action(clap::ArgAction::Version)
+        .help("Print version"),
     max_term_width = 100,
     after_help = "Account commands work from any machine. A node passes them to the hub.\n\
                   Run `conflux help <command>` for details.\n\
