@@ -1,10 +1,13 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::accounts::{AccountEntry, Provider};
+use crate::fsutil;
 use crate::usage::Usage;
 
 const SPEND_LIMIT: Duration = Duration::from_secs(25);
@@ -16,6 +19,8 @@ pub struct LimitReset {
     pub left: u64,
     pub expires_at: Option<DateTime<Utc>>,
     pub blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 #[derive(Debug)]
@@ -27,24 +32,85 @@ pub struct Spent {
 pub enum SpendError {
     Refused(String),
     Busy,
+    NotSent(&'static str),
     Upstream(String),
-    Unconfirmed {
-        who: &'static str,
-        label: String,
-        left: u64,
-    },
+    Unconfirmed { who: &'static str, label: String },
 }
 
-struct Spending<'a> {
+#[derive(Debug, Serialize, Deserialize)]
+struct Attempt {
+    reset: String,
+    request_id: String,
+    left: u64,
+    at: DateTime<Utc>,
+}
+
+fn attempt_path(e: &AccountEntry, reset: &str) -> PathBuf {
+    let digest = Sha256::digest(reset.as_bytes());
+    let name: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    e.journal.dir().join(format!("spend-{name}.json"))
+}
+
+fn attempts(e: &AccountEntry) -> Vec<(PathBuf, Attempt)> {
+    let Ok(entries) = std::fs::read_dir(e.journal.dir()) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("spend-"))
+        })
+        .filter_map(|path| match fsutil::read_json::<Attempt>(&path) {
+            Ok(Some(attempt)) => Some((path, attempt)),
+            Ok(None) => None,
+            Err(err) => {
+                tracing::warn!(account = %e.id, "unreadable reset attempt {}: {err:#}", path.display());
+                None
+            }
+        })
+        .collect()
+}
+
+fn clear_attempt(e: &AccountEntry, path: &std::path::Path) {
+    if let Err(err) = fsutil::remove_durable(path) {
+        tracing::warn!(account = %e.id, "could not remove a settled reset attempt: {err:#}");
+    }
+}
+
+pub(crate) fn match_attempts(e: &AccountEntry, resets: &mut [LimitReset], listed: bool) {
+    for (path, attempt) in attempts(e) {
+        match resets.iter_mut().find(|r| r.id == attempt.reset) {
+            Some(r) if r.left >= attempt.left => r.unconfirmed = true,
+            Some(_) => clear_attempt(e, &path),
+            None if listed => clear_attempt(e, &path),
+            None => {}
+        }
+    }
+}
+
+pub(crate) struct SpendSlot<'a> {
     usage: &'a Usage,
     account: String,
+    _gate: tokio::sync::RwLockReadGuard<'a, ()>,
 }
 
-impl Drop for Spending<'_> {
+impl Drop for SpendSlot<'_> {
     fn drop(&mut self) {
-        self.usage.forget_resets(&self.account);
-        self.usage.spending.lock().unwrap().remove(&self.account);
+        *self
+            .usage
+            .spends
+            .lock()
+            .unwrap()
+            .entry(self.account.clone())
+            .or_default() += 1;
     }
+}
+
+struct Target {
+    url: String,
+    who: &'static str,
 }
 
 fn claude_grant_id(id: &str) -> bool {
@@ -118,6 +184,7 @@ pub fn from_claude_usage(status: &Value) -> Vec<LimitReset> {
                 left,
                 expires_at: time(&g["ends_at"]),
                 blocked: (g["usable_now"].as_bool() != Some(true)).then(|| why_claude_grant_waits(g, status)),
+                unconfirmed: false,
             })
         })
         .collect()
@@ -145,18 +212,20 @@ pub fn from_codex_credits(v: &Value) -> Option<Vec<LimitReset>> {
                 left: 1,
                 expires_at,
                 blocked: None,
+                unconfirmed: false,
             }),
         }
     }
     Some(resets)
 }
 
-fn claude_spent(v: &Value, label: &str) -> Option<Spent> {
+fn claude_spent(v: &Value, label: &str, retry: bool) -> Option<Spent> {
     let because = v["reason"]
         .as_str()
         .map(|r| format!(" ({})", r.replace('_', " ")))
         .unwrap_or_default();
     let result = v["result"].as_str()?;
+    let used = result == "reset" || (retry && result == "already_used");
     let message = match result {
         "reset" => {
             let mut cleared: Vec<&str> = Vec::new();
@@ -175,6 +244,7 @@ fn claude_spent(v: &Value, label: &str) -> Option<Spent> {
                 .unwrap_or_default();
             format!("Used the {label}.{cleared}{left}")
         }
+        "already_used" if retry => format!("Anthropic says the earlier request used the {label}."),
         "already_used" => format!("Anthropic says the {label} was already used{because}."),
         "not_limited" => {
             format!("Anthropic kept the {label}, because the account is not at a limit it clears{because}.")
@@ -185,10 +255,7 @@ fn claude_spent(v: &Value, label: &str) -> Option<Spent> {
         "ineligible" => format!("Anthropic says this account cannot use limit resets{because}."),
         _ => return None,
     };
-    Some(Spent {
-        used: result == "reset",
-        message,
-    })
+    Some(Spent { used, message })
 }
 
 fn codex_spent(v: &Value, label: &str) -> Option<Spent> {
@@ -199,13 +266,13 @@ fn codex_spent(v: &Value, label: &str) -> Option<Spent> {
             Some(n) if n > 1 => format!("Used the {label}. It reset {n} usage limits."),
             _ => format!("Used the {label}."),
         },
+        "already_redeemed" => format!("OpenAI says this request already used the {label}."),
         "nothing_to_reset" => format!("OpenAI kept the {label}, because the account has no usage to reset."),
         "no_credit" => "OpenAI says this account has no reset credit left.".into(),
-        "already_redeemed" => format!("OpenAI says the {label} was already used."),
         _ => return None,
     };
     Some(Spent {
-        used: code == "reset",
+        used: code == "reset" || code == "already_redeemed",
         message,
     })
 }
@@ -218,8 +285,23 @@ impl Usage {
         from_codex_credits(&v).ok_or_else(|| anyhow::anyhow!("the answer has no credit list"))
     }
 
-    fn spend_request(&self, e: &AccountEntry, id: &str) -> Result<(String, Value, &'static str), SpendError> {
-        let request_id = uuid::Uuid::new_v4().to_string();
+    pub(crate) async fn start_spend(&self, account: &str) -> Option<SpendSlot<'_>> {
+        {
+            let mut spends = self.spends.lock().unwrap();
+            let count = spends.entry(account.to_string()).or_default();
+            if *count % 2 == 1 {
+                return None;
+            }
+            *count += 1;
+        }
+        Some(SpendSlot {
+            usage: self,
+            account: account.to_string(),
+            _gate: self.spend_gate.read().await,
+        })
+    }
+
+    fn spend_target(&self, e: &AccountEntry) -> Result<Target, SpendError> {
         match e.provider {
             Provider::Claude => {
                 let identity = e.credentials().identity;
@@ -232,19 +314,27 @@ impl Usage {
                                 .into(),
                         )
                     })?;
-                let url = format!("{}/api/organizations/{org}/reset_rate_limits", self.ep.anthropic_api);
-                let body = json!({ "program": "cedar_ember", "grant_id": id, "request_id": request_id });
-                Ok((url, body, "Anthropic"))
+                Ok(Target {
+                    url: format!("{}/api/organizations/{org}/reset_rate_limits", self.ep.anthropic_api),
+                    who: "Anthropic",
+                })
             }
-            Provider::Codex => {
-                let url = format!("{}/wham/rate-limit-reset-credits/consume", self.ep.chatgpt_backend);
-                let body = json!({ "redeem_request_id": request_id, "credit_id": id });
-                Ok((url, body, "OpenAI"))
-            }
+            Provider::Codex => Ok(Target {
+                url: format!("{}/wham/rate-limit-reset-credits/consume", self.ep.chatgpt_backend),
+                who: "OpenAI",
+            }),
             Provider::Grok | Provider::Muse => Err(SpendError::Refused(format!(
                 "{} accounts have no limit resets",
                 e.provider.display_name()
             ))),
+        }
+    }
+
+    fn mark_unconfirmed(&self, account: &str, reset: &str) {
+        let mut snaps = self.snaps_mut();
+        let listed = snaps.get_mut(account).into_iter().flat_map(|s| s.resets.iter_mut());
+        for r in listed.filter(|r| r.id == reset) {
+            r.unconfirmed = true;
         }
     }
 
@@ -253,75 +343,83 @@ impl Usage {
         e: &AccountEntry,
         id: &str,
         still_listed: impl FnOnce() -> bool,
-        when_used: impl FnOnce(),
     ) -> Result<Spent, SpendError> {
-        let (url, body, who) = self.spend_request(e, id)?;
-        if !self.spending.lock().unwrap().insert(e.id.clone()) {
+        let target = self.spend_target(e)?;
+        let Some(_slot) = self.start_spend(&e.id).await else {
             return Err(SpendError::Busy);
-        }
-        let refuse = |why: String| {
-            self.spending.lock().unwrap().remove(&e.id);
-            Err(SpendError::Refused(why))
         };
         let _account = e.op_lock.lock().await;
         if self.is_paused() {
-            return refuse("the hub is handing off to a new process. Try again in a minute.".into());
+            return Err(SpendError::Refused(
+                "the hub is handing off to a new process. Try again in a minute.".into(),
+            ));
         }
         if !still_listed() {
-            return refuse(format!("{} was removed", e.id));
+            return Err(SpendError::Refused(format!("{} was removed", e.id)));
         }
         let Some(reset) = self.get(&e.id).resets.into_iter().find(|r| r.id == id) else {
-            return refuse(format!(
+            return Err(SpendError::Refused(format!(
                 "{} has no reset {id}. Run `conflux reset {}` to list its resets.",
                 e.id, e.id
-            ));
+            )));
         };
-        let _spending = Spending {
-            usage: self,
-            account: e.id.clone(),
-        };
-        let spent = self.send_spend(e, url, body, who, &reset).await;
-        if matches!(spent, Err(SpendError::Unconfirmed { .. })) {
-            let mut unsettled = self.unsettled.lock().unwrap();
-            unsettled.retain(|u| u.account != e.id || u.reset != reset.id);
-            unsettled.push(crate::usage::Unsettled {
-                account: e.id.clone(),
-                reset: reset.id.clone(),
-                left: reset.left,
-                at: Utc::now(),
-            });
+        let path = attempt_path(e, &reset.id);
+        let earlier = fsutil::read_json::<Attempt>(&path).ok().flatten();
+        let retry = earlier.is_some();
+        let attempt = earlier.unwrap_or_else(|| Attempt {
+            reset: reset.id.clone(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            left: reset.left,
+            at: Utc::now(),
+        });
+        let saved =
+            fsutil::ensure_private_dir(e.journal.dir()).and_then(|()| fsutil::write_json_durable(&path, &attempt));
+        if let Err(err) = saved {
+            return Err(SpendError::Refused(format!(
+                "conflux could not save the reset attempt, so it sent nothing: {err:#}"
+            )));
         }
-        let spent = spent?;
-        if spent.used {
-            when_used();
+        let answer = self.send_spend(e, &target, &attempt, retry, &reset.label).await;
+        match &answer {
+            Err(SpendError::Unconfirmed { .. }) => self.mark_unconfirmed(&e.id, &reset.id),
+            Err(SpendError::NotSent(_) | SpendError::Upstream(_)) if retry => {}
+            _ => clear_attempt(e, &path),
         }
-        Ok(spent)
+        answer
     }
 
     async fn send_spend(
         &self,
         e: &AccountEntry,
-        url: String,
-        body: Value,
-        who: &'static str,
-        reset: &LimitReset,
+        target: &Target,
+        attempt: &Attempt,
+        retry: bool,
+        label: &str,
     ) -> Result<Spent, SpendError> {
-        let label = reset.label.as_str();
+        let who = target.who;
         let unconfirmed = |why: String| {
             tracing::warn!(account = %e.id, "a limit reset was sent, but its outcome is unknown: {why}");
             SpendError::Unconfirmed {
                 who,
-                label: reset.label.clone(),
-                left: reset.left,
+                label: label.to_string(),
             }
         };
+        let body = match e.provider {
+            Provider::Claude => {
+                json!({ "program": "cedar_ember", "grant_id": attempt.reset, "request_id": attempt.request_id })
+            }
+            _ => json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.reset }),
+        };
         let resp = self
-            .signed_on(&self.spend_http, reqwest::Method::POST, url, e)
+            .signed_on(&self.spend_http, reqwest::Method::POST, target.url.clone(), e)
             .json(&body)
             .timeout(SPEND_LIMIT)
             .send()
             .await
-            .map_err(|err| unconfirmed(err.to_string()))?;
+            .map_err(|err| match err.is_connect() {
+                true => SpendError::NotSent(who),
+                false => unconfirmed(err.to_string()),
+            })?;
         match resp.status().as_u16() {
             200..300 => {}
             429 => {
@@ -345,7 +443,7 @@ impl Usage {
         }
         let v: Value = resp.json().await.map_err(|err| unconfirmed(err.to_string()))?;
         let spent = match e.provider {
-            Provider::Claude => claude_spent(&v, label),
+            Provider::Claude => claude_spent(&v, label, retry),
             _ => codex_spent(&v, label),
         };
         spent.ok_or_else(|| unconfirmed(format!("unknown answer {v}")))

@@ -979,7 +979,11 @@ fn print_resets(accounts: &[Value]) -> bool {
                 r["label"].as_str().unwrap_or(""),
                 r["left"].as_u64().unwrap_or(0),
                 expires,
-                r["blocked"].as_str().unwrap_or("ready")
+                match (r["unconfirmed"] == true, r["blocked"].as_str()) {
+                    (true, _) => "last use not confirmed, using it again repeats that request",
+                    (false, Some(blocked)) => blocked,
+                    (false, None) => "ready",
+                }
             ));
         }
     }

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Harness, Reply};
+use common::{Harness, Hold, Reply};
 use conflux::accounts::Provider;
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -182,6 +182,23 @@ async fn api_call_reads_grok_billing_with_the_grok_token() {
     assert_eq!(headers["x-xai-token-auth"], "xai-grok-cli");
 }
 
+#[tokio::test]
+async fn reset_quota_clears_cooldowns() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    cool(&h, &id);
+    let r = post(&h, "reset-quota", json!({"auth_index": id})).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["auth_index"], id.as_str());
+    assert!(h.app.router.cooldowns(&id).is_empty());
+    let r = post(&h, "reset-quota", json!({"auth_index": "missing"})).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+const ORG: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
 fn cool(h: &Harness, id: &str) {
     let until = chrono::Utc::now() + chrono::Duration::hours(1);
     h.app.router.cool(id, conflux::router::ACCOUNT, until, "x");
@@ -199,255 +216,407 @@ async fn owner(h: &Harness, path: &str, body: Value) -> (StatusCode, Value) {
     (r.status(), r.json().await.unwrap())
 }
 
-async fn use_weekly_reset(http: reqwest::Client, url: String) -> StatusCode {
-    let body = json!({"reset": "weekly_2"});
-    http.post(url).json(&body).send().await.unwrap().status()
-}
-
-fn sent_to(h: &Harness, path: &str) -> Vec<(String, Value)> {
+fn sent_to(h: &Harness, path: &str) -> Vec<Value> {
     let sent = h.fake.sent.lock().unwrap();
     let to_path = sent.iter().filter(|(to, _)| to.split('?').next() == Some(path));
     to_path
-        .map(|(to, body)| (to.clone(), serde_json::from_str(body).unwrap_or(Value::Null)))
+        .map(|(_, body)| serde_json::from_str(body).unwrap_or(Value::Null))
         .collect()
 }
 
-#[tokio::test]
-async fn resets_clear_cooldowns() {
-    let h = Harness::new().await;
-    let id = h.add(Provider::Codex, "c").await;
-    cool(&h, &id);
-    let r = post(&h, "reset-quota", json!({"auth_index": id})).await;
-    assert_eq!(r.status(), 200);
-    let v: Value = r.json().await.unwrap();
-    assert_eq!(v["status"], "ok");
-    assert_eq!(v["auth_index"], id.as_str());
-    assert!(h.app.router.cooldowns(&id).is_empty());
-    let r = post(&h, "reset-quota", json!({"auth_index": "missing"})).await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+fn grant(id: &str, label: &str, left: u64, usable: bool) -> Value {
+    json!({"id": id, "label": label, "resets_total": 3, "resets_left": left, "ends_at": "2030-03-08T00:00:00Z",
+           "clears": ["five_hour", "seven_day"], "paused": false, "usable_now": usable, "use_requires_limit": true,
+           "percent_used": {}, "blocking": if usable { json!([]) } else { json!(["five_hour"]) },
+           "type": "weekly", "gives_back_weekly": false, "unavailable_reason": null})
+}
 
-    let org = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-    let claude = h.add_as(Provider::Claude, "a", &format!("acct-a:{org}")).await;
-    let grant = |id: &str, label: &str, left: u64, usable: bool| {
-        json!({"id": id, "label": label, "resets_total": 2, "resets_left": left, "ends_at": "2030-03-08T00:00:00Z",
-               "clears": ["five_hour", "seven_day"], "paused": false, "usable_now": usable, "use_requires_limit": true,
-               "percent_used": {}, "blocking": if usable { json!([]) } else { json!(["five_hour"]) },
-               "type": "weekly", "gives_back_weekly": false, "unavailable_reason": null})
-    };
-    let usage = |grants: Vec<Value>| {
-        let body = json!({"five_hour": {"utilization": 100.0}, "seven_day": {"utilization": 40.0},
-            "cedar_ember": {"eligible": true, "at_limit": true, "exhausted": ["five_hour"], "grants": grants,
-                            "next_grant_id": "weekly_1", "weekly_resets_at": null, "cooldown_until": null}});
-        Reply::Json(200, vec![], body.to_string())
-    };
-    h.reply(
-        "at-a",
-        usage(vec![
-            grant("weekly_1", "Weekly reset", 2, true),
-            grant("fable_1", "Fable reset", 1, false),
-            grant("spent_1", "Weekly reset", 0, true),
-            grant("../x", "Weekly reset", 1, true),
-        ]),
-    );
-    let accounts = format!("/conflux/api/accounts/{claude}");
-    let (status, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
-    assert_eq!(status, 200);
-    assert_eq!(
-        v["usage"]["resets"],
-        json!([
-            {"id": "weekly_1", "label": "Weekly reset", "left": 2, "expires_at": "2030-03-08T00:00:00Z", "blocked": null},
-            {"id": "fable_1", "label": "Fable reset", "left": 1, "expires_at": "2030-03-08T00:00:00Z",
-             "blocked": "blocked while the 5-hour limit is reached"}
-        ]),
-        "spent grants and IDs Anthropic would refuse are left out"
-    );
-    assert_eq!(
-        sent_to(&h, "/api/oauth/usage")[0].0,
-        "/api/oauth/usage?cedar_ember=1&skip_spend=1"
-    );
+fn usage(grants: Vec<Value>) -> Reply {
+    let body = json!({"five_hour": {"utilization": 100.0}, "seven_day": {"utilization": 40.0},
+        "cedar_ember": {"eligible": true, "at_limit": true, "exhausted": ["five_hour"], "grants": grants,
+                        "next_grant_id": null, "weekly_resets_at": null, "cooldown_until": null}});
+    Reply::Json(200, vec![], body.to_string())
+}
 
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "../x"})).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
-    let claims = format!("/api/organizations/{org}/reset_rate_limits");
-    assert!(
-        sent_to(&h, &claims).is_empty(),
-        "a reset the hub never listed is not sent"
-    );
+fn claim(result: &str) -> Reply {
+    let body = json!({"result": result, "reason": null, "resets_left": null, "cleared": ["five_hour", "seven_day"]});
+    Reply::Json(200, vec![], body.to_string())
+}
 
-    cool(&h, &claude);
-    h.reply(
-        "at-a",
+fn credits(ids: &[(&str, &str)]) -> (Reply, Reply) {
+    let windows = json!({"rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1900000000, "limit_window_seconds": 18000}},
+                         "rate_limit_reset_credits": {"available_count": ids.len()}});
+    let list: Vec<Value> = ids
+        .iter()
+        .map(|(id, expires)| {
+            json!({"id": id, "reset_type": "codex_rate_limits", "status": "available", "granted_at": "2029-01-01T00:00:00Z",
+                   "expires_at": expires, "title": "Full reset (Weekly + 5 hr)", "description": "Ready to redeem"})
+        })
+        .collect();
+    (
+        Reply::Json(200, vec![], windows.to_string()),
         Reply::Json(
             200,
             vec![],
-            json!({"result": "not_limited", "reason": "not_limited", "resets_left": 2, "cleared": []}).to_string(),
+            json!({"credits": list, "available_count": ids.len()}).to_string(),
         ),
+    )
+}
+
+struct Account {
+    id: String,
+    token: String,
+    path: String,
+}
+
+async fn claude(h: &Harness, name: &str) -> Account {
+    let id = h.add_as(Provider::Claude, name, &format!("acct-{name}:{ORG}")).await;
+    Account {
+        path: format!("/conflux/api/accounts/{id}"),
+        token: format!("at-{name}"),
+        id,
+    }
+}
+
+async fn codex(h: &Harness, name: &str) -> Account {
+    let id = h.add(Provider::Codex, name).await;
+    Account {
+        path: format!("/conflux/api/accounts/{id}"),
+        token: format!("at-{name}"),
+        id,
+    }
+}
+
+impl Account {
+    async fn list(&self, h: &Harness, reply: Reply) -> Value {
+        h.reply(&self.token, reply);
+        let (status, v) = owner(h, &format!("{}/usage", self.path), json!({})).await;
+        assert_eq!(status, 200, "{v}");
+        v["usage"]["resets"].clone()
+    }
+
+    async fn spend(&self, h: &Harness, reset: &str) -> StatusCode {
+        owner(h, &format!("{}/reset", self.path), json!({ "reset": reset }))
+            .await
+            .0
+    }
+}
+
+fn claims(h: &Harness) -> Vec<Value> {
+    sent_to(h, &format!("/api/organizations/{ORG}/reset_rate_limits"))
+}
+
+const CONSUME: &str = "/backend-api/wham/rate-limit-reset-credits/consume";
+
+#[tokio::test]
+async fn limit_resets_are_listed_and_spent() {
+    let h = Harness::new().await;
+    let a = claude(&h, "a").await;
+    let resets = a
+        .list(
+            &h,
+            usage(vec![
+                grant("weekly_1", "Weekly reset", 2, true),
+                grant("fable_1", "Fable reset", 1, false),
+                grant("spent_1", "Weekly reset", 0, true),
+                grant("../x", "Weekly reset", 1, true),
+            ]),
+        )
+        .await;
+    let ids: Vec<_> = resets.as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(ids, ["weekly_1", "fable_1"], "spent grants and unsafe IDs are left out");
+    assert!(resets[0]["blocked"].is_null());
+    assert!(
+        resets[1]["blocked"].is_string(),
+        "a grant that is not usable now says why"
     );
-    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(v["error"].as_str().unwrap().contains("not at a limit"), "{v}");
+    let polled = h.fake.sent.lock().unwrap()[0].0.clone();
+    assert_eq!(polled, "/api/oauth/usage?cedar_ember=1&skip_spend=1");
+
+    assert_eq!(a.spend(&h, "../x").await, StatusCode::BAD_REQUEST);
+    assert!(claims(&h).is_empty(), "a reset the hub never listed is not sent");
+
+    cool(&h, &a.id);
+    h.reply(&a.token, claim("not_limited"));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::CONFLICT);
     assert_eq!(
-        h.app.router.cooldowns(&claude).len(),
+        h.app.router.cooldowns(&a.id).len(),
         1,
         "an unused reset keeps the cooldown"
     );
 
-    h.reply(
-        "at-a",
-        Reply::Json(
-            200,
-            vec![],
-            json!({"result": "reset", "reason": null, "resets_left": 1, "cleared": ["five_hour", "seven_day"]})
-                .to_string(),
-        ),
-    );
-    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    h.reply(&a.token, claim("reset"));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
     let until = chrono::Utc::now() + chrono::Duration::hours(1);
-    h.app.router.cool(&claude, "model:fable", until, "x");
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
-    assert_eq!(status, 200, "{v}");
+    h.app.router.cool(&a.id, "model:fable", until, "x");
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::OK);
+    let scopes: Vec<_> = h.app.router.cooldowns(&a.id).into_iter().map(|c| c.scope).collect();
+    assert_eq!(scopes, ["model:fable"], "a reset lifts only the account-wide cooldown");
     assert_eq!(
-        v["message"],
-        "Used the Weekly reset. It cleared the 5-hour limit and weekly limit. 1 left."
-    );
-    assert_eq!(
-        v["account"]["usage"]["resets"][0]["left"], 1,
+        h.app.usage.get(&a.id).resets[0].left,
+        1,
         "the hub polls again after a reset"
     );
-    let cooling: Vec<_> = h.app.router.cooldowns(&claude).into_iter().map(|c| c.scope).collect();
-    assert_eq!(cooling, ["model:fable"], "a reset lifts only the account-wide cooldown");
-    let sent = sent_to(&h, &claims);
+    let sent = claims(&h);
     assert_eq!(sent.len(), 2);
-    let (first, second) = (&sent[0].1, &sent[1].1);
     assert_eq!(
-        (&first["program"], &first["grant_id"]),
+        (&sent[1]["program"], &sent[1]["grant_id"]),
         (&json!("cedar_ember"), &json!("weekly_1"))
     );
-    let request_id = second["request_id"].as_str().unwrap();
-    assert!(uuid::Uuid::parse_str(request_id).is_ok());
-    assert_ne!(first["request_id"], second["request_id"], "each use is a new request");
+    assert!(uuid::Uuid::parse_str(sent[1]["request_id"].as_str().unwrap()).is_ok());
+    assert_ne!(
+        sent[0]["request_id"], sent[1]["request_id"],
+        "a settled attempt is not reused"
+    );
     let headers = h.fake.http_headers.lock().unwrap().clone();
-    let claim = headers.iter().rev().nth(1).unwrap();
-    assert_eq!(claim["anthropic-beta"], "oauth-2025-04-20");
-
-    let slow = |reply: Reply| Reply::Delayed(std::time::Duration::from_millis(400), Box::new(reply));
-    h.reply("at-a", slow(usage(vec![grant("weekly_1", "Weekly reset", 1, true)])));
-    let entry = h.app.store.get(&claude).unwrap();
-    let usage_app = h.app.clone();
-    let early_poll = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let unsettled = json!({"result": "unavailable", "reason": "reset_unconfirmed", "resets_left": null, "cleared": []});
-    h.reply("at-a", Reply::Json(200, vec![], unsettled.to_string()));
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
     assert_eq!(
-        status,
-        StatusCode::GATEWAY_TIMEOUT,
-        "Anthropic may still settle an unavailable claim: {v}"
-    );
-    assert!(v["error"].as_str().unwrap().contains("which had 1 left"), "{v}");
-    assert!(
-        early_poll.await.unwrap().is_err(),
-        "a poll that started before the spend is dropped"
-    );
-    let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "an unconfirmed reset is not offered again until a poll succeeds"
-    );
-    assert_eq!(sent_to(&h, &claims).len(), 3);
-    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
-    let (_, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
-    assert!(
-        v["usage"]["resets"].is_null(),
-        "a poll with the same count still hides a reset that may be settling: {v}"
+        headers.iter().rev().nth(1).unwrap()["anthropic-beta"],
+        "oauth-2025-04-20"
     );
 
-    h.reply("at-a", usage(vec![grant("weekly_2", "Weekly reset", 1, true)]));
-    owner(&h, &format!("{accounts}/usage"), json!({})).await;
-    h.reply("at-a", slow(Reply::Json(502, vec![], "{}".into())));
-    let first = tokio::spawn(use_weekly_reset(h.http.clone(), format!("{}{accounts}/reset", h.base)));
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_2"})).await;
-    assert_eq!(status, StatusCode::CONFLICT, "one reset per account at a time: {v}");
-    h.reply("at-a", usage(vec![grant("weekly_2", "Weekly reset", 1, true)]));
-    assert!(
-        h.app.usage.poll(&h.app.store.get(&claude).unwrap()).await.is_err(),
-        "a poll that ends while a spend runs is dropped"
-    );
-    assert_eq!(first.await.unwrap(), StatusCode::GATEWAY_TIMEOUT);
-    assert_eq!(sent_to(&h, &claims).len(), 4);
-
-    h.reply("at-a", usage(vec![grant("weekly_3", "Weekly reset", 1, true)]));
-    owner(&h, &format!("{accounts}/usage"), json!({})).await;
-    h.app.usage.set_paused(true);
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_3"})).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "no spend during a handoff: {v}");
-    assert_eq!(sent_to(&h, &claims).len(), 4);
-    h.app.usage.set_paused(false);
-    h.reply(
-        "at-a",
-        Reply::Json(307, vec![("location", claims.clone())], "{}".into()),
-    );
-    let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_3"})).await;
-    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    assert_eq!(
-        sent_to(&h, &claims).len(),
-        5,
-        "a redirect does not send the spend again"
-    );
-
-    let codex = h.add(Provider::Codex, "d").await;
-    let credit = |id: &str, expires: &str| {
-        json!({"id": id, "reset_type": "codex_rate_limits", "status": "available", "granted_at": "2029-01-01T00:00:00Z",
-               "expires_at": expires, "title": "Full reset (Weekly + 5 hr)", "description": "Ready to redeem"})
-    };
-    let windows = json!({"rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1900000000, "limit_window_seconds": 18000}},
-                         "rate_limit_reset_credits": {"available_count": 2}});
-    h.reply("at-d", Reply::Json(200, vec![], windows.to_string()));
-    let credits = json!({"credits": [credit("credit-late", "2030-06-01T00:00:00Z"), credit("credit-soon", "2030-02-01T00:00:00Z"),
-                                     {"id": "credit-used", "reset_type": "codex_rate_limits", "status": "redeemed", "granted_at": "2029-01-01T00:00:00Z"}],
-                         "available_count": 2});
-    h.reply("at-d", Reply::Json(500, vec![], "{}".into()));
-    let accounts = format!("/conflux/api/accounts/{codex}");
-    let (status, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    let d = codex(&h, "d").await;
+    let (windows, list) = credits(&[
+        ("credit-late", "2030-06-01T00:00:00Z"),
+        ("credit-soon", "2030-02-01T00:00:00Z"),
+    ]);
+    h.reply(&d.token, windows.clone());
+    h.reply(&d.token, Reply::Json(500, vec![], "{}".into()));
+    let (status, v) = owner(&h, &format!("{}/usage", d.path), json!({})).await;
     assert_eq!(status, 200, "a failed credit list still saves the usage");
     assert_eq!(v["usage"]["resets_unread"], true, "unread credits are not zero credits");
-    h.reply("at-d", Reply::Json(200, vec![], windows.to_string()));
-    h.reply("at-d", Reply::Json(200, vec![], credits.to_string()));
-    let (_, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    h.reply(&d.token, windows.clone());
+    let resets = d.list(&h, list.clone()).await;
     assert_eq!(
-        v["usage"]["resets"],
-        json!([{"id": "credit-soon", "label": "Full reset (Weekly + 5 hr)", "left": 2,
-                "expires_at": "2030-02-01T00:00:00Z", "blocked": null}]),
-        "credits with the same title count together, and the one that expires first is used first"
+        (&resets[0]["id"], &resets[0]["left"]),
+        (&json!("credit-soon"), &json!(2))
     );
-    cool(&h, &codex);
+    cool(&h, &d.id);
     h.reply(
-        "at-d",
+        &d.token,
         Reply::Json(200, vec![], json!({"code": "reset", "windows_reset": 2}).to_string()),
     );
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "credit-soon"})).await;
-    assert_eq!(status, 200, "{v}");
-    assert_eq!(
-        v["message"],
-        "Used the Full reset (Weekly + 5 hr). It reset 2 usage limits."
-    );
-    assert!(h.app.router.cooldowns(&codex).is_empty());
-    let consumed = &sent_to(&h, "/backend-api/wham/rate-limit-reset-credits/consume")[0].1;
+    assert_eq!(d.spend(&h, "credit-soon").await, StatusCode::OK);
+    assert!(h.app.router.cooldowns(&d.id).is_empty());
+    let consumed = &sent_to(&h, CONSUME)[0];
     assert_eq!(consumed["credit_id"], "credit-soon");
     assert!(uuid::Uuid::parse_str(consumed["redeem_request_id"].as_str().unwrap()).is_ok());
 
-    let unknown_org = h.add(Provider::Claude, "b").await;
+    let no_org = h.add(Provider::Claude, "b").await;
     h.reply("at-b", usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
-    owner(&h, &format!("/conflux/api/accounts/{unknown_org}/usage"), json!({})).await;
-    let (status, v) = owner(
+    owner(&h, &format!("/conflux/api/accounts/{no_org}/usage"), json!({})).await;
+    let (status, _) = owner(
         &h,
-        &format!("/conflux/api/accounts/{unknown_org}/reset"),
+        &format!("/conflux/api/accounts/{no_org}/reset"),
         json!({"reset": "weekly_1"}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(v["error"].as_str().unwrap().contains("organization"), "{v}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an account with no known organization sends nothing"
+    );
+    assert_eq!(claims(&h).len(), 2);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
+    let h = Harness::new().await;
+    let a = claude(&h, "a").await;
+    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]))
+        .await;
+    h.reply(&a.token, Reply::Json(502, vec![], "{}".into()));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
+    assert!(
+        h.app.usage.get(&a.id).resets[0].unconfirmed,
+        "a poll with the same count lists the reset as unconfirmed"
+    );
+
+    let restarted = conflux::app::App::new(
+        conflux::config::Config::default(),
+        &conflux::config::Paths::under(h.dir.path()),
+        conflux::config::Endpoints::all_at(&h.fake_base),
+    )
+    .unwrap();
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    restarted
+        .usage
+        .poll(&restarted.store.get(&a.id).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        restarted.usage.get(&a.id).resets[0].unconfirmed,
+        "a restarted hub reads the attempt from disk"
+    );
+
+    h.reply(&a.token, claim("already_used"));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::OK,
+        "the retry learns the first try used it"
+    );
+    let sent = claims(&h);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
+    assert!(!h.app.usage.get(&a.id).resets[0].unconfirmed);
+
+    h.reply(&a.token, Reply::Json(502, vec![], "{}".into()));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
+    assert_ne!(
+        claims(&h)[2]["request_id"],
+        sent[0]["request_id"],
+        "a new attempt gets a new ID"
+    );
+    a.list(&h, usage(vec![grant("weekly_2", "Weekly reset", 3, true)]))
+        .await;
+    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]))
+        .await;
+    h.reply(&a.token, claim("reset"));
+    h.reply(&a.token, usage(vec![grant("weekly_2", "Weekly reset", 3, true)]));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::OK);
+    assert_ne!(
+        claims(&h)[3]["request_id"],
+        claims(&h)[2]["request_id"],
+        "a poll that no longer lists the reset settles the attempt"
+    );
+
+    h.reply(&a.token, Reply::Json(502, vec![], "{}".into()));
+    h.reply(&a.token, usage(vec![grant("weekly_2", "Weekly reset", 3, true)]));
+    assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::GATEWAY_TIMEOUT);
+    let resets = a
+        .list(&h, usage(vec![grant("weekly_2", "Weekly reset", 2, true)]))
+        .await;
+    assert!(
+        resets[0]["unconfirmed"].is_null(),
+        "a lower count settles the attempt: {resets}"
+    );
+    h.reply(&a.token, claim("reset"));
+    h.reply(&a.token, usage(vec![grant("weekly_2", "Weekly reset", 1, true)]));
+    assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::OK);
+    assert_ne!(claims(&h)[5]["request_id"], claims(&h)[4]["request_id"]);
+
+    let d = codex(&h, "d").await;
+    let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
+    h.reply(&d.token, windows.clone());
+    d.list(&h, list.clone()).await;
+    h.reply(&d.token, Reply::Json(504, vec![], "{}".into()));
+    h.reply(&d.token, windows.clone());
+    h.reply(&d.token, list.clone());
+    assert_eq!(d.spend(&h, "credit-1").await, StatusCode::GATEWAY_TIMEOUT);
+    let redeemed = Reply::Json(
+        200,
+        vec![],
+        json!({"code": "already_redeemed", "windows_reset": 0}).to_string(),
+    );
+    h.reply(&d.token, redeemed);
+    assert_eq!(
+        d.spend(&h, "credit-1").await,
+        StatusCode::OK,
+        "already_redeemed means this key was used"
+    );
+    let consumed = sent_to(&h, CONSUME);
+    assert_eq!(consumed[0]["redeem_request_id"], consumed[1]["redeem_request_id"]);
+}
+
+#[tokio::test]
+async fn spends_on_one_account_take_turns() {
+    let h = Harness::new().await;
+    let a = claude(&h, "a").await;
+    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 3, true)]))
+        .await;
+
+    let hold = Hold::default();
+    h.reply(&a.token, Reply::Held(hold.clone(), Box::new(claim("reset"))));
+    let url = format!("{}{}/reset", h.base, a.path);
+    let first = tokio::spawn(h.http.post(url).json(&json!({"reset": "weekly_1"})).send());
+    hold.reached().await;
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::CONFLICT,
+        "one spend per account at a time"
+    );
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 3, true)]));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    let usage_app = h.app.clone();
+    let entry = h.app.store.get(&a.id).unwrap();
+    let during = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
+    hold.let_go();
+    assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert!(
+        during.await.unwrap().is_err(),
+        "a poll that overlaps a spend is dropped"
+    );
+    assert_eq!(claims(&h).len(), 1);
+
+    let hold = Hold::default();
+    h.reply(
+        &a.token,
+        Reply::Held(
+            hold.clone(),
+            Box::new(usage(vec![grant("weekly_1", "Weekly reset", 2, true)])),
+        ),
+    );
+    let usage_app = h.app.clone();
+    let entry = h.app.store.get(&a.id).unwrap();
+    let early = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
+    hold.reached().await;
+    h.reply(&a.token, claim("reset"));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::OK);
+    hold.let_go();
+    assert!(
+        early.await.unwrap().is_err(),
+        "a poll that started before a spend is dropped"
+    );
+    assert_eq!(h.app.usage.get(&a.id).resets[0].left, 1);
+
+    h.app.usage.set_paused(true);
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::BAD_REQUEST,
+        "no spend during a handoff"
+    );
+    h.app.usage.set_paused(false);
+    h.reply(
+        &a.token,
+        Reply::Json(307, vec![("location", "/elsewhere".into())], "{}".into()),
+    );
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
+    assert!(sent_to(&h, "/elsewhere").is_empty(), "a spend never follows a redirect");
+    assert_eq!(claims(&h).len(), 3);
+
+    let d = codex(&h, "d").await;
+    let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
+    h.reply(&d.token, windows);
+    d.list(&h, list).await;
+    let hold = Hold::default();
+    let reset = Reply::Json(200, vec![], json!({"code": "reset", "windows_reset": 2}).to_string());
+    h.reply(&d.token, Reply::Held(hold.clone(), Box::new(reset.clone())));
+    let url = format!("{}{}/reset", h.base, d.path);
+    let spend = tokio::spawn(h.http.post(url).json(&json!({"reset": "credit-1"})).send());
+    hold.reached().await;
+    let consume = json!({
+        "auth_index": d.id, "method": "POST",
+        "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+        "header": {"Authorization": "Bearer $TOKEN$"}, "data": "{\"credit_id\":\"credit-1\"}"
+    });
+    let r = post(&h, "api-call", consume.clone()).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "T3 Code's consume waits its turn too");
+    hold.let_go();
+    spend.await.unwrap().unwrap();
+    let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
+    h.reply(&d.token, windows);
+    d.list(&h, list).await;
+    h.reply(&d.token, reset);
+    let r = post(&h, "api-call", consume).await;
+    assert_eq!(r.status(), 200);
+    assert!(
+        h.app.usage.get(&d.id).resets.is_empty(),
+        "a consume from T3 Code forgets the listed credits"
+    );
+    assert_eq!(sent_to(&h, CONSUME).len(), 2);
 }

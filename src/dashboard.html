@@ -992,7 +992,8 @@ function renderNotes(a) {
   for (const r of a.usage.resets || []) {
     const name = `${r.label}${r.left > 1 ? `, ${r.left} left` : ""}`;
     const expires = r.expires_at ? `, ${a.provider === "codex" && r.left > 1 ? "next expires" : "expires"} ${shortDate(r.expires_at)}` : "";
-    notes.push(`<span class="reset-note ${r.blocked ? "waits" : ""}" title="${esc(r.blocked || "Ready to use")}">${esc(name + expires + (r.blocked ? `, ${r.blocked}` : ""))}<button class="btn small" data-act="reset" data-id="${esc(a.id)}" data-reset="${esc(r.id)}" data-name="${esc(a.email || a.id)}" data-kind="${esc(r.label)}" data-blocked="${esc(r.blocked || "")}">Use</button></span>`);
+    const status = r.unconfirmed ? "last use not confirmed" : r.blocked;
+    notes.push(`<span class="reset-note ${status ? "waits" : ""}" title="${esc(status || "Ready to use")}">${esc(name + expires + (status ? `, ${status}` : ""))}<button class="btn small" data-act="reset" data-id="${esc(a.id)}" data-reset="${esc(r.id)}" data-name="${esc(a.email || a.id)}" data-kind="${esc(r.label)}" data-blocked="${esc(r.blocked || "")}" data-unconfirmed="${r.unconfirmed ? "1" : ""}">${r.unconfirmed ? "Retry" : "Use"}</button></span>`);
   }
   return notes;
 }
@@ -2557,11 +2558,13 @@ function confirmRemove(id, name, kind) {
   };
 }
 
-function confirmReset(id, reset, name, label, blocked) {
-  const refill = blocked
+function confirmReset(id, reset, name, label, blocked, unconfirmed) {
+  const refill = unconfirmed
+    ? `The last try was not confirmed. Retrying sends the same request again, so it uses at most one reset for both tries.`
+    : blocked
     ? `Its provider says it is ${esc(blocked)}, so it may refuse. If it accepts, it refills ${masked(name)}'s usage limits.`
     : `It refills ${masked(name)}'s usage limits now.`;
-  openModal(`<h2>Use the ${esc(label)}?</h2><p>${refill} A used reset is gone.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
+  openModal(`<h2>${unconfirmed ? "Retry" : "Use"} the ${esc(label)}?</h2><p>${refill} A used reset is gone.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">${unconfirmed ? "Retry reset" : "Use reset"}</button></div>`);
   $("confirm-reset").onclick = async () => {
     closeModal();
     toast("Using the reset", false, true);
@@ -2689,7 +2692,7 @@ async function accountAction(button) {
   const path = `/conflux/api/accounts/${encodeURIComponent(id)}`;
   closeMenu();
   if (act === "remove") return confirmRemove(id, name, kind);
-  if (act === "reset") return confirmReset(id, button.dataset.reset, name, kind, button.dataset.blocked);
+  if (act === "reset") return confirmReset(id, button.dataset.reset, name, kind, button.dataset.blocked, button.dataset.unconfirmed);
   button.classList.add("spin");
   try {
     if (act === "toggle") await api("PATCH", path, { enabled: on === "true" });

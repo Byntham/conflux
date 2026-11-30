@@ -216,6 +216,19 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
             "this call does not match the account's provider",
         );
     }
+    if allowed != AllowedCall::CodexConsumeCredit {
+        return forward(&app, &account, allowed, call).await;
+    }
+    let Some(slot) = app.usage.start_spend(&account.id).await else {
+        return fail(StatusCode::CONFLICT, "a reset is already being used on this account");
+    };
+    let answer = forward(&app, &account, allowed, call).await;
+    app.usage.forget_resets(&account.id);
+    drop(slot);
+    answer
+}
+
+async fn forward(app: &App, account: &AccountEntry, allowed: AllowedCall, call: ApiCall) -> Response {
     let token = account.access_token();
     let mut req = app.api_call_http.request(allowed.method(), allowed.url(&app.ep));
     for (k, v) in &call.header {

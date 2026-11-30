@@ -22,7 +22,24 @@ pub enum Reply {
     Raw(Vec<(&'static str, String)>, Vec<u8>),
     Endless,
     Delayed(Duration, Box<Reply>),
+    Held(Hold, Box<Reply>),
     EventsWithPause(String, Duration, String),
+}
+
+#[derive(Clone, Default)]
+pub struct Hold {
+    pub arrived: Arc<tokio::sync::Notify>,
+    pub release: Arc<tokio::sync::Notify>,
+}
+
+impl Hold {
+    pub async fn reached(&self) {
+        self.arrived.notified().await;
+    }
+
+    pub fn let_go(&self) {
+        self.release.notify_one();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +95,7 @@ fn build(reply: Reply, dropped: Arc<AtomicBool>) -> Response {
             }
             r.body(Body::from(bytes)).unwrap()
         }
-        Reply::Delayed(..) => unreachable!("delays are handled before building"),
+        Reply::Delayed(..) | Reply::Held(..) => unreachable!("waits are handled before building"),
         Reply::EventsWithPause(first, pause, rest) => {
             let parts = [(Duration::ZERO, first), (pause, rest)];
             let s = futures_util::stream::unfold(parts.into_iter(), |mut parts| async move {
@@ -275,6 +292,11 @@ async fn fake_handler(State(fake): State<Arc<Fake>>, req: Request) -> Response {
             tokio::time::sleep(wait).await;
             build(*inner, dropped)
         }
+        Some(Reply::Held(hold, inner)) => {
+            hold.arrived.notify_one();
+            hold.release.notified().await;
+            build(*inner, dropped)
+        }
         Some(r) => build(r, dropped),
         None => build(
             Reply::Json(200, vec![], json!({"ok": true, "token": token}).to_string()),
@@ -288,6 +310,7 @@ pub struct Harness {
     pub app: Arc<App>,
     pub fake: Arc<Fake>,
     pub base: String,
+    pub fake_base: String,
     pub port: u16,
     pub http: reqwest::Client,
 }
@@ -344,6 +367,7 @@ impl Harness {
             app,
             fake,
             base: format!("http://{addr}"),
+            fake_base: format!("http://{fake_addr}"),
             port,
             http: reqwest::Client::new(),
         }

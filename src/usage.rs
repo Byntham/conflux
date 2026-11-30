@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -17,7 +17,6 @@ pub const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(30);
 const HISTORY_KEPT: chrono::Duration = chrono::Duration::days(7);
 const HISTORY_STEP: chrono::Duration = chrono::Duration::minutes(15);
 const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
-const UNSETTLED_FOR: chrono::Duration = chrono::Duration::minutes(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Sample {
@@ -32,14 +31,6 @@ pub struct Window {
     pub resets_at: Option<DateTime<Utc>>,
     pub duration_secs: Option<i64>,
     pub model_scope: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Unsettled {
-    pub account: String,
-    pub reset: String,
-    pub left: u64,
-    pub at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -315,9 +306,8 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
-    pub(crate) spending: Mutex<HashSet<String>>,
-    spends: Mutex<HashMap<String, u64>>,
-    pub(crate) unsettled: Mutex<Vec<Unsettled>>,
+    pub(crate) spends: Mutex<HashMap<String, u64>>,
+    pub(crate) spend_gate: tokio::sync::RwLock<()>,
     http: reqwest::Client,
     pub(crate) spend_http: reqwest::Client,
     pub(crate) ep: Endpoints,
@@ -344,9 +334,8 @@ impl Usage {
                 })
             }),
             paused: AtomicBool::new(false),
-            spending: Mutex::default(),
             spends: Mutex::default(),
-            unsettled: Mutex::default(),
+            spend_gate: tokio::sync::RwLock::default(),
             http,
             spend_http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -377,18 +366,9 @@ impl Usage {
     }
 
     pub fn export(&self) -> Value {
-        let held = self.snaps.read().unwrap();
-        let mut snaps = held.clone();
-        for id in self.spending.lock().unwrap().iter() {
-            if let Some(s) = snaps.get_mut(id) {
-                s.resets.clear();
-            }
-        }
-        drop(held);
         json!({
-            "snaps": snaps,
+            "snaps": *self.snaps.read().unwrap(),
             "history": *self.history.read().unwrap(),
-            "unsettled": *self.unsettled.lock().unwrap(),
         })
     }
 
@@ -399,9 +379,6 @@ impl Usage {
         if let Ok(history) = serde_json::from_value(state["history"].clone()) {
             *self.history.write().unwrap() = history;
             self.save_history();
-        }
-        if let Ok(unsettled) = serde_json::from_value(state["unsettled"].clone()) {
-            *self.unsettled.lock().unwrap() = unsettled;
         }
     }
 
@@ -436,10 +413,7 @@ impl Usage {
     }
 
     pub async fn finish_spends(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !self.spending.lock().unwrap().is_empty() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        drop(self.spend_gate.write().await);
     }
 
     pub(crate) fn is_paused(&self) -> bool {
@@ -457,34 +431,17 @@ impl Usage {
     }
 
     pub(crate) fn forget_resets(&self, id: &str) {
-        let mut snaps = self.snaps.write().unwrap();
-        *self.spends.lock().unwrap().entry(id.to_string()).or_default() += 1;
-        if let Some(s) = snaps.get_mut(id) {
+        if let Some(s) = self.snaps.write().unwrap().get_mut(id) {
             s.resets.clear();
         }
     }
 
-    fn hide_unsettled(&self, id: &str, snap: &mut Snapshot) {
-        let now = Utc::now();
-        self.unsettled.lock().unwrap().retain(|u| {
-            if u.account != id {
-                return now - u.at < UNSETTLED_FOR;
-            }
-            let listed = snap.resets.iter().position(|r| r.id == u.reset);
-            let went_down = listed.is_some_and(|i| snap.resets[i].left < u.left);
-            if went_down || now - u.at >= UNSETTLED_FOR {
-                return false;
-            }
-            if let Some(i) = listed {
-                snap.resets.remove(i);
-            }
-            true
-        });
+    pub(crate) fn snaps_mut(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<String, Snapshot>> {
+        self.snaps.write().unwrap()
     }
 
-    fn spends_of(&self, id: &str) -> (u64, bool) {
-        let spends = self.spends.lock().unwrap().get(id).copied().unwrap_or(0);
-        (spends, self.spending.lock().unwrap().contains(id))
+    pub(crate) fn spend_count(&self, id: &str) -> u64 {
+        self.spends.lock().unwrap().get(id).copied().unwrap_or(0)
     }
 
     pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
@@ -564,7 +521,7 @@ impl Usage {
         {
             return Ok(());
         }
-        let spends_before = self.spends_of(&e.id);
+        let spends_before = self.spend_count(&e.id);
         let req = match e.provider {
             Provider::Claude => self.signed(
                 reqwest::Method::GET,
@@ -642,12 +599,22 @@ impl Usage {
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
         }
-        let mut snaps = self.snaps.write().unwrap();
-        let spends_after = self.spends_of(&e.id);
-        if spends_after != spends_before || spends_after.1 {
+        let has_resets = matches!(e.provider, Provider::Claude | Provider::Codex);
+        let resets_read = match e.provider {
+            Provider::Claude => body["cedar_ember"]["eligible"].as_bool() == Some(true),
+            _ => !snap.resets_unread,
+        };
+        let _commit = match has_resets {
+            true => Some(e.op_lock.lock().await),
+            false => None,
+        };
+        if self.spend_count(&e.id) != spends_before {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
         }
-        self.hide_unsettled(&e.id, &mut snap);
+        if has_resets {
+            crate::resets::match_attempts(e, &mut snap.resets, resets_read);
+        }
+        let mut snaps = self.snaps.write().unwrap();
         snaps.insert(e.id.clone(), snap.clone());
         drop(snaps);
         self.record(&e.id, snap.windows.iter(), now);

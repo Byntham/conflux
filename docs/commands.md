@@ -68,9 +68,11 @@ claude-1a2b3c4d5e6f  weekly_1                 Weekly reset                 2    
 claude-1a2b3c4d5e6f  fable_1                  Fable reset                  1     Mar 8 2027   usable only once the account reaches a limit it clears
 ```
 
-With a reset ID from that list, it uses that reset. conflux then clears the account's account-wide cooldown and checks its usage again. A used reset is gone, so conflux never uses one on its own. If the provider keeps the reset, for example because the account is not at a limit that the reset clears, the command fails with the provider's reason. If the request fails on the way, the provider does not confirm it in 25 seconds, or it answers with a redirect, a server error, an answer conflux cannot read, or Anthropic's "unavailable", the reset may still be settling. conflux hides it for up to 10 minutes while its count has not gone down. Wait a few minutes, then run `conflux reset <account>` to see whether it was used. conflux refuses a second reset on the same account until the first one finishes.
+With a reset ID from that list, it uses that reset. conflux then clears the account's account-wide cooldown and checks its usage again. A used reset is gone, so conflux never uses one on its own. If the provider keeps the reset, for example because the account is not at a limit that the reset clears, the command fails with the provider's reason. conflux refuses a second reset on the same account until the first one finishes.
 
-The dashboard shows the same resets under each account, with a Use button that asks before it spends one.
+Sometimes the provider does not confirm the request. It may time out after 25 seconds, drop the connection after the request went out, or answer with a redirect, a server error, something conflux cannot read, or Anthropic's "unavailable". The reset may then be used or not. The list shows it with the status `last use not confirmed, using it again repeats that request`. Using it again sends the same request ID, which the provider treats as the same attempt, so the two tries use at most one reset. The status clears once the provider answers the request, or a usage check shows a lower count or no longer lists the reset. If conflux could not reach the provider at all, nothing was sent and the reset stays as it was.
+
+The dashboard shows the same resets under each account, with a Use button that asks before it spends one. An unconfirmed reset shows a Retry button.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 

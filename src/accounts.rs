@@ -123,6 +123,10 @@ impl Journal {
         self.dir.join(format!("receipt-{n}"))
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn has_claim(&self, n: u64) -> bool {
         self.claim_path(n).exists()
     }

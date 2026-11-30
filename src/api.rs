@@ -528,24 +528,18 @@ pub async fn use_reset(
                 .get(&spending.id)
                 .is_some_and(|now| Arc::ptr_eq(&now, &spending))
         };
-        let refilled = || {
+        let spent = hub.usage.spend_reset(&spending, &req.reset, listed).await;
+        if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
+            return spent;
+        }
+        if spent.as_ref().is_ok_and(|s| s.used) {
             hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);
-        };
-        let spent = hub.usage.spend_reset(&spending, &req.reset, listed, refilled).await;
-        let spent = match spent {
-            Err(SpendError::Upstream(why)) => {
-                if let Err(err) = hub.usage.poll(&spending).await {
-                    tracing::warn!(account = %spending.id, "usage poll after a refused limit reset failed: {err}");
-                }
-                return Err(SpendError::Upstream(why));
-            }
-            other => other?,
-        };
+        }
         if let Err(err) = hub.usage.poll(&spending).await {
             tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
         }
-        Ok(spent)
+        spent
     })
     .await
     .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
@@ -559,14 +553,15 @@ pub async fn use_reset(
             StatusCode::CONFLICT,
             format!("{id} is already using a reset. Wait for it to finish."),
         )),
-        Err(SpendError::Upstream(why)) => Err(ApiError(
+        Err(SpendError::NotSent(who)) => Err(ApiError(
             StatusCode::BAD_GATEWAY,
-            format!("{why} The reset was not used. Run `conflux reset {id}` to list it again."),
+            format!("conflux could not reach {who}, so the reset was not sent."),
         )),
-        Err(SpendError::Unconfirmed { who, label, left }) => Err(ApiError(
+        Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
+        Err(SpendError::Unconfirmed { who, label }) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
             format!(
-                "{who} did not confirm the {label}, which had {left} left. It may still be settling, so conflux hides it while the count stays at {left}, for up to 10 minutes. Wait a few minutes, then run `conflux reset {id}` to see whether it went down."
+                "{who} did not confirm the {label}. conflux kept the request, so using the reset again repeats that request instead of spending another."
             ),
         )),
     }

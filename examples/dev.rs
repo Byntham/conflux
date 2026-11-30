@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,6 +105,9 @@ struct Pretend {
     quotas: Mutex<HashMap<String, Quota>>,
     turns: AtomicU64,
     release: Mutex<Option<String>>,
+    spent_requests: Mutex<HashSet<String>>,
+    unconfirm_next: Mutex<HashSet<String>>,
+    settling: Mutex<HashSet<String>>,
 }
 
 impl Pretend {
@@ -129,6 +132,9 @@ impl Pretend {
             quotas: Mutex::new(quotas),
             turns: AtomicU64::new(0),
             release: Mutex::new(None),
+            spent_requests: Mutex::default(),
+            unconfirm_next: Mutex::default(),
+            settling: Mutex::default(),
         })
     }
 
@@ -288,34 +294,61 @@ async fn claude_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -
     )
 }
 
-fn spend_reset(pretend: &Pretend, name: &str) -> Option<u64> {
+enum Spend {
+    Used(u64),
+    Repeated,
+    NoneLeft,
+    Unconfirmed,
+}
+
+fn spend_reset(pretend: &Pretend, name: &str, request_id: &str) -> Spend {
+    if pretend.spent_requests.lock().unwrap().contains(request_id) {
+        println!("provider: {name} repeated request {request_id}, which already used a reset");
+        return Spend::Repeated;
+    }
+    let settled = pretend.settling.lock().unwrap().remove(request_id);
+    if !settled && pretend.unconfirm_next.lock().unwrap().remove(name) {
+        pretend.settling.lock().unwrap().insert(request_id.to_string());
+        println!("provider: {name} is still settling request {request_id}, answering HTTP 502");
+        return Spend::Unconfirmed;
+    }
     let mut quotas = pretend.quotas.lock().unwrap();
-    let q = quotas.get_mut(name).filter(|q| q.resets_left > 0)?;
+    let Some(q) = quotas.get_mut(name).filter(|q| q.resets_left > 0) else {
+        return Spend::NoneLeft;
+    };
     q.resets_left -= 1;
     q.resets_used += 1;
     q.exhausted = false;
     q.short_pct = 0.0;
     q.long_pct = 0.0;
     println!("provider: {name} used a limit reset, {} left", q.resets_left);
-    Some(q.resets_left)
+    pretend.spent_requests.lock().unwrap().insert(request_id.to_string());
+    Spend::Used(q.resets_left)
+}
+
+fn gateway_error() -> Response {
+    respond(StatusCode::BAD_GATEWAY, "text/plain", vec![], "bad gateway\n".into())
 }
 
 async fn claude_reset(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let Some((name, _)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    if body["program"] != "cedar_ember" || body["grant_id"] != "weekly_dev" || !body["request_id"].is_string() {
+    let Some(request_id) = body["request_id"].as_str().filter(|_| body["program"] == "cedar_ember") else {
         return json_reply(
             StatusCode::OK,
             vec![],
             json!({"result": "unavailable", "reason": "unknown_grant"}),
         );
-    }
-    let answer = match spend_reset(&pretend, &name) {
-        Some(left) => {
+    };
+    let answer = match spend_reset(&pretend, &name, request_id) {
+        Spend::Unconfirmed => return gateway_error(),
+        Spend::Used(left) => {
             json!({"result": "reset", "reason": null, "resets_left": left, "cleared": ["five_hour", "seven_day"]})
         }
-        None => json!({"result": "already_used", "reason": null, "resets_left": 0, "cleared": []}),
+        Spend::Repeated | Spend::NoneLeft => {
+            json!({"result": "already_used", "reason": null, "resets_left": null, "cleared": []})
+        }
     };
     json_reply(StatusCode::OK, vec![], answer)
 }
@@ -342,28 +375,29 @@ async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) 
 }
 
 async fn codex_consume(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let Some((name, quota)) = pretend.caller(&headers) else {
+    let Some((name, _)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    if body["credit_id"] != format!("credit-{:04}", quota.resets_used + 1) {
-        return json_reply(
-            StatusCode::OK,
-            vec![],
-            json!({"code": "already_redeemed", "windows_reset": 0}),
-        );
-    }
-    if !body["redeem_request_id"].is_string() {
+    let Some(request_id) = body["redeem_request_id"].as_str() else {
         return json_reply(
             StatusCode::BAD_REQUEST,
             vec![],
             json!({"detail": "redeem_request_id is required"}),
         );
-    }
-    let answer = match spend_reset(&pretend, &name) {
-        Some(_) => json!({"code": "reset", "windows_reset": 2}),
-        None => json!({"code": "no_credit", "windows_reset": 0}),
+    };
+    let answer = match spend_reset(&pretend, &name, request_id) {
+        Spend::Unconfirmed => return gateway_error(),
+        Spend::Used(_) => json!({"code": "reset", "windows_reset": 2}),
+        Spend::Repeated => json!({"code": "already_redeemed", "windows_reset": 0}),
+        Spend::NoneLeft => json!({"code": "no_credit", "windows_reset": 0}),
     };
     json_reply(StatusCode::OK, vec![], answer)
+}
+
+async fn unconfirm(State(pretend): State<Arc<Pretend>>, UrlPath(name): UrlPath<String>) -> Response {
+    pretend.unconfirm_next.lock().unwrap().insert(name.clone());
+    let text = format!("{name}'s next limit reset answers HTTP 502 and settles when the same request comes again.\n");
+    respond(StatusCode::OK, "text/plain", vec![], text)
 }
 
 async fn codex_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -> Response {
@@ -658,6 +692,7 @@ async fn start_provider() -> Result<String> {
         .route("/meta/muse-code/key", post(muse_key))
         .route("/dev/exhaust/{name}", post(exhaust))
         .route("/dev/restore/{name}", post(restore))
+        .route("/dev/unconfirm/{name}", post(unconfirm))
         .route("/dev/release/{version}", post(offer_release))
         .route("/releases/latest", get(latest_release))
         .fallback(no_reply)
@@ -958,6 +993,8 @@ async fn main() -> Result<()> {
             println!("  curl -X POST {base}/dev/restore/dev-a");
             println!("Use a Claude or Codex limit reset from the dashboard, or list and use one with the CLI:");
             println!("  CONFLUX_HOME={hub_home} {conflux} reset <account> [reset]");
+            println!("Make an account's next reset come back unconfirmed until it is retried:");
+            println!("  curl -X POST {base}/dev/unconfirm/dev-a");
             println!("Offer a newer release, so the machines show an update:");
             println!("  curl -X POST {base}/dev/release/9.9.9");
         }
