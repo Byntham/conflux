@@ -523,16 +523,16 @@ pub async fn use_reset(
     let hub = app.clone();
     let spending = e.clone();
     let spent = tokio::spawn(async move {
-        let held = spending.op_lock.lock().await;
-        if hub.store.get(&spending.id).is_none() {
-            return Err(SpendError::Refused(format!("{} was removed", spending.id)));
-        }
+        let listed = || {
+            hub.store
+                .get(&spending.id)
+                .is_some_and(|now| Arc::ptr_eq(&now, &spending))
+        };
         let refilled = || {
             hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);
         };
-        let spent = hub.usage.spend_reset(&spending, &req.reset, refilled).await;
-        drop(held);
+        let spent = hub.usage.spend_reset(&spending, &req.reset, listed, refilled).await;
         let spent = match spent {
             Err(SpendError::Upstream(why)) => {
                 if let Err(err) = hub.usage.poll(&spending).await {

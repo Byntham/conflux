@@ -18,7 +18,7 @@ pub struct LimitReset {
     pub blocked: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Spent {
     pub used: bool,
     pub message: String,
@@ -249,23 +249,33 @@ impl Usage {
         }
     }
 
-    pub async fn spend_reset(&self, e: &AccountEntry, id: &str, when_used: impl FnOnce()) -> Result<Spent, SpendError> {
+    pub async fn spend_reset(
+        &self,
+        e: &AccountEntry,
+        id: &str,
+        still_listed: impl FnOnce() -> bool,
+        when_used: impl FnOnce(),
+    ) -> Result<Spent, SpendError> {
         let (url, body, who) = self.spend_request(e, id)?;
         if !self.spending.lock().unwrap().insert(e.id.clone()) {
             return Err(SpendError::Busy);
         }
-        if self.is_paused() {
+        let refuse = |why: String| {
             self.spending.lock().unwrap().remove(&e.id);
-            return Err(SpendError::Refused(
-                "the hub is handing off to a new process. Try again in a minute.".into(),
-            ));
+            Err(SpendError::Refused(why))
+        };
+        let _account = e.op_lock.lock().await;
+        if self.is_paused() {
+            return refuse("the hub is handing off to a new process. Try again in a minute.".into());
+        }
+        if !still_listed() {
+            return refuse(format!("{} was removed", e.id));
         }
         let Some(reset) = self.get(&e.id).resets.into_iter().find(|r| r.id == id) else {
-            self.spending.lock().unwrap().remove(&e.id);
-            return Err(SpendError::Refused(format!(
+            return refuse(format!(
                 "{} has no reset {id}. Run `conflux reset {}` to list its resets.",
                 e.id, e.id
-            )));
+            ));
         };
         let _spending = Spending {
             usage: self,

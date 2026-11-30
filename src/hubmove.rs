@@ -175,7 +175,7 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
         hub: target.hub.clone(),
         address: Some(target.address),
     };
-    match app.hub_state.compare_and_set(&HubState::Active, moving) {
+    match app.hub_state.compare_and_set(&HubState::Active, moving.clone()) {
         Ok(true) => {}
         Ok(false) => return fail(StatusCode::CONFLICT, "the hub is not active"),
         Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -184,6 +184,9 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
     app.refresher.close_gate().await;
     app.usage.set_paused(true);
     app.usage.finish_spends().await;
+    if app.hub_state.get() != moving {
+        return fail(StatusCode::CONFLICT, "the move was cancelled");
+    }
     let _ = app.ws_shutdown.send(true);
     let sent = export_accounts(app.store.dir()).map(|files| {
         let command = json!({
