@@ -47,7 +47,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private let host: NSHostingView<AnyView>
     private var changes: AnyCancellable?
     private var outsideClicks: Any?
-    private var mouseUp: Any?
+    private let systemCapsuleLag: TimeInterval = 0.008
     private var appearanceChange: NSKeyValueObservation?
     private var closedAt = Date.distantPast
 
@@ -102,6 +102,9 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         NotificationCenter.default.addObserver(
             self, selector: #selector(close), name: NSApplication.didResignActiveNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateIcon), name: NSWindow.didChangeOcclusionStateNotification, object: highlight
+        )
     }
 
     private func modelChanged() {
@@ -110,10 +113,14 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if highlight.isVisible { showHighlight() }
     }
 
-    private func updateIcon() {
+    private var highlightDrawsIcon: Bool {
+        highlight.isVisible && highlight.contentView?.isHidden == false && highlight.occlusionState.contains(.visible)
+    }
+
+    @objc private func updateIcon() {
         let image = MenuBarIcon.image(badge: model.attention, dimmed: model.isDown)
         icon.image = image
-        item.button?.image = highlight.isVisible ? NSImage(size: image.size) : image
+        item.button?.image = highlightDrawsIcon ? NSImage(size: image.size) : image
         item.button?.setAccessibilityLabel(model.needsAttention ? "conflux needs attention" : "conflux")
     }
 
@@ -121,23 +128,21 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
-            open(pressed: NSEvent.pressedMouseButtons & 1 != 0)
+            open()
         }
     }
 
-    private func open(pressed: Bool) {
+    private func open() {
         model.menuOpened()
         place()
         NSApp.activate(ignoringOtherApps: true)
+        glass.isHidden = true
+        capsule.isHidden = true
+        highlight.contentView?.isHidden = false
+        showHighlight()
+        CATransaction.flush()
         panel.makeKeyAndOrderFront(nil)
-        if #available(macOS 26, *), pressed {
-            mouseUp = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                self?.showHighlight()
-                return event
-            }
-        } else {
-            showHighlight()
-        }
+        revealHighlightAfterRelease()
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in self?.close() }
         }
@@ -145,14 +150,15 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 
     @objc private func close() {
         guard panel.isVisible else { return }
+        highlight.contentView?.isHidden = true
+        updateIcon()
+        CATransaction.flush()
+        highlight.orderOut(nil)
         panel.orderOut(nil)
         closedAt = Date()
-        highlight.orderOut(nil)
-        updateIcon()
         if #unavailable(macOS 26) {
             item.button?.layer?.backgroundColor = nil
         }
-        stopWaitingForMouseUp()
         model.menuClosed()
         if let outsideClicks {
             NSEvent.removeMonitor(outsideClicks)
@@ -160,23 +166,32 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
     }
 
-    private func stopWaitingForMouseUp() {
-        if let mouseUp {
-            NSEvent.removeMonitor(mouseUp)
-            self.mouseUp = nil
+    private func revealHighlightAfterRelease() {
+        let pressed = CGEventSource.buttonState(.hidSystemState, button: .left)
+        let sinceRelease = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
+        let wait = pressed ? 0.004 : systemCapsuleLag - sinceRelease
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in
+            guard let self, self.highlight.isVisible, self.glass.isHidden else { return }
+            guard !pressed else { return self.revealHighlightAfterRelease() }
+            self.glass.isHidden = false
+            self.capsule.isHidden = false
+            CATransaction.flush()
         }
     }
 
     private func showHighlight() {
-        stopWaitingForMouseUp()
-        guard panel.isVisible, let button = item.button, let anchor = button.window else { return }
+        guard let button = item.button, let anchor = button.window else { return }
         guard #available(macOS 26, *) else {
             button.effectiveAppearance.performAsCurrentDrawingAppearance {
                 button.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
             }
             return
         }
-        let bounds = anchor.convertToScreen(button.convert(button.bounds, to: nil))
+        let screen = anchor.screen?.frame ?? .zero
+        let menuBarTop = anchor.screen?.visibleFrame.maxY ?? screen.maxY
+        let centering = menuBarTop < screen.maxY ? (screen.maxY + menuBarTop) / 2 - anchor.frame.midY : 0
+        let onScreen = { (rect: CGRect) in anchor.convertToScreen(button.convert(rect, to: nil)).offsetBy(dx: 0, dy: centering) }
+        let bounds = onScreen(button.bounds)
         let rect = bounds.insetBy(dx: -2, dy: -1)
         let frame = rect.integral
         highlight.setFrame(frame, display: false)
@@ -191,20 +206,14 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
             capsule.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         }
-        let size = icon.image?.size ?? .zero
-        let glyph = CGRect(
-            x: bounds.midX + 0.5 - frame.minX - size.width / 2,
-            y: bounds.midY - frame.minY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
+        let image = button.cell?.imageRect(forBounds: button.bounds) ?? button.bounds
+        let glyph = onScreen(image).offsetBy(dx: -frame.minX, dy: -frame.minY)
         icon.frame = highlight.contentView?.backingAlignedRect(glyph, options: .alignAllEdgesNearest) ?? glyph
         let appearances: [NSAppearance.Name] = [
             .aqua, .vibrantDark, .accessibilityHighContrastAqua, .accessibilityHighContrastVibrantDark,
         ]
         icon.appearance = NSAppearance(named: button.effectiveAppearance.bestMatch(from: appearances) ?? .aqua)
         highlight.orderFront(nil)
-        updateIcon()
     }
 
     private func place() {
@@ -226,7 +235,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !panel.isVisible { open(pressed: false) }
+        if !panel.isVisible { open() }
         return false
     }
 }
