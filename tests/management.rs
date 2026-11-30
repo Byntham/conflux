@@ -337,12 +337,13 @@ async fn resets_clear_cooldowns() {
     let usage_app = h.app.clone();
     let early_poll = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    h.reply("at-a", Reply::Json(502, vec![], "{}".into()));
+    let unsettled = json!({"result": "unavailable", "reason": "reset_unconfirmed", "resets_left": null, "cleared": []});
+    h.reply("at-a", Reply::Json(200, vec![], unsettled.to_string()));
     let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
     assert_eq!(
         status,
         StatusCode::GATEWAY_TIMEOUT,
-        "a 502 may come after the spend: {v}"
+        "Anthropic may still settle an unavailable claim: {v}"
     );
     assert!(v["error"].as_str().unwrap().contains("which had 1 left"), "{v}");
     assert!(

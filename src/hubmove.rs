@@ -185,6 +185,9 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
     app.usage.set_paused(true);
     app.usage.finish_spends().await;
     if app.hub_state.get() != moving {
+        if app.hub_state.get() == HubState::Active {
+            app.usage.set_paused(false);
+        }
         return fail(StatusCode::CONFLICT, "the move was cancelled");
     }
     let _ = app.ws_shutdown.send(true);

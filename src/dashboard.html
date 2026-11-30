@@ -991,7 +991,7 @@ function renderNotes(a) {
   if (a.usage.resets_unread) notes.push('<span class="note quiet">Reset credits could not be read</span>');
   for (const r of a.usage.resets || []) {
     const name = `${r.label}${r.left > 1 ? `, ${r.left} left` : ""}`;
-    const expires = r.expires_at ? `, expires ${shortDate(r.expires_at)}` : "";
+    const expires = r.expires_at ? `, ${r.left > 1 ? "next expires" : "expires"} ${shortDate(r.expires_at)}` : "";
     notes.push(`<span class="reset-note ${r.blocked ? "waits" : ""}" title="${esc(r.blocked || "Ready to use")}">${esc(name + expires + (r.blocked ? `, ${r.blocked}` : ""))}<button class="btn small" data-act="reset" data-id="${esc(a.id)}" data-reset="${esc(r.id)}" data-name="${esc(a.email || a.id)}" data-kind="${esc(r.label)}" data-blocked="${esc(r.blocked || "")}">Use</button></span>`);
   }
   return notes;

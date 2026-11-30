@@ -183,7 +183,6 @@ fn claude_spent(v: &Value, label: &str) -> Option<Spent> {
             format!("Anthropic kept the {label}, because a reset was used moments ago. Try again in a minute.")
         }
         "ineligible" => format!("Anthropic says this account cannot use limit resets{because}."),
-        "unavailable" => format!("Anthropic says the {label} is not available right now{because}."),
         _ => return None,
     };
     Some(Spent {
