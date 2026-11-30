@@ -38,14 +38,14 @@ A fix that works on one path is often missing from the others. Before calling a 
 
 ## Code style
 
-- No code comments. If code needs explaining, give it better names, add a test, or restructure it.
+- No code comments. If code needs explaining, it needs a better name, or a test.
 - Never put real hostnames, IP addresses, tailnet names, or personal paths in code, tests, or docs.
 - Don't commit plans, research notes, or agent scratch files.
 
 ## Tests
 
 - Prefer integration tests in `tests/` that drive real behavior.
-- Don't commit unit tests, instead verify in real environments.
+- Unit tests should be used sparingly, and be high quality. Not every little change needs one.
 - Extend an existing test before writing a new one.
 - Every test must be able to catch a real bug. Don't test defaults, string templates, trivial helpers, or behavior another test already covers.
 - `tests/traffic.rs` limits what the hub sends the dashboard and its machines. When a limit fails, fix the regression, or raise the limit in the same PR and say why in the PR body.
