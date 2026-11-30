@@ -542,7 +542,8 @@ pub async fn use_reset(
         if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
             return (spent, false, false);
         }
-        if spent.as_ref().is_ok_and(|s| s.used) {
+        let confirmed = spent.as_ref().is_ok_and(|s| s.used);
+        if confirmed {
             hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);
         }
@@ -566,7 +567,7 @@ pub async fn use_reset(
                 message: format!("{who} did not confirm the {label}, but a usage check shows it was used."),
             });
         }
-        if spent.as_ref().is_ok_and(|s| s.used) {
+        if !confirmed && spent.as_ref().is_ok_and(|s| s.used) {
             hub.router.clear_account_cooldown(&spending.id);
         }
         (spent, checked, settled)

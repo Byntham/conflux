@@ -94,8 +94,18 @@ fn clear_attempt(e: &AccountEntry, path: &std::path::Path) {
 }
 
 pub(crate) fn has_recent_attempt(e: &AccountEntry) -> bool {
+    let Ok(entries) = std::fs::read_dir(e.journal.dir()) else {
+        return e.journal.dir().exists();
+    };
     let now = Utc::now();
-    attempts(e).iter().any(|(_, a)| now - a.at < RETRY_FOR)
+    entries.filter_map(Result::ok).any(|entry| {
+        let spend = entry.file_name().to_string_lossy().starts_with("spend-");
+        spend
+            && fsutil::read_json::<Attempt>(&entry.path())
+                .ok()
+                .flatten()
+                .is_none_or(|a| now - a.at < RETRY_FOR)
+    })
 }
 
 pub(crate) fn has_attempt(e: &AccountEntry, reset: &str) -> bool {
@@ -434,6 +444,12 @@ impl Usage {
             )));
         }
         let retry = earlier.is_some();
+        if reset.unconfirmed && !retry {
+            return Err(SpendError::Refused(format!(
+                "The {} was marked not confirmed, but its earlier try has since settled, so conflux sent nothing. Check the account's usage, then use it again.",
+                reset.label
+            )));
+        }
         if seen.is_some_and(|s| s.left != reset.left || s.unconfirmed != retry) {
             return Err(SpendError::Refused(format!(
                 "The {} changed since you looked, so conflux sent nothing. Check it, then use it again.",
@@ -460,38 +476,25 @@ impl Usage {
                 self.forget_resets(&e.id);
                 Ok(spent)
             }
-            Ok(spent) if retry => {
-                self.mark_unconfirmed(&e.id, &reset.id, true);
-                Err(SpendError::Unconfirmed {
-                    who: target.who,
-                    label: reset.label.clone(),
-                    left: attempt.left,
-                    note: Some(spent.message),
-                })
-            }
             Err(unconfirmed @ SpendError::Unconfirmed { .. }) => {
                 self.mark_unconfirmed(&e.id, &reset.id, true);
                 Err(unconfirmed)
             }
-            Err(SpendError::Upstream(why)) if retry => {
+            answer if retry => {
+                let note = match answer {
+                    Ok(spent) => spent.message,
+                    Err(SpendError::Upstream(why) | SpendError::Refused(why)) => why,
+                    Err(SpendError::NotSent(who)) => format!("conflux could not reach {who} for the retry."),
+                    Err(_) => String::new(),
+                };
                 self.mark_unconfirmed(&e.id, &reset.id, true);
                 Err(SpendError::Unconfirmed {
                     who: target.who,
                     label: reset.label.clone(),
                     left: attempt.left,
-                    note: Some(why),
+                    note: Some(note).filter(|n| !n.is_empty()),
                 })
             }
-            Err(SpendError::NotSent(who)) if retry => {
-                self.mark_unconfirmed(&e.id, &reset.id, true);
-                Err(SpendError::Unconfirmed {
-                    who,
-                    label: reset.label.clone(),
-                    left: attempt.left,
-                    note: Some(format!("conflux could not reach {who} for the retry.")),
-                })
-            }
-            answer if retry => answer,
             answer => {
                 clear_attempt(e, &path);
                 answer

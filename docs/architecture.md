@@ -107,7 +107,7 @@ Before the request leaves, the hub writes an attempt to `spend-<hash>.json` in t
 
 On a first try, an answer conflux understands deletes the file, and that includes a 4xx. A connection that never opened sent nothing, so it deletes the file too. A timeout, a connection dropped after sending, a redirect, a 5xx, an answer conflux cannot read, or Anthropic's `unavailable` keeps the file, and the reset shows as `unconfirmed`.
 
-Using the reset again within 10 minutes of the first try resends the same ID, which is how long Claude Code reuses one. A retry answered `already_used` or `already_redeemed` counts as used and deletes the file. Any other retry answer counts as unconfirmed and keeps the file, because the first try may still have used the reset. That covers Claude's `cooldown`, a 4xx, a 429, or a connection that never opened. A spend that finds a file older than 10 minutes sends nothing. It deletes the file only if a poll read the count after the first try. Otherwise it keeps the file, so the owner cannot start a new request against a count from before the first try.
+Using the reset again within 10 minutes of the first try resends the same ID, which is how long Claude Code reuses one. A retry answered `already_used` or `already_redeemed` counts as used and deletes the file. Any other retry answer counts as unconfirmed and keeps the file, because the first try may still have used the reset. That covers Claude's `cooldown`, a 4xx, a 429, or a connection that never opened. A spend that finds a file older than 10 minutes sends nothing. It deletes the file only if a poll read the count after the first try. Otherwise it keeps the file, so the owner cannot start a new request against a count from before the first try. A spend of a reset still listed as unconfirmed, whose file is gone, sends nothing and asks the owner to check usage first.
 
 A poll deletes the file when it lists the reset with a lower count, when its grant or credit list no longer has the reset, or when the file is 10 minutes old. A Claude answer counts as a full list only when every grant in it has a count. After a spend that was not confirmed, the hub reports the reset as used only when the follow-up poll succeeded and read the reset list, the file is gone, and the count went down or the reset is gone. A file that only aged out does not count.
 
@@ -115,7 +115,7 @@ After a used reset, the hub clears the account's account-wide cooldown and empti
 
 T3 Code's consume runs in its own task under the account's lock, so a client that disconnects does not end it early. Afterwards the hub forgets the account's listed credits and marks its usage reading stale, so the poller reads it again within a minute.
 
-Removing an account waits for a running spend. It is refused while the account has an attempt younger than 10 minutes, because removal deletes the journal folder and with it the request ID. Removal also drops the account's usage reading, and a poll still running for the removed entry saves nothing, so an account added again starts from a fresh poll.
+Removing an account waits for a running spend. It is refused while the account has an attempt younger than 10 minutes, or one it cannot read, because removal deletes the journal folder and with it the request ID. Removal also drops the account's usage reading, and a poll still running for the removed entry saves nothing, so an account added again starts from a fresh poll.
 
 Before an update starts the new process, and before a hub move hands off, the hub refuses new spends and waits for running ones.
 

@@ -494,6 +494,30 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
         h.app.usage.get(&a.id).resets[0].unconfirmed,
         "a retry the provider does not count as used keeps the attempt"
     );
+    let file = attempt_files(h.dir.path()).pop().unwrap();
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let sent = claims(&h).len();
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::BAD_REQUEST,
+        "a reset listed as not confirmed whose record is gone sends nothing"
+    );
+    assert_eq!(claims(&h).len(), sent);
+    std::fs::write(&file, "{").unwrap();
+    let r = h
+        .http
+        .delete(format!("{}{}", h.base, a.path))
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::CONFLICT,
+        "an unreadable record still blocks removal"
+    );
+    std::fs::write(&file, kept).unwrap();
 
     let r = h
         .http

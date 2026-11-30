@@ -617,9 +617,9 @@ impl Usage {
             }
             _ => !snap.resets_unread && body["rate_limit_reset_credits"]["available_count"].is_number(),
         };
-        let _commit = match has_resets {
-            true => Some(e.op_lock.lock().await),
-            false => None,
+        let _commit = match e.provider {
+            Provider::Muse => None,
+            _ => Some(e.op_lock.lock().await),
         };
         if e.is_removed() {
             anyhow::bail!("the account was removed during the usage poll");
