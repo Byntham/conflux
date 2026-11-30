@@ -17,6 +17,7 @@ use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
 use crate::machines;
 use crate::oauth::{self, DevicePoll, DeviceToken, Pkce};
+use crate::resets::SpendError;
 use crate::usage::Snapshot;
 use crate::{dashboard, setup, update};
 
@@ -506,6 +507,40 @@ pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
     let e = account(&app, &id)?;
     app.usage.poll(&e).await?;
     Ok(Json(account_view(&app, &e)))
+}
+
+#[derive(Deserialize)]
+pub struct UseReset {
+    reset: String,
+}
+
+pub async fn use_reset(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Json(req): Json<UseReset>,
+) -> ApiResult<Json<Value>> {
+    let e = account(&app, &id)?;
+    let answer = match app.usage.spend_reset(&e, &req.reset).await {
+        Ok(spent) if spent.used => {
+            app.router.clear(&e.id);
+            Ok(spent.message)
+        }
+        Ok(spent) => Err(ApiError(StatusCode::CONFLICT, spent.message)),
+        Err(SpendError::Refused(why)) => return Err(ApiError(StatusCode::BAD_REQUEST, why)),
+        Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
+        Err(SpendError::Unconfirmed(who)) => Err(ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!(
+                "{who} did not confirm the reset. Run `conflux reset {id}` to see whether it was used before you try again."
+            ),
+        )),
+    };
+    app.usage.invalidate(&e.id);
+    if let Err(err) = app.usage.poll(&e).await {
+        tracing::warn!(account = %e.id, "usage poll after a limit reset failed: {err}");
+    }
+    let message = answer?;
+    Ok(Json(json!({ "message": message, "account": account_view(&app, &e) })))
 }
 
 fn find_guest(app: &App, name: &str) -> ApiResult<(String, Guest)> {

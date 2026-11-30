@@ -187,6 +187,8 @@
   .note { color: var(--warn); font-weight: 600; }
   .note.bad { color: var(--bad); }
   .note.quiet { font-weight: 420; color: var(--muted); }
+  .reset-note { display: inline-flex; align-items: center; gap: 8px; color: var(--fg); }
+  .reset-note .btn.small { height: 22px; padding: 0 8px; font-size: 12.5px; }
   .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 18px; }
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
   .ledger.snug .email wbr { display: none; }
@@ -985,7 +987,18 @@ function renderNotes(a) {
   }
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
+  for (const r of a.usage.resets || []) {
+    const name = `${r.label}${r.left > 1 ? `, ${r.left} left` : ""}`;
+    const expires = r.expires_at ? `, expires ${shortDate(r.expires_at)}` : "";
+    notes.push(`<span class="reset-note" title="${esc(r.blocked || "Ready to use")}">${esc(name + expires)}<button class="btn small" data-act="reset" data-id="${esc(a.id)}" data-reset="${esc(r.id)}" data-name="${esc(a.email || a.id)}" data-kind="${esc(r.label)}" data-blocked="${esc(r.blocked || "")}">Use</button></span>`);
+  }
   return notes;
+}
+
+function shortDate(iso) {
+  const t = new Date(iso);
+  const year = t.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return t.toLocaleDateString(undefined, { month: "short", day: "numeric", year });
 }
 
 function accountMeta(a) {
@@ -2542,6 +2555,20 @@ function confirmRemove(id, name, kind) {
   };
 }
 
+function confirmReset(id, reset, name, label, blocked) {
+  const waits = blocked ? ` Its provider says it is ${esc(blocked)}.` : "";
+  openModal(`<h2>Use the ${esc(label)}?</h2><p>It refills ${masked(name)}'s usage limits now. A used reset is gone.${waits}</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
+  $("confirm-reset").onclick = async () => {
+    closeModal();
+    toast("Using the reset", false, true);
+    try {
+      const done = await api("POST", `/conflux/api/accounts/${encodeURIComponent(id)}/reset`, { reset });
+      await refresh();
+      toast(done.message);
+    } catch (e) { showError(e); refresh(); }
+  };
+}
+
 const OS_NAMES = { linux: "Linux", macOS: "macOS", windows: "Windows" };
 
 function foundRow(m) {
@@ -2658,6 +2685,7 @@ async function accountAction(button) {
   const path = `/conflux/api/accounts/${encodeURIComponent(id)}`;
   closeMenu();
   if (act === "remove") return confirmRemove(id, name, kind);
+  if (act === "reset") return confirmReset(id, button.dataset.reset, name, kind, button.dataset.blocked);
   button.classList.add("spin");
   try {
     if (act === "toggle") await api("PATCH", path, { enabled: on === "true" });

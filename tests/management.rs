@@ -182,17 +182,36 @@ async fn api_call_reads_grok_billing_with_the_grok_token() {
     assert_eq!(headers["x-xai-token-auth"], "xai-grok-cli");
 }
 
+fn cool(h: &Harness, id: &str) {
+    let until = chrono::Utc::now() + chrono::Duration::hours(1);
+    h.app.router.cool(id, conflux::router::ACCOUNT, until, "x");
+    assert_eq!(h.app.router.cooldowns(id).len(), 1);
+}
+
+async fn owner(h: &Harness, path: &str, body: Value) -> (StatusCode, Value) {
+    let r = h
+        .http
+        .post(format!("{}{path}", h.base))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (r.status(), r.json().await.unwrap())
+}
+
+fn sent_to(h: &Harness, path: &str) -> Vec<(String, Value)> {
+    let sent = h.fake.sent.lock().unwrap();
+    let to_path = sent.iter().filter(|(to, _)| to.split('?').next() == Some(path));
+    to_path
+        .map(|(to, body)| (to.clone(), serde_json::from_str(body).unwrap_or(Value::Null)))
+        .collect()
+}
+
 #[tokio::test]
-async fn reset_quota_clears_cooldowns() {
+async fn resets_clear_cooldowns() {
     let h = Harness::new().await;
     let id = h.add(Provider::Codex, "c").await;
-    h.app.router.cool(
-        &id,
-        conflux::router::ACCOUNT,
-        chrono::Utc::now() + chrono::Duration::hours(1),
-        "x",
-    );
-    assert_eq!(h.app.router.cooldowns(&id).len(), 1);
+    cool(&h, &id);
     let r = post(&h, "reset-quota", json!({"auth_index": id})).await;
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
@@ -201,4 +220,154 @@ async fn reset_quota_clears_cooldowns() {
     assert!(h.app.router.cooldowns(&id).is_empty());
     let r = post(&h, "reset-quota", json!({"auth_index": "missing"})).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    let org = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    let claude = h.add_as(Provider::Claude, "a", &format!("acct-a:{org}")).await;
+    let grant = |id: &str, label: &str, left: u64, usable: bool| {
+        json!({"id": id, "label": label, "resets_total": 2, "resets_left": left, "ends_at": "2030-03-08T00:00:00Z",
+               "clears": ["five_hour", "seven_day"], "paused": false, "usable_now": usable, "use_requires_limit": true,
+               "percent_used": {}, "blocking": if usable { json!([]) } else { json!(["five_hour"]) },
+               "type": "weekly", "gives_back_weekly": false, "unavailable_reason": null})
+    };
+    let usage = |grants: Vec<Value>| {
+        let body = json!({"five_hour": {"utilization": 100.0}, "seven_day": {"utilization": 40.0},
+            "cedar_ember": {"eligible": true, "at_limit": true, "exhausted": ["five_hour"], "grants": grants,
+                            "next_grant_id": "weekly_1", "weekly_resets_at": null, "cooldown_until": null}});
+        Reply::Json(200, vec![], body.to_string())
+    };
+    h.reply(
+        "at-a",
+        usage(vec![
+            grant("weekly_1", "Weekly reset", 2, true),
+            grant("fable_1", "Fable reset", 1, false),
+            grant("spent_1", "Weekly reset", 0, true),
+            grant("../x", "Weekly reset", 1, true),
+        ]),
+    );
+    let accounts = format!("/conflux/api/accounts/{claude}");
+    let (status, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        v["usage"]["resets"],
+        json!([
+            {"id": "weekly_1", "label": "Weekly reset", "left": 2, "expires_at": "2030-03-08T00:00:00Z", "blocked": null},
+            {"id": "fable_1", "label": "Fable reset", "left": 1, "expires_at": "2030-03-08T00:00:00Z",
+             "blocked": "blocked while the 5-hour limit is reached"}
+        ]),
+        "spent grants and IDs Anthropic would refuse are left out"
+    );
+    assert_eq!(
+        sent_to(&h, "/api/oauth/usage")[0].0,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1"
+    );
+
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "../x"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    let claims = format!("/api/organizations/{org}/reset_rate_limits");
+    assert!(
+        sent_to(&h, &claims).is_empty(),
+        "a reset the hub never listed is not sent"
+    );
+
+    cool(&h, &claude);
+    h.reply(
+        "at-a",
+        Reply::Json(
+            200,
+            vec![],
+            json!({"result": "not_limited", "reason": "not_limited", "resets_left": 2, "cleared": []}).to_string(),
+        ),
+    );
+    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("not at a limit"), "{v}");
+    assert_eq!(
+        h.app.router.cooldowns(&claude).len(),
+        1,
+        "an unused reset keeps the cooldown"
+    );
+
+    h.reply(
+        "at-a",
+        Reply::Json(
+            200,
+            vec![],
+            json!({"result": "reset", "reason": null, "resets_left": 1, "cleared": ["five_hour", "seven_day"]})
+                .to_string(),
+        ),
+    );
+    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v["message"],
+        "Used the Weekly reset. It cleared the 5-hour limit and weekly limit. 1 left."
+    );
+    assert_eq!(
+        v["account"]["usage"]["resets"][0]["left"], 1,
+        "the hub polls again after a reset"
+    );
+    assert!(h.app.router.cooldowns(&claude).is_empty());
+    let sent = sent_to(&h, &claims);
+    assert_eq!(sent.len(), 2);
+    let (first, second) = (&sent[0].1, &sent[1].1);
+    assert_eq!(
+        (&first["program"], &first["grant_id"]),
+        (&json!("cedar_ember"), &json!("weekly_1"))
+    );
+    let request_id = second["request_id"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(request_id).is_ok());
+    assert_ne!(first["request_id"], second["request_id"], "each use is a new request");
+    let headers = h.fake.http_headers.lock().unwrap().clone();
+    let claim = headers.iter().rev().nth(1).unwrap();
+    assert_eq!(claim["anthropic-beta"], "oauth-2025-04-20");
+
+    let codex = h.add(Provider::Codex, "d").await;
+    let credit = |id: &str, expires: &str| {
+        json!({"id": id, "reset_type": "codex_rate_limits", "status": "available", "granted_at": "2029-01-01T00:00:00Z",
+               "expires_at": expires, "title": "Full reset (Weekly + 5 hr)", "description": "Ready to redeem"})
+    };
+    let windows = json!({"rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1900000000, "limit_window_seconds": 18000}},
+                         "rate_limit_reset_credits": {"available_count": 2}});
+    h.reply("at-d", Reply::Json(200, vec![], windows.to_string()));
+    let credits = json!({"credits": [credit("credit-late", "2030-06-01T00:00:00Z"), credit("credit-soon", "2030-02-01T00:00:00Z"),
+                                     {"id": "credit-used", "reset_type": "codex_rate_limits", "status": "redeemed", "granted_at": "2029-01-01T00:00:00Z"}],
+                         "available_count": 2});
+    h.reply("at-d", Reply::Json(200, vec![], credits.to_string()));
+    let accounts = format!("/conflux/api/accounts/{codex}");
+    let (_, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    assert_eq!(
+        v["usage"]["resets"],
+        json!([{"id": "credit-soon", "label": "Full reset (Weekly + 5 hr)", "left": 2,
+                "expires_at": "2030-02-01T00:00:00Z", "blocked": null}]),
+        "credits with the same title count together, and the one that expires first is used first"
+    );
+    cool(&h, &codex);
+    h.reply(
+        "at-d",
+        Reply::Json(200, vec![], json!({"code": "reset", "windows_reset": 2}).to_string()),
+    );
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "credit-soon"})).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v["message"],
+        "Used the Full reset (Weekly + 5 hr). It reset 2 usage limits."
+    );
+    assert!(h.app.router.cooldowns(&codex).is_empty());
+    let consumed = &sent_to(&h, "/backend-api/wham/rate-limit-reset-credits/consume")[0].1;
+    assert_eq!(consumed["credit_id"], "credit-soon");
+    assert!(uuid::Uuid::parse_str(consumed["redeem_request_id"].as_str().unwrap()).is_ok());
+
+    let unknown_org = h.add(Provider::Claude, "b").await;
+    h.reply("at-b", usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    owner(&h, &format!("/conflux/api/accounts/{unknown_org}/usage"), json!({})).await;
+    let (status, v) = owner(
+        &h,
+        &format!("/conflux/api/accounts/{unknown_org}/reset"),
+        json!({"reset": "weekly_1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(v["error"].as_str().unwrap().contains("organization"), "{v}");
 }

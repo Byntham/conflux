@@ -47,6 +47,7 @@ pub struct Fake {
     pub ws_headers: Mutex<Vec<http::HeaderMap>>,
     pub http_headers: Mutex<Vec<http::HeaderMap>>,
     pub body_lengths: Mutex<Vec<usize>>,
+    pub sent: Mutex<Vec<(String, String)>>,
     pub stream_dropped: Arc<AtomicBool>,
     pub release: Mutex<Option<(String, std::path::PathBuf)>>,
     pub prices: Mutex<Option<Value>>,
@@ -202,6 +203,7 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
 
 async fn fake_handler(State(fake): State<Arc<Fake>>, req: Request) -> Response {
     let path = req.uri().path().to_string();
+    let path_and_query = req.uri().path_and_query().map(|p| p.to_string()).unwrap_or_default();
     let token = bearer(req.headers());
     fake.hits.lock().unwrap().push((path.clone(), token.clone()));
     fake.http_headers.lock().unwrap().push(req.headers().clone());
@@ -254,6 +256,10 @@ async fn fake_handler(State(fake): State<Arc<Fake>>, req: Request) -> Response {
         .await
         .unwrap_or_default();
     fake.body_lengths.lock().unwrap().push(body.len());
+    fake.sent
+        .lock()
+        .unwrap()
+        .push((path_and_query, String::from_utf8_lossy(&body).into_owned()));
     let reply = if path == "/v1/oauth/token" || path == "/oauth/token" || path == "/xai/oauth2/token" {
         fake.refresh_replies.lock().unwrap().pop_front()
     } else {
@@ -344,12 +350,16 @@ impl Harness {
     }
 
     pub async fn add(&self, provider: Provider, name: &str) -> String {
+        self.add_as(provider, name, name).await
+    }
+
+    pub async fn add_as(&self, provider: Provider, name: &str, identity: &str) -> String {
         let e = self
             .app
             .refresher
             .install_login(LoginTokens {
                 provider,
-                identity: name.into(),
+                identity: identity.into(),
                 email: Some(format!("{name}@example.com")),
                 plan: None,
                 chatgpt_account_id: (provider == Provider::Codex).then(|| format!("acct-{name}")),

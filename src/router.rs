@@ -350,6 +350,7 @@ mod tests {
                 },
             ],
             overage_in_use: false,
+            resets: Vec::new(),
             updated_at: Some(now),
             polled_at: Some(now),
         }

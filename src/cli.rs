@@ -57,6 +57,20 @@ pub enum Command {
         #[arg(help = "Account ID, as shown by `conflux status`")]
         account: String,
     },
+    #[command(
+        about = "List an account's limit resets, or use one",
+        long_about = "List an account's limit resets, or use one.\n\n\
+                      Claude subscriptions and Codex accounts can get resets that refill a usage \
+                      limit on demand. Pass only the account to list its resets. Pass a reset ID \
+                      from that list to use one. A used reset is gone, so conflux never uses one \
+                      on its own."
+    )]
+    Reset {
+        #[arg(help = "Account ID, as shown by `conflux status`")]
+        account: String,
+        #[arg(help = "Reset ID, as `conflux reset <account>` lists it. Leave empty to list them")]
+        reset: Option<String>,
+    },
     #[command(about = "Let conflux send requests to an account again")]
     Enable {
         #[arg(help = "Account ID, as shown by `conflux status`")]
@@ -523,6 +537,28 @@ pub async fn run(cli: Cli) -> Result<()> {
                 .await?;
             print_status(&json!({ "accounts": [v] }))
         }
+        Command::Reset { account, reset: None } => {
+            let v = daemon
+                .post(&format!("/conflux/api/accounts/{account}/usage"), json!({}))
+                .await?;
+            if !print_resets(std::slice::from_ref(&v)) {
+                println!("{account} has no limit resets.");
+            }
+            Ok(())
+        }
+        Command::Reset {
+            account,
+            reset: Some(reset),
+        } => {
+            let v = daemon
+                .post(
+                    &format!("/conflux/api/accounts/{account}/reset"),
+                    json!({ "reset": reset }),
+                )
+                .await?;
+            println!("{}", v["message"].as_str().unwrap_or("Used the reset."));
+            Ok(())
+        }
     }
 }
 
@@ -914,6 +950,40 @@ fn print_access(node: &Value) {
     }
 }
 
+fn print_resets(accounts: &[Value]) -> bool {
+    let mut lines = Vec::new();
+    for a in accounts {
+        for r in a["usage"]["resets"].as_array().into_iter().flatten() {
+            let expires = r["expires_at"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.format("%b %-d %Y").to_string())
+                .unwrap_or_else(|| "-".into());
+            lines.push(format!(
+                "{:<20} {:<24} {:<28} {:<5} {:<12} {}",
+                a["id"].as_str().unwrap_or(""),
+                r["id"].as_str().unwrap_or(""),
+                r["label"].as_str().unwrap_or(""),
+                r["left"].as_u64().unwrap_or(0),
+                expires,
+                r["blocked"].as_str().unwrap_or("ready")
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return false;
+    }
+    println!(
+        "{:<20} {:<24} {:<28} {:<5} {:<12} STATUS",
+        "ACCOUNT", "RESET", "NAME", "LEFT", "EXPIRES"
+    );
+    for line in lines {
+        println!("{line}");
+    }
+    println!("Use one with `conflux reset <account> <reset>`.");
+    true
+}
+
 fn print_status(v: &Value) -> Result<()> {
     if v["role"] == "waiting" {
         println!("This machine is waiting to be linked to a hub.");
@@ -954,7 +1024,7 @@ fn print_status(v: &Value) -> Result<()> {
         "{:<20} {:<7} {:<32} {:<6} {:<6} STATUS",
         "ACCOUNT", "TYPE", "EMAIL", "SHORT", "LONG"
     );
-    for a in accounts {
+    for a in &accounts {
         let windows = a["usage"]["windows"].as_array().cloned().unwrap_or_default();
         let shared: Vec<_> = windows.iter().filter(|w| w["model_scope"].is_null()).collect();
         let short = shared
@@ -994,6 +1064,10 @@ fn print_status(v: &Value) -> Result<()> {
             long.map(|w| pct(&w["used_pct"])).unwrap_or_else(|| "-".into()),
             status.join(", ")
         );
+    }
+    if accounts.iter().any(|a| a["usage"]["resets"].is_array()) {
+        println!();
+        print_resets(&accounts);
     }
     Ok(())
 }

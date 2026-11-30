@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -76,6 +77,7 @@ const SEEDS: [Seed; 6] = [
 ];
 
 const SHORT_WINDOW_SECS: i64 = 5 * 3600;
+const RESETS_GIVEN: u64 = 2;
 const LONG_WINDOW_SECS: i64 = 7 * 86400;
 
 #[derive(Clone)]
@@ -85,6 +87,7 @@ struct Quota {
     short_resets: DateTime<Utc>,
     long_resets: DateTime<Utc>,
     exhausted: bool,
+    resets_left: u64,
 }
 
 impl Quota {
@@ -115,6 +118,7 @@ impl Pretend {
                     short_resets: now + chrono::Duration::hours(3),
                     long_resets: now + chrono::Duration::days(s.days_to_long_reset),
                     exhausted: false,
+                    resets_left: RESETS_GIVEN,
                 };
                 (s.name.to_string(), quota)
             })
@@ -264,9 +268,92 @@ async fn claude_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -
             "limits": [{
                 "kind": "weekly_scoped", "percent": quota.fable_used(), "resets_at": quota.long_resets.to_rfc3339(),
                 "scope": {"model": {"display_name": "Fable"}}
-            }]
+            }],
+            "cedar_ember": {
+                "eligible": true, "ineligible_reason": null, "at_limit": quota.exhausted,
+                "exhausted": if quota.exhausted { vec!["five_hour"] } else { vec![] },
+                "grants": [{
+                    "id": "weekly_dev", "label": "Weekly reset", "resets_total": RESETS_GIVEN,
+                    "resets_left": quota.resets_left, "starts_at": null,
+                    "ends_at": (quota.long_resets + chrono::Duration::days(30)).to_rfc3339(),
+                    "clears": ["five_hour", "seven_day"], "paused": false, "usable_now": quota.resets_left > 0,
+                    "use_requires_limit": false, "percent_used": {}, "blocking": [], "type": "weekly",
+                    "gives_back_weekly": false, "unavailable_reason": null
+                }],
+                "next_grant_id": "weekly_dev", "weekly_resets_at": null, "cooldown_until": null
+            }
         }),
     )
+}
+
+fn spend_reset(pretend: &Pretend, name: &str) -> Option<u64> {
+    let mut quotas = pretend.quotas.lock().unwrap();
+    let q = quotas.get_mut(name).filter(|q| q.resets_left > 0)?;
+    q.resets_left -= 1;
+    q.exhausted = false;
+    q.short_pct = 0.0;
+    q.long_pct = 0.0;
+    println!("provider: {name} used a limit reset, {} left", q.resets_left);
+    Some(q.resets_left)
+}
+
+async fn claude_reset(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let Some((name, _)) = pretend.caller(&headers) else {
+        return unknown_account();
+    };
+    if body["program"] != "cedar_ember" || body["grant_id"] != "weekly_dev" || !body["request_id"].is_string() {
+        return json_reply(
+            StatusCode::OK,
+            vec![],
+            json!({"result": "unavailable", "reason": "unknown_grant"}),
+        );
+    }
+    let answer = match spend_reset(&pretend, &name) {
+        Some(left) => {
+            json!({"result": "reset", "reason": null, "resets_left": left, "cleared": ["five_hour", "seven_day"]})
+        }
+        None => json!({"result": "already_used", "reason": null, "resets_left": 0, "cleared": []}),
+    };
+    json_reply(StatusCode::OK, vec![], answer)
+}
+
+async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -> Response {
+    let Some((_, quota)) = pretend.caller(&headers) else {
+        return unknown_account();
+    };
+    let credits: Vec<Value> = (1..=quota.resets_left)
+        .map(|n| {
+            json!({
+                "id": format!("credit-{n}"), "reset_type": "codex_rate_limits", "status": "available",
+                "granted_at": (quota.long_resets - chrono::Duration::days(7)).to_rfc3339(),
+                "expires_at": (quota.long_resets + chrono::Duration::days(30)).to_rfc3339(),
+                "title": "Full reset (Weekly + 5 hr)", "description": "Ready to redeem"
+            })
+        })
+        .collect();
+    json_reply(
+        StatusCode::OK,
+        vec![],
+        json!({"credits": credits, "available_count": quota.resets_left}),
+    )
+}
+
+async fn codex_consume(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let Some((name, _)) = pretend.caller(&headers) else {
+        return unknown_account();
+    };
+    if !body["redeem_request_id"].is_string() {
+        return json_reply(
+            StatusCode::BAD_REQUEST,
+            vec![],
+            json!({"detail": "redeem_request_id is required"}),
+        );
+    }
+    let answer = match spend_reset(&pretend, &name) {
+        Some(_) => json!({"code": "reset", "windows_reset": 2}),
+        None => json!({"code": "no_credit", "windows_reset": 0}),
+    };
+    json_reply(StatusCode::OK, vec![], answer)
 }
 
 async fn codex_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -> Response {
@@ -287,7 +374,7 @@ async fn codex_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) ->
                 "reset_at": quota.long_resets.timestamp(),
                 "limit_window_seconds": LONG_WINDOW_SECS
             }
-        }}),
+        }, "rate_limit_reset_credits": {"available_count": quota.resets_left}}),
     )
 }
 
@@ -481,7 +568,12 @@ fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
         .lock()
         .unwrap()
         .get_mut(name)
-        .map(|q| q.exhausted = exhausted)
+        .map(|q| {
+            q.exhausted = exhausted;
+            if !exhausted {
+                q.resets_left = RESETS_GIVEN;
+            }
+        })
         .is_some();
     let (status, text) = match (known, exhausted) {
         (false, _) => (
@@ -492,7 +584,10 @@ fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
             StatusCode::OK,
             format!("{name} is out of quota until you restore it.\n"),
         ),
-        (true, false) => (StatusCode::OK, format!("{name} has quota again.\n")),
+        (true, false) => (
+            StatusCode::OK,
+            format!("{name} has quota and {RESETS_GIVEN} limit resets again.\n"),
+        ),
     };
     respond(status, "text/plain", vec![], text)
 }
@@ -539,7 +634,13 @@ async fn start_provider() -> Result<String> {
     let routes = axum::Router::new()
         .route("/v1/messages", post(claude_messages))
         .route("/api/oauth/usage", get(claude_usage))
+        .route("/api/organizations/{org}/reset_rate_limits", post(claude_reset))
         .route("/backend-api/wham/usage", get(codex_usage))
+        .route("/backend-api/wham/rate-limit-reset-credits", get(codex_credits))
+        .route(
+            "/backend-api/wham/rate-limit-reset-credits/consume",
+            post(codex_consume),
+        )
         .route("/backend-api/codex/responses", any(codex_responses))
         .route("/grok-api/responses", post(grok_responses))
         .route("/grok-api/billing", get(grok_usage))
@@ -623,7 +724,13 @@ async fn add_accounts(paths: &Paths, ep: &Endpoints) -> Result<()> {
         refresher
             .install_login(LoginTokens {
                 provider: seed.provider,
-                identity: name.into(),
+                identity: match seed.provider {
+                    Provider::Claude => format!(
+                        "{name}:{}",
+                        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes())
+                    ),
+                    _ => name.into(),
+                },
                 email: Some(format!("{name}@example.com")),
                 plan: None,
                 chatgpt_account_id: (seed.provider == Provider::Codex).then(|| format!("acct-{name}")),
@@ -839,6 +946,8 @@ async fn main() -> Result<()> {
             println!("Use up an account's quota, then give it back:");
             println!("  curl -X POST {base}/dev/exhaust/dev-a");
             println!("  curl -X POST {base}/dev/restore/dev-a");
+            println!("Use a Claude or Codex limit reset from the dashboard, or list and use one with the CLI:");
+            println!("  CONFLUX_HOME={hub_home} {conflux} reset <account> [reset]");
             println!("Offer a newer release, so the machines show an update:");
             println!("  curl -X POST {base}/dev/release/9.9.9");
         }

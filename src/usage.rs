@@ -37,6 +37,8 @@ pub struct Window {
 pub struct Snapshot {
     pub windows: Vec<Window>,
     pub overage_in_use: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resets: Vec<crate::resets::LimitReset>,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
@@ -174,7 +176,10 @@ pub fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) 
 }
 
 pub fn parse_claude_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
-    let mut s = Snapshot::default();
+    let mut s = Snapshot {
+        resets: crate::resets::from_claude_usage(&v["cedar_ember"]),
+        ..Snapshot::default()
+    };
     for (key, dur) in [("five_hour", 5 * 3600), ("seven_day", 7 * 86400)] {
         let w = &v[key];
         if let Some(u) = w["utilization"].as_f64() {
@@ -299,8 +304,8 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
-    http: reqwest::Client,
-    ep: Endpoints,
+    pub(crate) http: reqwest::Client,
+    pub(crate) ep: Endpoints,
 }
 
 impl Usage {
@@ -440,6 +445,27 @@ impl Usage {
         self.snaps.write().unwrap().insert(id.to_string(), s);
     }
 
+    pub(crate) fn signed(&self, method: reqwest::Method, url: String, e: &AccountEntry) -> reqwest::RequestBuilder {
+        let creds = e.credentials();
+        let req = self.http.request(method, url).bearer_auth(&creds.grant.access_token);
+        match e.provider {
+            Provider::Claude => req
+                .header("anthropic-beta", "oauth-2025-04-20")
+                .header("User-Agent", "claude-code/2.1.273"),
+            Provider::Codex => {
+                let req = req
+                    .header("OpenAI-Beta", "codex-1")
+                    .header("Originator", "codex_cli_rs");
+                match &creds.chatgpt_account_id {
+                    Some(acct) => req.header("Chatgpt-Account-Id", acct),
+                    None => req,
+                }
+            }
+            Provider::Grok => req.header("x-xai-token-auth", "xai-grok-cli"),
+            Provider::Muse => req,
+        }
+    }
+
     pub async fn poll(&self, e: &AccountEntry) -> anyhow::Result<()> {
         let _mint = match e.provider {
             Provider::Muse => Some(e.op_lock.lock().await),
@@ -450,33 +476,23 @@ impl Usage {
         {
             return Ok(());
         }
-        let creds = e.credentials();
-        let token = &creds.grant.access_token;
         let req = match e.provider {
-            Provider::Claude => self
-                .http
-                .get(format!("{}/api/oauth/usage", self.ep.anthropic_api))
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .header("User-Agent", "claude-code/2.1.273")
-                .bearer_auth(token),
-            Provider::Codex => {
-                let mut r = self
-                    .http
-                    .get(format!("{}/wham/usage", self.ep.chatgpt_backend))
-                    .header("OpenAI-Beta", "codex-1")
-                    .header("Originator", "codex_cli_rs")
-                    .bearer_auth(token);
-                if let Some(acct) = &creds.chatgpt_account_id {
-                    r = r.header("Chatgpt-Account-Id", acct);
-                }
-                r
-            }
-            Provider::Grok => self
-                .http
-                .get(format!("{}/billing?format=credits", self.ep.grok_api))
-                .header("x-xai-token-auth", "xai-grok-cli")
-                .bearer_auth(token),
-            Provider::Muse => crate::oauth::muse_mint(&self.http, &self.ep, &creds.grant.refresh_token),
+            Provider::Claude => self.signed(
+                reqwest::Method::GET,
+                format!("{}/api/oauth/usage?cedar_ember=1&skip_spend=1", self.ep.anthropic_api),
+                e,
+            ),
+            Provider::Codex => self.signed(
+                reqwest::Method::GET,
+                format!("{}/wham/usage", self.ep.chatgpt_backend),
+                e,
+            ),
+            Provider::Grok => self.signed(
+                reqwest::Method::GET,
+                format!("{}/billing?format=credits", self.ep.grok_api),
+                e,
+            ),
+            Provider::Muse => crate::oauth::muse_mint(&self.http, &self.ep, &e.credentials().grant.refresh_token),
         };
         let resp = req.send().await?;
         let status = resp.status();
@@ -524,6 +540,9 @@ impl Usage {
                 *slot = snap;
             }
             anyhow::bail!("the {} usage response has no usage", e.provider.display_name());
+        }
+        if e.provider == Provider::Codex && body["rate_limit_reset_credits"]["available_count"].as_i64() > Some(0) {
+            snap.resets = self.codex_credits(e).await;
         }
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);

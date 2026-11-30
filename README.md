@@ -119,6 +119,7 @@ The [install guide](docs/install.md) covers guests, linking from the hub, the Ma
 | --- | --- |
 | `conflux status` | Show accounts, usage, and cooldowns |
 | `conflux disable <account>` | Stop using an account. `enable` brings it back |
+| `conflux reset <account>` | List an account's limit resets. Add a reset ID to use one |
 | `conflux off` | Use this machine's own logins, for example when the hub is down. `on` undoes it |
 | `conflux update` | Update every online machine that is behind |
 | `conflux leave` | Stop conflux on this machine and restore the coding tools' settings |

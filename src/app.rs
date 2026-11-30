@@ -364,6 +364,7 @@ impl App {
                 patch(api::update_account).delete(api::remove_account),
             )
             .route("/conflux/api/accounts/{id}/usage", post(api::poll_usage))
+            .route("/conflux/api/accounts/{id}/reset", post(api::use_reset))
             .route("/conflux/api/hub/resume", post(hubmove::resume))
             .route("/conflux/api/hub/move", post(hubmove::start))
             .route(

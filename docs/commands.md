@@ -8,7 +8,7 @@ Some commands change only the machine you run them on. The account commands send
 
 An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux status` lists them.
 
-- [Accounts](#accounts): `status`, `login`, `usage`, `enable`, `disable`, `overage`, `remove`
+- [Accounts](#accounts): `status`, `login`, `usage`, `reset`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
@@ -36,6 +36,8 @@ STATUS is `ok`, or one or more of these:
 - `cooling <scope> until <time>`. The account hit a limit, and conflux skips it until that time. The scope is `account` for the whole account, or `model:<name>` for one model.
 - `overage allowed`. You turned on paid extra usage with `conflux overage`.
 
+If an account has limit resets, `status` lists them below the table. See [`conflux reset`](#conflux-reset-account-reset).
+
 On a machine that is waiting to be linked, `status` says so and tells you how to link it.
 
 On the hub's owner's machines, `status` also lists machines that wait for your approval. See [`conflux guest`](#conflux-guest-approvedenyremove-machine). On a guest machine, it says whether the hub's owner has approved it yet.
@@ -53,6 +55,22 @@ The browser does not have to be on the hub or on the machine where you run the c
 ### `conflux usage <account>`
 
 Asks the provider for the account's current usage, then prints it in the same table as `status`. Use it when `status` shows old numbers.
+
+### `conflux reset <account> [reset]`
+
+Lists an account's limit resets, or uses one. A limit reset refills a usage limit on demand. Anthropic gives them to some Claude subscriptions, and they show in claude.ai under Settings, Usage. OpenAI gives reset credits to some Codex accounts. Grok and Muse have no limit resets.
+
+With only the account, `reset` checks the account's usage now and lists its resets:
+
+```
+ACCOUNT              RESET                    NAME                         LEFT  EXPIRES      STATUS
+claude-1a2b3c4d5e6f  weekly_1                 Weekly reset                 2     Dec 10 2026  ready
+claude-1a2b3c4d5e6f  fable_1                  Fable reset                  1     Mar 8 2027   usable once the account reaches a limit it clears
+```
+
+With a reset ID from that list, it uses that reset. conflux then clears the account's cooldowns and checks its usage again. A used reset is gone, so conflux never uses one on its own. If the provider keeps the reset, for example because the account is not at a limit that the reset clears, the command fails with the provider's reason. If the provider does not confirm the request in 25 seconds, run `conflux reset <account>` to see whether it was used before you try again.
+
+The dashboard shows the same resets under each account, with a Use button that asks before it spends one.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 

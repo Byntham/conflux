@@ -20,6 +20,7 @@ pub mod pricing;
 pub mod proxy;
 pub mod refresh;
 pub mod requests;
+pub mod resets;
 pub mod router;
 pub mod service;
 pub mod setup;
