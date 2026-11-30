@@ -41,6 +41,7 @@ pub enum SpendError {
         who: &'static str,
         label: String,
         left: u64,
+        note: Option<String>,
     },
 }
 
@@ -454,11 +455,14 @@ impl Usage {
                 self.forget_resets(&e.id);
                 Ok(spent)
             }
-            Ok(mut spent) if retry => {
-                spent
-                    .message
-                    .push_str(" The earlier try may still have used it, so it stays marked as not confirmed.");
-                Ok(spent)
+            Ok(spent) if retry => {
+                self.mark_unconfirmed(&e.id, &reset.id, true);
+                Err(SpendError::Unconfirmed {
+                    who: target.who,
+                    label: reset.label.clone(),
+                    left: attempt.left,
+                    note: Some(spent.message),
+                })
             }
             Err(unconfirmed @ SpendError::Unconfirmed { .. }) => {
                 self.mark_unconfirmed(&e.id, &reset.id, true);
@@ -487,6 +491,7 @@ impl Usage {
                 who,
                 label: label.to_string(),
                 left: attempt.left,
+                note: None,
             }
         };
         let body = match e.provider {

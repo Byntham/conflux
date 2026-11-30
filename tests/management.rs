@@ -484,11 +484,30 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
     h.reply(&a.token, claim("cooldown"));
     h.reply(&a.token, weekly(2));
     let retry = json!({"reset": "weekly_1", "seen": {"left": 2, "unconfirmed": true}});
-    let (status, _) = owner(&h, &format!("{}/reset", a.path), retry).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = owner(&h, &format!("{}/reset", a.path), retry.clone()).await;
+    assert_eq!(
+        status,
+        StatusCode::GATEWAY_TIMEOUT,
+        "a retry answered cooldown stays unconfirmed"
+    );
     assert!(
         h.app.usage.get(&a.id).resets[0].unconfirmed,
         "a retry the provider does not count as used keeps the attempt"
+    );
+
+    let r = h
+        .http
+        .delete(format!("{}{}", h.base, a.path))
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let a = claude(&h, "a").await;
+    let resets = a.list(&h, weekly(2)).await;
+    assert_eq!(
+        resets[0]["unconfirmed"], true,
+        "an account added again still knows its unconfirmed attempt"
     );
 
     let restarted = conflux::app::App::new(
@@ -518,6 +537,20 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
     );
     let resets = a.list(&h, weekly(1)).await;
     assert!(resets[0]["unconfirmed"].is_null(), "{resets}");
+
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, weekly(1));
+    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
+    cool(&h, &a.id);
+    h.reply(&a.token, claim("cooldown"));
+    h.reply(&a.token, usage(vec![]));
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::OK,
+        "a retry answered cooldown counts as used once the count went down"
+    );
+    assert!(h.app.router.cooldowns(&a.id).is_empty());
+    a.list(&h, weekly(1)).await;
 
     cool(&h, &a.id);
     h.reply(&a.token, bad_gateway());

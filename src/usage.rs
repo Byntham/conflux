@@ -616,6 +616,9 @@ impl Usage {
             true => Some(e.op_lock.lock().await),
             false => None,
         };
+        if e.is_removed() {
+            anyhow::bail!("the account was removed during the usage poll");
+        }
         if sends_before.running || self.sends_of(&e.id) != sends_before {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
         }

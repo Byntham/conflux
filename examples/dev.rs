@@ -89,6 +89,7 @@ struct Quota {
     exhausted: bool,
     resets_left: u64,
     resets_used: u64,
+    spent_credits: HashSet<u64>,
 }
 
 impl Quota {
@@ -124,6 +125,7 @@ impl Pretend {
                     exhausted: false,
                     resets_left: RESETS_GIVEN,
                     resets_used: 0,
+                    spent_credits: HashSet::new(),
                 };
                 (s.name.to_string(), quota)
             })
@@ -357,7 +359,8 @@ async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) 
     let Some((_, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    let credits: Vec<Value> = (quota.resets_used + 1..=quota.resets_used + quota.resets_left)
+    let credits: Vec<Value> = (1..=quota.resets_used + quota.resets_left)
+        .filter(|n| !quota.spent_credits.contains(n))
         .map(|n| {
             json!({
                 "id": format!("credit-{n:04}"), "reset_type": "codex_rate_limits", "status": "available",
@@ -375,7 +378,7 @@ async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) 
 }
 
 async fn codex_consume(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let Some((name, _)) = pretend.caller(&headers) else {
+    let Some((name, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
     let Some(request_id) = body["redeem_request_id"].as_str() else {
@@ -385,9 +388,22 @@ async fn codex_consume(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, 
             json!({"detail": "redeem_request_id is required"}),
         );
     };
+    let credit = body["credit_id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("credit-")?.parse::<u64>().ok())
+        .filter(|n| *n >= 1 && *n <= quota.resets_used + quota.resets_left && !quota.spent_credits.contains(n));
+    let repeated = pretend.spent_requests.lock().unwrap().contains(request_id);
+    let Some(credit) = credit.or(repeated.then_some(0)) else {
+        return json_reply(StatusCode::OK, vec![], json!({"code": "no_credit", "windows_reset": 0}));
+    };
     let answer = match spend_reset(&pretend, &name, request_id) {
         Spend::Unconfirmed => return gateway_error(),
-        Spend::Used(_) => json!({"code": "reset", "windows_reset": 2}),
+        Spend::Used(_) => {
+            if let Some(q) = pretend.quotas.lock().unwrap().get_mut(&name) {
+                q.spent_credits.insert(credit);
+            }
+            json!({"code": "reset", "windows_reset": 2})
+        }
         Spend::Repeated => json!({"code": "already_redeemed", "windows_reset": 0}),
         Spend::NoneLeft => json!({"code": "no_credit", "windows_reset": 0}),
     };

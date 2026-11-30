@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
@@ -190,6 +191,7 @@ pub struct AccountEntry {
     pub op_lock: tokio::sync::Mutex<()>,
     pub journal: Journal,
     accounts_dir: PathBuf,
+    removed: AtomicBool,
 }
 
 impl AccountEntry {
@@ -207,6 +209,10 @@ impl AccountEntry {
     }
     pub fn access_token(&self) -> String {
         self.creds.read().unwrap().grant.access_token.clone()
+    }
+
+    pub fn is_removed(&self) -> bool {
+        self.removed.load(Ordering::SeqCst)
     }
 
     pub fn needs_login(&self) -> Option<String> {
@@ -303,6 +309,7 @@ impl Store {
             refresh: Mutex::new(RefreshState::Normal),
             op_lock: tokio::sync::Mutex::new(()),
             accounts_dir: dir.to_path_buf(),
+            removed: AtomicBool::new(false),
         })
     }
 
@@ -365,10 +372,10 @@ impl Store {
     }
 
     pub fn remove(&self, id: &str) -> Result<bool> {
-        let removed = self.accounts.write().unwrap().remove(id);
-        if removed.is_none() {
+        let Some(removed) = self.accounts.write().unwrap().remove(id) else {
             return Ok(false);
-        }
+        };
+        removed.removed.store(true, Ordering::SeqCst);
         let deleted = self.delete_files(id);
         self.accounts_changed();
         deleted.map(|()| true)
@@ -378,10 +385,25 @@ impl Store {
         fsutil::remove_durable(&self.dir.join(format!("{id}.json")))?;
         fsutil::remove_durable(&self.dir.join(format!("{id}.settings.json")))?;
         let jdir = self.dir.join(format!("{id}.journal"));
-        if jdir.exists() {
-            std::fs::remove_dir_all(&jdir)?;
-            fsutil::sync_dir(&self.dir)?;
+        let Ok(entries) = std::fs::read_dir(&jdir) else {
+            return Ok(());
+        };
+        let mut kept = false;
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with("spend-") {
+                kept = true;
+            } else if entry.path().is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
         }
+        if !kept {
+            std::fs::remove_dir(&jdir)?;
+        }
+        fsutil::sync_dir(&jdir).or_else(|_| fsutil::sync_dir(&self.dir))?;
+        fsutil::sync_dir(&self.dir)?;
         Ok(())
     }
 }

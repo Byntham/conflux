@@ -532,7 +532,7 @@ pub async fn use_reset(
         };
         let mut spent = hub.usage.spend_reset(&spending, &req.reset, req.seen, listed).await;
         if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
-            return (spent, false);
+            return (spent, false, false);
         }
         if spent.as_ref().is_ok_and(|s| s.used) {
             hub.usage.invalidate(&spending.id);
@@ -547,9 +547,9 @@ pub async fn use_reset(
             let listed = now.resets.iter().find(|r| r.id == req.reset);
             listed.is_none_or(|r| r.left < left)
         };
-        if let Err(SpendError::Unconfirmed { who, label, left }) = &spent
-            && checked
-            && !resets::has_attempt(&spending, &req.reset)
+        let settled = checked && !resets::has_attempt(&spending, &req.reset);
+        if let Err(SpendError::Unconfirmed { who, label, left, .. }) = &spent
+            && settled
             && went_down(*left)
         {
             spent = Ok(Spent {
@@ -560,11 +560,11 @@ pub async fn use_reset(
         if spent.as_ref().is_ok_and(|s| s.used) {
             hub.router.clear_account_cooldown(&spending.id);
         }
-        (spent, checked)
+        (spent, checked, settled)
     })
     .await
     .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let (spent, checked) = spent;
+    let (spent, checked, settled) = spent;
     match spent {
         Ok(spent) if spent.used => Ok(Json(
             json!({ "message": spent.message, "account": account_view(&app, &e) }),
@@ -580,16 +580,22 @@ pub async fn use_reset(
             format!("conflux could not reach {who}, so the reset was not sent."),
         )),
         Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
-        Err(SpendError::Unconfirmed { who, label, .. }) => {
-            let count = match checked {
-                true => "a usage check shows the same count",
-                false => "conflux could not check the count",
+        Err(SpendError::Unconfirmed { who, label, note, .. }) => {
+            let said = note.map(|n| format!(" It said: {n}")).unwrap_or_default();
+            let next = match (checked, settled) {
+                (true, true) => format!(
+                    "A usage check shows the same count, and the first try is more than 10 minutes old, so using it again starts a new request. Run `conflux reset {id}` to look first."
+                ),
+                (true, false) => format!(
+                    "A usage check shows the same count. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again repeats the same request ID, for 10 minutes from the first try."
+                ),
+                (false, _) => format!(
+                    "conflux could not check the count. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again repeats the same request ID, for 10 minutes from the first try."
+                ),
             };
             Err(ApiError(
                 StatusCode::GATEWAY_TIMEOUT,
-                format!(
-                    "{who} did not confirm the {label}, and {count}. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again repeats the same request ID, for 10 minutes from the first try."
-                ),
+                format!("{who} did not confirm the {label}.{said} {next}"),
             ))
         }
     }
