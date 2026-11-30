@@ -502,13 +502,22 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 200);
-    let a = claude(&h, "a").await;
-    let resets = a.list(&h, weekly(2)).await;
     assert_eq!(
-        resets[0]["unconfirmed"], true,
-        "an account added again still knows its unconfirmed attempt"
+        r.status(),
+        StatusCode::CONFLICT,
+        "an account with an unconfirmed attempt is not removed"
     );
+    assert!(h.app.store.get(&a.id).is_some());
+    let rowless = json!({"five_hour": {"utilization": 100.0}, "cedar_ember": {"eligible": true,
+        "grants": [{"id": "weekly_1", "label": "Weekly reset"}]}});
+    h.reply(&a.token, Reply::Json(200, vec![], rowless.to_string()));
+    owner(&h, &format!("{}/usage", a.path), json!({})).await;
+    assert_eq!(
+        attempt_files(h.dir.path()).len(),
+        1,
+        "a grant row without a count settles nothing"
+    );
+    a.list(&h, weekly(2)).await;
 
     let restarted = conflux::app::App::new(
         conflux::config::Config::default(),
@@ -541,6 +550,13 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
     h.reply(&a.token, bad_gateway());
     h.reply(&a.token, weekly(1));
     assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
+    h.reply(&a.token, Reply::Json(429, vec![], "{}".into()));
+    h.reply(&a.token, weekly(1));
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::GATEWAY_TIMEOUT,
+        "a refused retry stays unconfirmed"
+    );
     cool(&h, &a.id);
     h.reply(&a.token, claim("cooldown"));
     h.reply(&a.token, usage(vec![]));

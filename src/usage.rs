@@ -585,6 +585,9 @@ impl Usage {
             Provider::Grok => parse_grok_usage(&body, now),
             Provider::Muse => parse_muse_usage(&body, now),
         };
+        if e.is_removed() {
+            anyhow::bail!("the account was removed during the usage poll");
+        }
         if snap.windows.is_empty() && matches!(e.provider, Provider::Grok | Provider::Muse) {
             let mut snaps = self.snaps.write().unwrap();
             let slot = snaps.entry(e.id.clone()).or_default();
@@ -608,7 +611,9 @@ impl Usage {
         let has_resets = matches!(e.provider, Provider::Claude | Provider::Codex);
         let resets_read = match e.provider {
             Provider::Claude => {
-                body["cedar_ember"]["eligible"].as_bool() == Some(true) && body["cedar_ember"]["grants"].is_array()
+                let grants = body["cedar_ember"]["grants"].as_array();
+                body["cedar_ember"]["eligible"].as_bool() == Some(true)
+                    && grants.is_some_and(|g| g.iter().all(|g| g["resets_left"].is_u64()))
             }
             _ => !snap.resets_unread && body["rate_limit_reset_credits"]["available_count"].is_number(),
         };

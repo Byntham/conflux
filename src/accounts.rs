@@ -385,25 +385,10 @@ impl Store {
         fsutil::remove_durable(&self.dir.join(format!("{id}.json")))?;
         fsutil::remove_durable(&self.dir.join(format!("{id}.settings.json")))?;
         let jdir = self.dir.join(format!("{id}.journal"));
-        let Ok(entries) = std::fs::read_dir(&jdir) else {
-            return Ok(());
-        };
-        let mut kept = false;
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with("spend-") {
-                kept = true;
-            } else if entry.path().is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
-            }
+        if jdir.exists() {
+            std::fs::remove_dir_all(&jdir)?;
+            fsutil::sync_dir(&self.dir)?;
         }
-        if !kept {
-            std::fs::remove_dir(&jdir)?;
-        }
-        fsutil::sync_dir(&jdir).or_else(|_| fsutil::sync_dir(&self.dir))?;
-        fsutil::sync_dir(&self.dir)?;
         Ok(())
     }
 }

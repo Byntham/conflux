@@ -88,7 +88,7 @@ When it is on, conflux still prefers every account that has room. It uses this a
 
 ### `conflux remove <account>`
 
-Deletes the account, its tokens, and its settings from the hub. To add it back, run `conflux login` again.
+Deletes the account, its tokens, and its settings from the hub. To add it back, run `conflux login` again. It refuses while the account has a limit reset whose last use was not confirmed, for up to 10 minutes after the first try, because removing it would lose the request ID that settles it.
 
 ## This machine
 

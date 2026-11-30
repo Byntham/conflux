@@ -93,6 +93,11 @@ fn clear_attempt(e: &AccountEntry, path: &std::path::Path) {
     }
 }
 
+pub(crate) fn has_recent_attempt(e: &AccountEntry) -> bool {
+    let now = Utc::now();
+    attempts(e).iter().any(|(_, a)| now - a.at < RETRY_FOR)
+}
+
 pub(crate) fn has_attempt(e: &AccountEntry, reset: &str) -> bool {
     attempt_path(e, reset).exists()
 }
@@ -467,6 +472,24 @@ impl Usage {
             Err(unconfirmed @ SpendError::Unconfirmed { .. }) => {
                 self.mark_unconfirmed(&e.id, &reset.id, true);
                 Err(unconfirmed)
+            }
+            Err(SpendError::Upstream(why)) if retry => {
+                self.mark_unconfirmed(&e.id, &reset.id, true);
+                Err(SpendError::Unconfirmed {
+                    who: target.who,
+                    label: reset.label.clone(),
+                    left: attempt.left,
+                    note: Some(why),
+                })
+            }
+            Err(SpendError::NotSent(who)) if retry => {
+                self.mark_unconfirmed(&e.id, &reset.id, true);
+                Err(SpendError::Unconfirmed {
+                    who,
+                    label: reset.label.clone(),
+                    left: attempt.left,
+                    note: Some(format!("conflux could not reach {who} for the retry.")),
+                })
             }
             answer if retry => answer,
             answer => {

@@ -498,6 +498,14 @@ pub async fn update_account(
 pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = account(&app, &id)?;
     let _op = e.op_lock.lock().await;
+    if resets::has_recent_attempt(&e) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "{id} has a limit reset that is not confirmed yet. Use it again to settle it, or wait until 10 minutes after the first try, then remove the account."
+            ),
+        ));
+    }
     app.store.remove(&id)?;
     app.router.clear(&id);
     app.usage.remove(&id);
@@ -535,6 +543,7 @@ pub async fn use_reset(
             return (spent, false, false);
         }
         if spent.as_ref().is_ok_and(|s| s.used) {
+            hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);
         }
         let polled = hub.usage.poll(&spending).await;
