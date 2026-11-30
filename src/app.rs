@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use axum::Json;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -32,13 +32,10 @@ use crate::requests::RequestLog;
 use crate::router::Router;
 use crate::setup::ClientPaths;
 use crate::tailnet::{self, Caller, TailnetSelf, Tailscale};
-use crate::transcript_sync::TranscriptSync;
-use crate::transcripts::{self, Transcripts};
 use crate::update::{self, Updater};
 use crate::usage::Usage;
 use crate::{access, dashboard, fsutil, link, management, proxy};
 
-const TRANSCRIPT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const IDENTITY_TTL: Duration = Duration::from_secs(60);
 const PROBE_PEER_AFTER_IDLE: Duration = Duration::from_secs(60);
 const PROBE_PEER_EVERY: Duration = Duration::from_secs(15);
@@ -66,7 +63,6 @@ pub struct App {
     pub api_call_http: reqwest::Client,
     pub requests: Arc<RequestLog>,
     pub prices: Arc<Prices>,
-    pub transcripts: Arc<Transcripts>,
     pub lifecycle: Arc<Lifecycle>,
     pub updater: Arc<Updater>,
     pub tailscale: Tailscale,
@@ -161,7 +157,6 @@ impl App {
             api_call_http: management::api_call_client(),
             requests: Arc::new(RequestLog::new(Ledger::open(paths.analytics_dir()))),
             prices,
-            transcripts: Transcripts::open(&paths.transcripts_dir()?)?,
             lifecycle,
             updater,
             tailscale,
@@ -285,7 +280,6 @@ impl App {
             role: "hub".into(),
             last_seen: None,
             online: true,
-            transcript_sync: Config::load(&self.paths).map(|c| c.transcript_sync).unwrap_or(false),
             routing: Some(crate::setup::routing(&self.paths.config_dir)),
             update: self.updater.status(),
             outdated: false,
@@ -351,15 +345,8 @@ impl App {
                 management::require_key,
             ));
         let owner_only = axum::Router::new()
-            .route(
-                "/conflux/transcripts",
-                post(transcripts::upload).layer(DefaultBodyLimit::max(TRANSCRIPT_BODY_LIMIT)),
-            )
             .route("/conflux/api/usage", get(analytics::usage))
             .route("/conflux/api/dashboard/requests", get(dashboard::requests))
-            .route("/conflux/api/threads", get(transcripts::list))
-            .route("/conflux/api/threads/{id}", get(transcripts::thread))
-            .route("/conflux/api/transcripts/search", get(transcripts::search))
             .route("/conflux/api/update", post(api::update))
             .route("/conflux/api/update/check", post(api::check_update))
             .route("/conflux/api/machines/{hostname}", patch(api::update_machine))
@@ -415,7 +402,6 @@ impl App {
         vec![
             tokio::spawn(self.refresher.clone().run_scheduler()),
             tokio::spawn(self.usage.clone().run_poller(self.store.clone())),
-            tokio::spawn(self.transcripts.clone().run_maintenance()),
             tokio::spawn(self.clone().route_accounts()),
             tokio::spawn(self.prices.clone().run(crate::pricing::download_client())),
         ]
@@ -583,16 +569,8 @@ pub async fn serve(cfg: Config, paths: Paths, ep: Endpoints) -> Result<()> {
         bound.extend(listener.local_addr().map(|a| a.ip()));
         app.serve_on(listener);
     }
-    let local = format!("http://127.0.0.1:{}", addr.port());
-    let sync = TranscriptSync::new(
-        app.hostname.clone(),
-        paths.clone(),
-        &app.clients,
-        Arc::new(move || Some(local.clone())),
-    );
     background.extend([
         tokio::spawn(app.clone().watch_tailnet(bound)),
-        tokio::spawn(sync.run()),
         tokio::spawn(app.updater.clone().run_checks()),
     ]);
     tracing::info!(%addr, accounts = app.store.all().len(), "conflux hub listening");

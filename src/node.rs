@@ -26,7 +26,6 @@ use crate::config::{Config, Endpoints, Paths};
 use crate::lifecycle::{InFlight, Lifecycle};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{Caller, TailnetSelf, Tailscale};
-use crate::transcript_sync::TranscriptSync;
 use crate::update::{self, Updater};
 use crate::ws::TurnTracker;
 use crate::{hubmove, link, proxy, tailnet, ws};
@@ -193,7 +192,6 @@ impl Node {
         let report = json!({
             "hostname": self.hostname,
             "version": update::CURRENT,
-            "transcript_sync": !self.is_guest() && cfg.transcript_sync,
             "ask": cfg.ask,
             "routing": setup::routing(&self.paths.config_dir),
             "update": self.updater.status(),
@@ -652,16 +650,6 @@ pub async fn serve(cfg: Config, paths: Paths) -> Result<()> {
     let takeover = node.lifecycle.take_over().await?;
     let exe = update::running_exe()?;
     node.updater.replaces(exe.clone());
-    let for_sync = node.clone();
-    let sync = TranscriptSync::new(
-        node.hostname.clone(),
-        node.paths.clone(),
-        &node.clients,
-        Arc::new(move || {
-            let owned = for_sync.hub_link.lock().unwrap().connected && !for_sync.is_guest();
-            owned.then(|| for_sync.hub_base("http"))
-        }),
-    );
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
     let listener = node.lifecycle.listen(addr).with_context(|| format!("bind {addr}"))?;
     node.lifecycle.drop_inherited();
@@ -679,13 +667,11 @@ pub async fn serve(cfg: Config, paths: Paths) -> Result<()> {
         takeover.ready(None, |_| {}).await?;
     }
     node.resume_move().await?;
-    let background = [tokio::spawn(node.clone().run_control()), tokio::spawn(sync.run())];
+    let control = tokio::spawn(node.clone().run_control());
     update::remove_old_binaries(&exe);
     node.lifecycle.drain_started().await;
     tracing::info!("a newer conflux took over; finishing the requests already running");
-    for task in background {
-        task.abort();
-    }
+    control.abort();
     node.lifecycle.drained().await;
     Ok(())
 }

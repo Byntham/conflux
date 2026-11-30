@@ -25,8 +25,6 @@ pub mod service;
 pub mod setup;
 pub mod supervisor;
 pub mod tailnet;
-pub mod transcript_sync;
-pub mod transcripts;
 #[cfg(windows)]
 pub mod tray;
 pub mod update;

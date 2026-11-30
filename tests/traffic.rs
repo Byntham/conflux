@@ -138,7 +138,7 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
     h.app.usage.import(&json!({ "history": history }));
 
     let report = |name: &str| {
-        let report = json!({"hostname": name, "version": conflux::update::CURRENT, "transcript_sync": true,
+        let report = json!({"hostname": name, "version": conflux::update::CURRENT,
             "routing": true, "update": null, "has_battery": false, "ask": null});
         Message::Text(report.to_string().into())
     };

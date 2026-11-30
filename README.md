@@ -30,7 +30,6 @@ One always-on machine, the **hub**, holds your Claude, ChatGPT, Grok, and Muse l
 - **Automatic failover.** When an account runs out, conflux moves new requests to one that still has room.
 - **Stable sessions.** An active session stays on one account while it has room, so its prompt cache keeps working.
 - **One dashboard.** See each pool's quota, your machines, recent requests, and 90 days of token use and its API-price cost, from any device on your tailnet.
-- **Optional thread sync.** `conflux sync on` copies a machine's transcripts to the hub, where you can search them. It's off by default.
 
 > [!WARNING]
 > Pooling subscriptions may break your providers' terms and could get your accounts banned. conflux is unofficial. It logs in through each coding tool's own OAuth client, so any provider can break it at any time. Use it only for your own work on your own machines, and use Claude subscriptions only from Claude Code.
@@ -128,7 +127,7 @@ The [install guide](docs/install.md) covers guests, linking from the hub, the Ma
 
 ## Security
 
-- Every machine signed in to Tailscale as you can use and manage your accounts and read synced transcripts. So can any program on the hub itself.
+- Every machine signed in to Tailscale as you can use and manage your accounts. So can any program on the hub itself.
 - Machines of other Tailscale users, and tagged machines, join as guests. They can send requests only after you approve them.
 - The hub stores account tokens unencrypted. Protect it like a password manager.
 - `conflux leave` keeps the tokens. Before you retire a hub, follow [Uninstall](docs/install.md#uninstall).

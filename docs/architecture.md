@@ -140,15 +140,9 @@ A waiting machine can also start the link itself. `conflux join` with no name an
 
 ## Control channel
 
-Each node keeps a WebSocket open to `/conflux/control` on the hub (`src/machines.rs`). The node reports its hostname, version, sync setting, routing setting (`conflux on` or `off`), and update status every 20 seconds. The node also reports whether it has a battery. The hub uses the socket to send four commands: "the hub moved", "update to version X", "turn routing on or off", and "become the hub", which carries the accounts during a hub move. The node reports again right after each command. The dashboard's machine list comes from these reports.
+Each node keeps a WebSocket open to `/conflux/control` on the hub (`src/machines.rs`). The node reports its hostname, version, routing setting (`conflux on` or `off`), and update status every 20 seconds. The node also reports whether it has a battery. The hub uses the socket to send four commands: "the hub moved", "update to version X", "turn routing on or off", and "become the hub", which carries the accounts during a hub move. The node reports again right after each command. The dashboard's machine list comes from these reports.
 
 The dashboard's routing switch calls `PATCH /conflux/api/machines/<hostname>`. For the hub's own row, the hub edits its own client config. For a node, the hub sends the routing command and waits up to 5 seconds for a report with the new setting. A node older than this command reports no routing setting, so the hub refuses the request and asks for an update.
-
-## Transcript sync
-
-`src/transcript_sync.rs` runs on hubs and nodes when `conflux sync on` has set `transcript_sync`. Every 15 seconds it reads new lines from Claude Code's `projects/` and Codex's `sessions/` JSONL files. It drops noisy line types and posts batches to `/conflux/transcripts` on the hub. The hub sends its own transcripts to itself over loopback.
-
-Each upload carries a byte offset. The hub (`src/transcripts.rs`) appends only when the offset matches its own, and returns the offset it expects next. It stores files as `<machine>/<tool>/<path>`, keeps a thread index, and serves `/conflux/api/threads` and `/conflux/api/transcripts/search`.
 
 ## Usage analytics
 
@@ -174,11 +168,10 @@ The hub appends one line to `analytics/<UTC date>.jsonl` in the data folder for 
 | Location | Contents |
 | --- | --- |
 | Config dir | `config.toml`, `management-key`, `joined.json`, `hub-state.json` |
-| Data dir | `accounts/`, `analytics/`, `prices.json`, `hub.lock`, `usage-history.json`, `transcript-offsets.json`, and `incoming/` or `retired-<id>/` during a hub move |
+| Data dir | `accounts/`, `analytics/`, `prices.json`, `hub.lock`, `usage-history.json`, and `incoming/` or `retired-<id>/` during a hub move |
 | `accounts/` | `<id>.json` credentials, `<id>.settings.json`, and a `<id>.journal/` directory for refresh claims and receipts |
-| Transcripts dir | `<machine>/<tool>/<path>` copies of each JSONL file, and a `.state/` directory with offsets and the index |
 
-The config dir is `$XDG_CONFIG_HOME/conflux`, or `~/.config/conflux`. The data dir is `$XDG_DATA_HOME/conflux`, or `~/.local/share/conflux`. The transcripts dir is `~/conflux/transcripts`. `CONFLUX_HOME` moves all three under `<home>/config` and `<home>/data`. `src/config.rs` has the details.
+The config dir is `$XDG_CONFIG_HOME/conflux`, or `~/.config/conflux`. The data dir is `$XDG_DATA_HOME/conflux`, or `~/.local/share/conflux`. `CONFLUX_HOME` moves both under `<home>/config` and `<home>/data`. `src/config.rs` has the details.
 
 `src/setup.rs` points each client at conflux while the hub holds an account for its provider. In Claude Code's `settings.json`, it sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, and `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` under `env`. The last one keeps the main conversation on the 1 hour cache a subscription gets, because Claude Code treats the token as an API key. In Codex's `config.toml`, it adds a `conflux` model provider and selects it. If `~/.grok` exists, it sets `[endpoints] cli_chat_proxy_base_url` in Grok Build's `config.toml`. It adds an `[auth] auth_provider_command` that prints a dummy token only when Grok Build has no login of its own, because Grok Build writes that token over its saved login. If `~/.config/muse` exists, it sets `endpoint_transport` in Muse Code's `settings.json` to conflux with `auth = "none"`, so Muse Code sends no key and never needs a login of its own. It records the old values in `joined.json`, and `conflux off` or `conflux leave` puts them back. `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, and `XDG_CONFIG_HOME` change where it looks.
 
@@ -208,8 +201,6 @@ The config dir is `$XDG_CONFIG_HOME/conflux`, or `~/.config/conflux`. The data d
 | `src/hubmove.rs`, `src/hubstate.rs` | Hub move protocol and its saved state |
 | `src/update.rs` | Release checks, download, binary swap |
 | `src/lifecycle.rs` | Listener handoff and draining between workers |
-| `src/transcript_sync.rs` | Transcript upload from each machine |
-| `src/transcripts.rs` | Transcript storage, index, and search on the hub |
 | `src/setup.rs` | Edits to Claude Code, Codex, Grok Build, and Muse Code config |
 | `src/service.rs` | systemd, launchd, and Windows service install |
 | `src/tray.rs`, `src/tray.html` | Windows tray app |
@@ -220,6 +211,6 @@ The config dir is `$XDG_CONFIG_HOME/conflux`, or `~/.config/conflux`. The data d
 
 ## Tests
 
-Integration tests live in `tests/`, one file per area: `proxy.rs`, `ws.rs`, `node.rs`, `hubmove.rs`, `link.rs`, `management.rs`, `transcripts.rs`, and `update.rs`. Unit tests sit in `#[cfg(test)]` modules next to parsers and other logic that is hard to reach from outside.
+Integration tests live in `tests/`, one file per area: `proxy.rs`, `ws.rs`, `node.rs`, `hubmove.rs`, `link.rs`, `management.rs`, and `update.rs`. Unit tests sit in `#[cfg(test)]` modules next to parsers and other logic that is hard to reach from outside.
 
 `tests/common/mod.rs` has the shared test setup, the `Harness` type. It starts a fake upstream on a random loopback port and a hub `App` in the same process. The hub uses a temp directory for its paths and `Endpoints::all_at` to send every provider call to the fake. The fake picks its reply by the bearer token in the request, so each test queues replies per account. It also answers token refreshes, scripts WebSocket sessions, and records what it received. `tests/update.rs` runs the built binary with `CONFLUX_HOME` and the `CONFLUX_*` endpoint variables set to the fake.

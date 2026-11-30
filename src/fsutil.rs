@@ -47,25 +47,6 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn ensure_private_dir_all(dir: &Path, root: &Path) -> Result<()> {
-    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        let mut current = dir;
-        while current.starts_with(root) {
-            fs::set_permissions(current, fs::Permissions::from_mode(0o700))
-                .with_context(|| format!("chmod 700 {}", current.display()))?;
-            match current.parent() {
-                Some(parent) => current = parent,
-                None => break,
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = root;
-    Ok(())
-}
-
 pub fn open_private_append(path: &Path) -> Result<fs::File> {
     let mut opts = OpenOptions::new();
     opts.append(true).create(true);

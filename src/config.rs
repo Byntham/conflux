@@ -18,18 +18,12 @@ pub fn home_dir() -> Result<PathBuf> {
 pub struct Paths {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
-    under_test: bool,
 }
 
 impl Paths {
     pub fn from_env() -> Result<Self> {
         if let Ok(home) = std::env::var("CONFLUX_HOME") {
-            let base = PathBuf::from(home);
-            return Ok(Self {
-                config_dir: base.join("config"),
-                data_dir: base.join("data"),
-                under_test: false,
-            });
+            return Ok(Self::under(std::path::Path::new(&home)));
         }
         let home = home_dir()?;
         let config_dir = std::env::var("XDG_CONFIG_HOME")
@@ -40,18 +34,13 @@ impl Paths {
             .map(PathBuf::from)
             .unwrap_or_else(|_| home.join(".local/share"))
             .join("conflux");
-        Ok(Self {
-            config_dir,
-            data_dir,
-            under_test: false,
-        })
+        Ok(Self { config_dir, data_dir })
     }
 
     pub fn under(base: &std::path::Path) -> Self {
         Self {
             config_dir: base.join("config"),
             data_dir: base.join("data"),
-            under_test: true,
         }
     }
 
@@ -72,12 +61,6 @@ impl Paths {
     }
     pub fn lock_file(&self) -> PathBuf {
         self.data_dir.join("hub.lock")
-    }
-    pub fn transcripts_dir(&self) -> Result<PathBuf> {
-        if std::env::var_os("CONFLUX_HOME").is_some() || self.under_test {
-            return Ok(self.data_dir.join("transcripts"));
-        }
-        Ok(home_dir()?.join("conflux").join("transcripts"))
     }
     pub fn management_key_file(&self) -> PathBuf {
         self.config_dir.join("management-key")
@@ -112,8 +95,6 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub claude_code_only: bool,
     #[serde(default)]
-    pub transcript_sync: bool,
-    #[serde(default)]
     pub ask: Option<String>,
     #[serde(default)]
     pub route_once_approved: bool,
@@ -133,7 +114,6 @@ impl Default for Config {
             hub: None,
             port: DEFAULT_PORT,
             claude_code_only: true,
-            transcript_sync: false,
             ask: None,
             route_once_approved: false,
         }
