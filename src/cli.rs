@@ -169,13 +169,6 @@ pub enum Command {
         machines: Vec<String>,
     },
     #[command(
-        about = "Turn transcript sync to the hub on or off for this machine",
-        long_about = "Turn transcript sync to the hub on or off for this machine.\n\n\
-                      When on, conflux copies this machine's Claude Code and Codex transcripts to \
-                      the hub. Transcripts hold everything your agents have read."
-    )]
-    Sync { setting: SyncSetting },
-    #[command(
         about = "Approve, deny, or remove a machine of another Tailscale user",
         long_about = "Approve, deny, or remove a machine of another Tailscale user.\n\n\
                       A guest is a machine signed in to Tailscale as another user, or a tagged \
@@ -248,16 +241,6 @@ pub enum LoginProvider {
     Grok,
     #[value(help = "A Muse Code subscription from Meta, used by Muse Code")]
     Muse,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub enum SyncSetting {
-    #[value(help = "Copy this machine's transcripts to the hub")]
-    On,
-    #[value(help = "Stop copying. Copies already on the hub stay")]
-    Off,
-    #[value(help = "Show whether sync is on")]
-    Status,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -441,33 +424,6 @@ pub async fn run(cli: Cli) -> Result<()> {
         } => join(cfg, paths, &hub, no_service, force).await,
         Command::Join { hub: None, .. } => join_found_hub(cfg, paths, &daemon).await,
         Command::Add { machines } => add_machines(&daemon, machines).await,
-        Command::Sync { setting } => {
-            let mut cfg = cfg;
-            match setting {
-                SyncSetting::On => {
-                    cfg.transcript_sync = true;
-                    cfg.save(&paths)?;
-                    daemon.report_to_hub(&cfg).await;
-                    println!("Transcript sync is on for this machine.");
-                    println!(
-                        "Its Claude Code and Codex transcripts will be copied to the hub, including everything agents read."
-                    );
-                }
-                SyncSetting::Off => {
-                    cfg.transcript_sync = false;
-                    cfg.save(&paths)?;
-                    daemon.report_to_hub(&cfg).await;
-                    println!("Transcript sync is off for this machine. Copies already on the hub stay there.");
-                }
-                SyncSetting::Status => {
-                    println!(
-                        "Transcript sync is {} for this machine.",
-                        if cfg.transcript_sync { "on" } else { "off" }
-                    );
-                }
-            }
-            Ok(())
-        }
         Command::T3Key => {
             if cfg.role == Role::Node {
                 bail!("run this on the hub ({})", cfg.hub.as_deref().unwrap_or("not set"));

@@ -15,7 +15,6 @@ conflux uses the same paths on Linux, macOS, and Windows. On Windows, `~` is you
 | `~/.local/share/conflux/analytics/` | One file per day of the requests the hub served, with each request's machine, account email, model, and token counts, for the Usage page. Kept for at least 90 days. Hub only. |
 | `~/.local/share/conflux/prices.json` | Public API prices from LiteLLM, refreshed daily, for the Usage page's cost estimate. Hub only. |
 | `~/.local/share/conflux/retired-*/` | The accounts an old hub kept after a hub move. Delete it once the move has worked. |
-| `~/conflux/transcripts/` | Transcripts that machines copied with `conflux sync on`. Hub only. |
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, conflux uses it in place of `~/.config` or `~/.local/share`.
 
@@ -37,7 +36,6 @@ role = "node"
 hub = "<hub>"
 port = 8317
 claude_code_only = true
-transcript_sync = false
 ```
 
 | Key | Default | Meaning |
@@ -46,7 +44,6 @@ transcript_sync = false
 | `hub` | none | The hub's tailnet name or IP address, on a node. A node updates it on its own after a hub move. |
 | `port` | `8317` | The port conflux listens on. A node expects the hub on the same port, so every machine must use the same value. After you change it, run `conflux on` on that machine so the coding tools use the new port, then restart their sessions. |
 | `claude_code_only` | `true` | When true, the hub refuses requests for Claude accounts that don't come from Claude Code. |
-| `transcript_sync` | `false` | Whether this machine copies its transcripts to the hub. Use `conflux sync` to change it. |
 
 ## Environment variables
 
@@ -65,7 +62,7 @@ transcript_sync = false
 
 | Variable | Effect |
 | --- | --- |
-| `CONFLUX_HOME` | Puts the config in `$CONFLUX_HOME/config` and the data, including transcripts, in `$CONFLUX_HOME/data`. |
+| `CONFLUX_HOME` | Puts the config in `$CONFLUX_HOME/config` and the data in `$CONFLUX_HOME/data`. |
 | `CONFLUX_ANTHROPIC_API` | The Claude API. Default `https://api.anthropic.com`. |
 | `CONFLUX_CLAUDE_AUTHORIZE` | The Claude login page. |
 | `CONFLUX_CLAUDE_TOKEN` | The Claude OAuth token endpoint. |

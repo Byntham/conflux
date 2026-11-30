@@ -424,14 +424,9 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
     }
     .save(&Paths::under(n.dir.path()))
     .unwrap();
-    for (command, routing, sync) in [
-        (["on"].as_slice(), true, false),
-        (&["sync", "on"], true, true),
-        (&["off"], false, true),
-        (&["sync", "off"], false, false),
-    ] {
+    for (command, routing) in [("on", true), ("off", false)] {
         let ran = tokio::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
-            .args(command)
+            .arg(command)
             .env("CONFLUX_HOME", n.dir.path())
             .env("HOME", n.dir.path())
             .env("CLAUDE_CONFIG_DIR", n.dir.path().join("claude"))
@@ -445,7 +440,7 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
                 .machines
                 .list()
                 .into_iter()
-                .find(|m| m.hostname == "node-one" && m.routing == Some(routing) && m.transcript_sync == sync)
+                .find(|m| m.hostname == "node-one" && m.routing == Some(routing))
         })
         .await;
     }
@@ -867,7 +862,6 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         json!({ "role": "hub", "version": conflux::update::CURRENT, "hub": "hub-under-test" })
     );
 
-    let upload = json!({ "machine": "guest-box", "tool": "claude", "path": "a.jsonl", "offset": 0, "next_offset": 2, "data": "{}" });
     let owner_only = [
         (
             Method::PATCH,
@@ -881,13 +875,11 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
             json!({ "routing": false }),
         ),
         (Method::GET, "/conflux/api/discover".into(), Value::Null),
-        (Method::GET, "/conflux/api/threads".into(), Value::Null),
         (
             Method::GET,
             format!("/conflux/api/usage?buckets={}", chrono::Utc::now().timestamp() - 3600),
             Value::Null,
         ),
-        (Method::POST, "/conflux/transcripts".into(), upload),
     ];
     for (method, path, body) in &owner_only {
         let (status, _) = ask(&hub, method.clone(), path, body.clone()).await;
@@ -900,14 +892,14 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert_eq!(dashboard["guest"], false);
     assert_eq!(dashboard["accounts"][0]["email"], "a@example.com");
     assert_eq!(dashboard["machines"].as_array().unwrap().len(), 4);
-    let threads = || ask(&hub, Method::GET, "/conflux/api/threads", Value::Null);
-    assert_eq!(threads().await.0, 200);
+    let requests = || ask(&hub, Method::GET, "/conflux/api/dashboard/requests", Value::Null);
+    assert_eq!(requests().await.0, 200);
     *tailnet.status.lock().unwrap() = Value::Null;
-    assert_eq!(threads().await.0, 200);
+    assert_eq!(requests().await.0, 200);
     hub.app.forget_identities();
-    assert_eq!(threads().await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(requests().await.0, StatusCode::SERVICE_UNAVAILABLE);
     tailnet.calls_from(&hub, Value::Null);
-    assert_eq!(threads().await.0, 200);
+    assert_eq!(requests().await.0, 200);
 
     let moving = HubState::Moving {
         id: "secret".into(),

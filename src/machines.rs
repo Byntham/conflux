@@ -26,8 +26,6 @@ pub struct Report {
     pub hostname: String,
     pub version: String,
     #[serde(default)]
-    pub transcript_sync: bool,
-    #[serde(default)]
     pub routing: Option<bool>,
     #[serde(default)]
     pub update: Value,
@@ -45,7 +43,6 @@ pub struct Machine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<DateTime<Utc>>,
     pub online: bool,
-    pub transcript_sync: bool,
     pub routing: Option<bool>,
     pub update: Option<UpdateStatus>,
     pub outdated: bool,
@@ -87,7 +84,6 @@ impl Entry {
             role: "node".into(),
             last_seen: self.link.is_none().then_some(self.last_seen),
             online: self.link.is_some(),
-            transcript_sync: self.report.transcript_sync,
             routing: self.report.routing,
             update: serde_json::from_value(self.report.update.clone()).unwrap_or(None),
             outdated: false,

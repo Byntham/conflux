@@ -9,7 +9,7 @@ Some commands change only the machine you run them on. The account commands send
 An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux status` lists them.
 
 - [Accounts](#accounts): `status`, `login`, `usage`, `enable`, `disable`, `overage`, `remove`
-- [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `sync`, `serve`, `tray`
+- [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
 - [Other](#other): `t3-key`
@@ -135,16 +135,6 @@ Points the coding tools at conflux again after `conflux off`, for each provider 
 Stops conflux on this machine and gives the coding tools their old settings back. It removes the background service.
 
 `leave` keeps the conflux binary, its config, and any account tokens on this machine. If this machine is the hub and you are done with it, run `conflux remove` for each account first. To start again later, run `conflux join`.
-
-### `conflux sync on|off|status`
-
-Controls whether this machine copies its Claude Code and Codex transcripts to the hub.
-
-- `on` starts copying. Transcripts contain everything your agents have read, so it is off by default.
-- `off` stops copying. Copies already on the hub stay until you delete them.
-- `status` shows whether sync is on.
-
-The hub keeps the copies in `~/conflux/transcripts`. The dashboard's Threads tab lists and searches them.
 
 ### `conflux serve`
 
