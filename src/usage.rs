@@ -585,11 +585,11 @@ impl Usage {
             Provider::Grok => parse_grok_usage(&body, now),
             Provider::Muse => parse_muse_usage(&body, now),
         };
-        if e.is_removed() {
-            anyhow::bail!("the account was removed during the usage poll");
-        }
         if snap.windows.is_empty() && matches!(e.provider, Provider::Grok | Provider::Muse) {
             let mut snaps = self.snaps.write().unwrap();
+            if e.is_removed() {
+                anyhow::bail!("the account was removed during the usage poll");
+            }
             let slot = snaps.entry(e.id.clone()).or_default();
             if slot.windows.is_empty() {
                 *slot = snap;
@@ -613,7 +613,7 @@ impl Usage {
             Provider::Claude => {
                 let grants = body["cedar_ember"]["grants"].as_array();
                 body["cedar_ember"]["eligible"].as_bool() == Some(true)
-                    && grants.is_some_and(|g| g.iter().all(|g| g["resets_left"].is_u64()))
+                    && grants.is_some_and(|g| g.iter().all(|g| g["id"].is_string() && g["resets_left"].is_u64()))
             }
             _ => !snap.resets_unread && body["rate_limit_reset_credits"]["available_count"].is_number(),
         };
@@ -621,8 +621,8 @@ impl Usage {
             Provider::Muse => None,
             _ => Some(e.op_lock.lock().await),
         };
-        if e.is_removed() {
-            anyhow::bail!("the account was removed during the usage poll");
+        if self.is_paused() {
+            anyhow::bail!("the hub is handing off, so the usage poll saves nothing");
         }
         if sends_before.running || self.sends_of(&e.id) != sends_before {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
@@ -632,6 +632,9 @@ impl Usage {
         }
         snap.resets_listed = resets_read;
         let mut snaps = self.snaps.write().unwrap();
+        if e.is_removed() {
+            anyhow::bail!("the account was removed during the usage poll");
+        }
         snaps.insert(e.id.clone(), snap.clone());
         drop(snaps);
         self.record(&e.id, snap.windows.iter(), now);

@@ -93,19 +93,38 @@ fn clear_attempt(e: &AccountEntry, path: &std::path::Path) {
     }
 }
 
-pub(crate) fn has_recent_attempt(e: &AccountEntry) -> bool {
-    let Ok(entries) = std::fs::read_dir(e.journal.dir()) else {
-        return e.journal.dir().exists();
+pub(crate) fn removal_blocker(e: &AccountEntry) -> Option<String> {
+    let dir = e.journal.dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return dir.exists().then(|| {
+            format!(
+                "conflux could not read {}, which may hold a reset attempt",
+                dir.display()
+            )
+        });
     };
     let now = Utc::now();
-    entries.filter_map(Result::ok).any(|entry| {
-        let spend = entry.file_name().to_string_lossy().starts_with("spend-");
-        spend
-            && fsutil::read_json::<Attempt>(&entry.path())
-                .ok()
-                .flatten()
-                .is_none_or(|a| now - a.at < RETRY_FOR)
-    })
+    for entry in entries.filter_map(Result::ok) {
+        if !entry.file_name().to_string_lossy().starts_with("spend-") {
+            continue;
+        }
+        match fsutil::read_json::<Attempt>(&entry.path()) {
+            Ok(Some(a)) if now - a.at >= RETRY_FOR => {}
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Some(
+                    "it has a limit reset that is not confirmed yet. Use it again to settle it, or wait until 10 minutes after the first try".into(),
+                );
+            }
+            Err(_) => {
+                return Some(format!(
+                    "conflux cannot read the reset attempt {}. Check the account's usage, then remove that file",
+                    entry.path().display()
+                ));
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn has_attempt(e: &AccountEntry, reset: &str) -> bool {

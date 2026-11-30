@@ -498,12 +498,10 @@ pub async fn update_account(
 pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = account(&app, &id)?;
     let _op = e.op_lock.lock().await;
-    if resets::has_recent_attempt(&e) {
+    if let Some(why) = resets::removal_blocker(&e) {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            format!(
-                "{id} has a limit reset that is not confirmed yet. Use it again to settle it, or wait until 10 minutes after the first try, then remove the account."
-            ),
+            format!("{id} was not removed, because {why}."),
         ));
     }
     app.store.remove(&id)?;

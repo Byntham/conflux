@@ -236,8 +236,14 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
         slot.sending();
         let answer = forward(&app, &account, allowed, call).await;
         app.usage.forget_resets(&account.id);
-        app.usage.invalidate(&account.id);
         drop(slot);
+        let usage = app.usage.clone();
+        let polled = account.clone();
+        tokio::spawn(async move {
+            if let Err(err) = usage.poll(&polled).await {
+                tracing::warn!(account = %polled.id, "usage poll after a consume failed: {err}");
+            }
+        });
         answer
     });
     consume

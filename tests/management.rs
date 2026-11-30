@@ -541,6 +541,15 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
         1,
         "a grant row without a count settles nothing"
     );
+    let idless = json!({"five_hour": {"utilization": 100.0}, "cedar_ember": {"eligible": true,
+        "grants": [{"label": "Weekly reset", "resets_left": 2}]}});
+    h.reply(&a.token, Reply::Json(200, vec![], idless.to_string()));
+    owner(&h, &format!("{}/usage", a.path), json!({})).await;
+    assert_eq!(
+        attempt_files(h.dir.path()).len(),
+        1,
+        "a grant row without an ID settles nothing"
+    );
     a.list(&h, weekly(2)).await;
 
     let restarted = conflux::app::App::new(
@@ -802,6 +811,12 @@ async fn spends_on_one_account_take_turns() {
         StatusCode::BAD_REQUEST,
         "no spend during a handoff"
     );
+    h.reply(&a.token, usage(vec![]));
+    assert!(
+        h.app.usage.poll(&h.app.store.get(&a.id).unwrap()).await.is_err(),
+        "a poll during a handoff saves nothing"
+    );
+    assert_eq!(h.app.usage.get(&a.id).resets.len(), 1);
     h.app.usage.set_paused(false);
     h.reply(
         &a.token,
