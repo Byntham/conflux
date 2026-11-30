@@ -494,6 +494,11 @@ pub async fn require_owner(
 }
 
 impl update::Handoff for App {
+    async fn settle(&self) {
+        self.usage.set_paused(true);
+        self.usage.finish_spends().await;
+    }
+
     async fn pause(&self) -> (Value, mpsc::UnboundedReceiver<Value>) {
         self.refresher.close_gate().await;
         self.usage.set_paused(true);

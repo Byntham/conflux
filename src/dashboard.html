@@ -988,6 +988,7 @@ function renderNotes(a) {
   }
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
+  if (a.usage.resets_unread) notes.push('<span class="note quiet">Reset credits could not be read</span>');
   for (const r of a.usage.resets || []) {
     const name = `${r.label}${r.left > 1 ? `, ${r.left} left` : ""}`;
     const expires = r.expires_at ? `, expires ${shortDate(r.expires_at)}` : "";

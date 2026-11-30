@@ -83,6 +83,9 @@ impl UpdateStatus {
 }
 
 pub trait Handoff: Send + Sync + 'static {
+    fn settle(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
     fn pause(&self) -> impl Future<Output = (Value, mpsc::UnboundedReceiver<Value>)> + Send;
     fn resume(&self) -> impl Future<Output = ()> + Send;
 }
@@ -174,7 +177,14 @@ async fn verify(binary: &Path) -> Result<()> {
 }
 
 pub async fn hand_off<H: Handoff>(lifecycle: &Lifecycle, exe: &Path, host: &H) -> Result<()> {
-    let successor = lifecycle.spawn_successor(exe).await?;
+    host.settle().await;
+    let successor = match lifecycle.spawn_successor(exe).await {
+        Ok(successor) => successor,
+        Err(e) => {
+            host.resume().await;
+            return Err(e);
+        }
+    };
     let (state, later) = host.pause().await;
     let result = successor.hand_over(&state, later, lifecycle.in_flight()).await;
     if result.is_err() {

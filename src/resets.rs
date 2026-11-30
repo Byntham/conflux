@@ -249,7 +249,7 @@ impl Usage {
         }
     }
 
-    pub async fn spend_reset(&self, e: &AccountEntry, id: &str) -> Result<Spent, SpendError> {
+    pub async fn spend_reset(&self, e: &AccountEntry, id: &str, when_used: impl FnOnce()) -> Result<Spent, SpendError> {
         let (url, body, who) = self.spend_request(e, id)?;
         if !self.spending.lock().unwrap().insert(e.id.clone()) {
             return Err(SpendError::Busy);
@@ -271,7 +271,11 @@ impl Usage {
             usage: self,
             account: e.id.clone(),
         };
-        self.send_spend(e, url, body, who, &reset).await
+        let spent = self.send_spend(e, url, body, who, &reset).await?;
+        if spent.used {
+            when_used();
+        }
+        Ok(spent)
     }
 
     async fn send_spend(

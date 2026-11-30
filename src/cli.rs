@@ -955,6 +955,16 @@ fn print_access(node: &Value) {
 
 fn print_resets(accounts: &[Value]) -> bool {
     let mut lines = Vec::new();
+    for a in accounts.iter().filter(|a| a["usage"]["resets_unread"] == true) {
+        lines.push(format!(
+            "{:<20} {:<24} {:<28} {:<5} {:<12} could not be read",
+            a["id"].as_str().unwrap_or(""),
+            "-",
+            "Reset credits",
+            "-",
+            "-"
+        ));
+    }
     for a in accounts {
         for r in a["usage"]["resets"].as_array().into_iter().flatten() {
             let expires = r["expires_at"]
@@ -1068,7 +1078,10 @@ fn print_status(v: &Value) -> Result<()> {
             status.join(", ")
         );
     }
-    if accounts.iter().any(|a| a["usage"]["resets"].is_array()) {
+    if accounts
+        .iter()
+        .any(|a| a["usage"]["resets"].is_array() || a["usage"]["resets_unread"] == true)
+    {
         println!();
         print_resets(&accounts);
     }

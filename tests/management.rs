@@ -374,6 +374,11 @@ async fn resets_clear_cooldowns() {
 
     h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
     owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    h.app.usage.set_paused(true);
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "no spend during a handoff: {v}");
+    assert_eq!(sent_to(&h, &claims).len(), 4);
+    h.app.usage.set_paused(false);
     h.reply(
         "at-a",
         Reply::Json(307, vec![("location", claims.clone())], "{}".into()),
