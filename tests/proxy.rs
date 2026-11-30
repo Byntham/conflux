@@ -1524,9 +1524,14 @@ async fn requests_over_two_megabytes_pass_through() {
     let h = Harness::new().await;
     h.add(Provider::Claude, "a").await;
     let big = "x".repeat(5 * 1024 * 1024);
-    let r = h.claude(json!({"model": "m", "blob": big})).send().await.unwrap();
+    let body = json!({"model": "m", "blob": big});
+    let r = h.claude(body.clone()).send().await.unwrap();
     assert_eq!(r.status(), 200);
-    assert!(h.fake.body_lengths.lock().unwrap()[0] > 5 * 1024 * 1024);
+    assert_eq!(
+        h.fake.body_lengths.lock().unwrap()[0],
+        body.to_string().len(),
+        "the hub forwards the body byte for byte"
+    );
 }
 
 #[tokio::test]
