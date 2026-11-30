@@ -183,6 +183,7 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
     tokio::spawn(resume_after(app.clone(), id.clone(), MOVE_TIMEOUT));
     app.refresher.close_gate().await;
     app.usage.set_paused(true);
+    app.usage.finish_spends().await;
     let _ = app.ws_shutdown.send(true);
     let sent = export_accounts(app.store.dir()).map(|files| {
         let command = json!({

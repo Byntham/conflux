@@ -399,12 +399,9 @@ async fn resets_clear_cooldowns() {
                          "available_count": 2});
     h.reply("at-d", Reply::Json(500, vec![], "{}".into()));
     let accounts = format!("/conflux/api/accounts/{codex}");
-    let (status, _) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_GATEWAY,
-        "unread credits are an error, not zero credits"
-    );
+    let (status, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    assert_eq!(status, 200, "a failed credit list still saves the usage");
+    assert_eq!(v["usage"]["resets_unread"], true, "unread credits are not zero credits");
     h.reply("at-d", Reply::Json(200, vec![], windows.to_string()));
     h.reply("at-d", Reply::Json(200, vec![], credits.to_string()));
     let (_, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;

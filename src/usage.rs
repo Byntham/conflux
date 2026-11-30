@@ -39,6 +39,8 @@ pub struct Snapshot {
     pub overage_in_use: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resets: Vec<crate::resets::LimitReset>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resets_unread: bool,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
@@ -337,6 +339,7 @@ impl Usage {
             http,
             spend_http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(10))
                 .build()
                 .expect("build the reset client"),
@@ -415,6 +418,13 @@ impl Usage {
 
     pub fn get(&self, id: &str) -> Snapshot {
         self.snaps.read().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    pub async fn finish_spends(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.spending.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub(crate) fn is_paused(&self) -> bool {
@@ -587,11 +597,13 @@ impl Usage {
             }
             anyhow::bail!("the {} usage response has no usage", e.provider.display_name());
         }
-        let mut credits_unread = None;
         if e.provider == Provider::Codex && body["rate_limit_reset_credits"]["available_count"].as_i64() > Some(0) {
             match self.codex_credits(e).await {
                 Ok(resets) => snap.resets = resets,
-                Err(err) => credits_unread = Some(err),
+                Err(err) => {
+                    tracing::warn!(account = %e.id, "the reset credits were not read: {err:#}");
+                    snap.resets_unread = true;
+                }
             }
         }
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
@@ -605,10 +617,7 @@ impl Usage {
         snaps.insert(e.id.clone(), snap.clone());
         drop(snaps);
         self.record(&e.id, snap.windows.iter(), now);
-        match credits_unread {
-            Some(err) => anyhow::bail!("the usage was read, but the reset credits were not: {err}"),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {

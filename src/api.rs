@@ -523,7 +523,15 @@ pub async fn use_reset(
     let hub = app.clone();
     let spending = e.clone();
     let spent = tokio::spawn(async move {
-        let spent = hub.usage.spend_reset(&spending, &req.reset).await?;
+        let spent = match hub.usage.spend_reset(&spending, &req.reset).await {
+            Err(SpendError::Upstream(why)) => {
+                if let Err(err) = hub.usage.poll(&spending).await {
+                    tracing::warn!(account = %spending.id, "usage poll after a refused limit reset failed: {err}");
+                }
+                return Err(SpendError::Upstream(why));
+            }
+            other => other?,
+        };
         if spent.used {
             hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);

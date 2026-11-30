@@ -541,6 +541,9 @@ pub async fn run(cli: Cli) -> Result<()> {
             let v = daemon
                 .post(&format!("/conflux/api/accounts/{account}/usage"), json!({}))
                 .await?;
+            if v["usage"]["resets_unread"] == true {
+                bail!("conflux could not read {account}'s reset credits from OpenAI. Try again in a minute.");
+            }
             if !print_resets(std::slice::from_ref(&v)) {
                 println!("{account} has no limit resets.");
             }
