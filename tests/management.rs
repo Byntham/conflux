@@ -200,7 +200,7 @@ async fn owner(h: &Harness, path: &str, body: Value) -> (StatusCode, Value) {
 }
 
 async fn use_weekly_reset(http: reqwest::Client, url: String) -> StatusCode {
-    let body = json!({"reset": "weekly_1"});
+    let body = json!({"reset": "weekly_2"});
     http.post(url).json(&body).send().await.unwrap().status()
 }
 
@@ -357,15 +357,21 @@ async fn resets_clear_cooldowns() {
         "an unconfirmed reset is not offered again until a poll succeeds"
     );
     assert_eq!(sent_to(&h, &claims).len(), 3);
-
     h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    let (_, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    assert!(
+        v["usage"]["resets"].is_null(),
+        "a poll with the same count still hides a reset that may be settling: {v}"
+    );
+
+    h.reply("at-a", usage(vec![grant("weekly_2", "Weekly reset", 1, true)]));
     owner(&h, &format!("{accounts}/usage"), json!({})).await;
     h.reply("at-a", slow(Reply::Json(502, vec![], "{}".into())));
     let first = tokio::spawn(use_weekly_reset(h.http.clone(), format!("{}{accounts}/reset", h.base)));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_2"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "one reset per account at a time: {v}");
-    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    h.reply("at-a", usage(vec![grant("weekly_2", "Weekly reset", 1, true)]));
     assert!(
         h.app.usage.poll(&h.app.store.get(&claude).unwrap()).await.is_err(),
         "a poll that ends while a spend runs is dropped"
@@ -373,10 +379,10 @@ async fn resets_clear_cooldowns() {
     assert_eq!(first.await.unwrap(), StatusCode::GATEWAY_TIMEOUT);
     assert_eq!(sent_to(&h, &claims).len(), 4);
 
-    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    h.reply("at-a", usage(vec![grant("weekly_3", "Weekly reset", 1, true)]));
     owner(&h, &format!("{accounts}/usage"), json!({})).await;
     h.app.usage.set_paused(true);
-    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_3"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "no spend during a handoff: {v}");
     assert_eq!(sent_to(&h, &claims).len(), 4);
     h.app.usage.set_paused(false);
@@ -384,7 +390,7 @@ async fn resets_clear_cooldowns() {
         "at-a",
         Reply::Json(307, vec![("location", claims.clone())], "{}".into()),
     );
-    let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_3"})).await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
     assert_eq!(
         sent_to(&h, &claims).len(),

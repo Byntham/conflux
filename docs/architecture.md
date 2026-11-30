@@ -105,7 +105,7 @@ The Claude poll asks for `/api/oauth/usage?cedar_ember=1&skip_spend=1`, which ad
 
 After any answer, the hub drops the account's listed resets. After an answer it understands, it polls usage again. After a used reset, it also clears the account's account-wide cooldown. Model cooldowns and billing blocks stay.
 
-A failed connection, a timeout, a redirect, a 5xx, or an answer conflux cannot read counts as unknown. The hub then does not poll at once, so the reset is offered again only after a later poll succeeds. A poll that overlaps a spend is dropped.
+A failed connection, a timeout, a redirect, a 5xx, an answer conflux cannot read, or Anthropic's `unavailable` counts as unknown, because the claim may still be settling. The hub then does not poll at once. For up to 10 minutes, later polls keep that reset hidden while its count has not gone down. A poll that overlaps a spend is dropped.
 
 Before an update starts the new process, and before a hub move hands off, the hub refuses new spends and waits for running ones to finish, up to 30 seconds. A spend holds the account's lock, so removing the account waits for it.
 

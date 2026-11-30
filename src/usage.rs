@@ -17,6 +17,7 @@ pub const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(30);
 const HISTORY_KEPT: chrono::Duration = chrono::Duration::days(7);
 const HISTORY_STEP: chrono::Duration = chrono::Duration::minutes(15);
 const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
+const UNSETTLED_FOR: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Sample {
@@ -308,6 +309,7 @@ pub struct Usage {
     paused: AtomicBool,
     pub(crate) spending: Mutex<HashSet<String>>,
     spends: Mutex<HashMap<String, u64>>,
+    pub(crate) unsettled: Mutex<HashMap<String, (String, u64, Instant)>>,
     http: reqwest::Client,
     pub(crate) spend_http: reqwest::Client,
     pub(crate) ep: Endpoints,
@@ -336,6 +338,7 @@ impl Usage {
             paused: AtomicBool::new(false),
             spending: Mutex::default(),
             spends: Mutex::default(),
+            unsettled: Mutex::default(),
             http,
             spend_http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -446,6 +449,22 @@ impl Usage {
         *self.spends.lock().unwrap().entry(id.to_string()).or_default() += 1;
         if let Some(s) = snaps.get_mut(id) {
             s.resets.clear();
+        }
+    }
+
+    fn hide_unsettled(&self, id: &str, snap: &mut Snapshot) {
+        let mut unsettled = self.unsettled.lock().unwrap();
+        let Some((reset, left, at)) = unsettled.get(id).cloned() else {
+            return;
+        };
+        let waiting = snap.resets.iter().position(|r| r.id == reset && r.left >= left);
+        match waiting.filter(|_| at.elapsed() < UNSETTLED_FOR) {
+            Some(i) => {
+                snap.resets.remove(i);
+            }
+            None => {
+                unsettled.remove(id);
+            }
         }
     }
 
@@ -609,6 +628,7 @@ impl Usage {
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
         }
+        self.hide_unsettled(&e.id, &mut snap);
         let mut snaps = self.snaps.write().unwrap();
         let spends_after = self.spends_of(&e.id);
         if spends_after != spends_before || spends_after.1 {

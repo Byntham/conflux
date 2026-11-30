@@ -280,7 +280,12 @@ impl Usage {
             usage: self,
             account: e.id.clone(),
         };
-        let spent = self.send_spend(e, url, body, who, &reset).await?;
+        let spent = self.send_spend(e, url, body, who, &reset).await;
+        if matches!(spent, Err(SpendError::Unconfirmed { .. })) {
+            let unsettled = (reset.id.clone(), reset.left, std::time::Instant::now());
+            self.unsettled.lock().unwrap().insert(e.id.clone(), unsettled);
+        }
+        let spent = spent?;
         if spent.used {
             when_used();
         }

@@ -566,7 +566,7 @@ pub async fn use_reset(
         Err(SpendError::Unconfirmed { who, label, left }) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
             format!(
-                "{who} did not confirm the {label}, which had {left} left. Run `conflux reset {id}` to see whether it went down before you try again."
+                "{who} did not confirm the {label}, which had {left} left. It may still be settling, so conflux hides it while the count stays at {left}, for up to 10 minutes. Wait a few minutes, then run `conflux reset {id}` to see whether it went down."
             ),
         )),
     }
