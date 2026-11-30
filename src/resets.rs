@@ -37,7 +37,11 @@ pub enum SpendError {
     Busy,
     NotSent(&'static str),
     Upstream(String),
-    Unconfirmed { who: &'static str, label: String },
+    Unconfirmed {
+        who: &'static str,
+        label: String,
+        left: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -108,10 +112,16 @@ pub(crate) fn match_attempts(e: &AccountEntry, resets: &mut [LimitReset], listed
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Sends {
+    done: u64,
+    pub(crate) running: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Spends {
     busy: bool,
-    pub(crate) sends: u64,
+    pub(crate) sends: Sends,
 }
 
 pub(crate) struct SpendSlot<'a> {
@@ -124,21 +134,18 @@ pub(crate) struct SpendSlot<'a> {
 impl SpendSlot<'_> {
     pub(crate) fn sending(&mut self) {
         self.sending = true;
-        self.count_send();
-    }
-
-    fn count_send(&self) {
         let mut spends = self.usage.spends.lock().unwrap();
-        spends.entry(self.account.clone()).or_default().sends += 1;
+        spends.entry(self.account.clone()).or_default().sends.running = true;
     }
 }
 
 impl Drop for SpendSlot<'_> {
     fn drop(&mut self) {
-        if self.sending {
-            self.count_send();
-        }
         if let Some(state) = self.usage.spends.lock().unwrap().get_mut(&self.account) {
+            if self.sending {
+                state.sends.running = false;
+                state.sends.done += 1;
+            }
             state.busy = false;
         }
     }
@@ -406,7 +413,13 @@ impl Usage {
                 path.display()
             ))
         })?;
-        if earlier.as_ref().is_some_and(|a| Utc::now() - a.at >= RETRY_FOR) {
+        if let Some(old) = earlier.as_ref().filter(|a| Utc::now() - a.at >= RETRY_FOR) {
+            if !self.get(&e.id).polled_at.is_some_and(|t| t > old.at) {
+                return Err(SpendError::Refused(format!(
+                    "The earlier try for the {} is more than 10 minutes old, and conflux has not read its count since, so it sent nothing. Check the account's usage, then try again.",
+                    reset.label
+                )));
+            }
             clear_attempt(e, &path);
             self.mark_unconfirmed(&e.id, &reset.id, false);
             return Err(SpendError::Refused(format!(
@@ -447,9 +460,9 @@ impl Usage {
                     .push_str(" The earlier try may still have used it, so it stays marked as not confirmed.");
                 Ok(spent)
             }
-            Err(SpendError::Unconfirmed { who, label }) => {
+            Err(unconfirmed @ SpendError::Unconfirmed { .. }) => {
                 self.mark_unconfirmed(&e.id, &reset.id, true);
-                Err(SpendError::Unconfirmed { who, label })
+                Err(unconfirmed)
             }
             answer if retry => answer,
             answer => {
@@ -473,6 +486,7 @@ impl Usage {
             SpendError::Unconfirmed {
                 who,
                 label: label.to_string(),
+                left: attempt.left,
             }
         };
         let body = match e.provider {

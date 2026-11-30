@@ -440,8 +440,8 @@ impl Usage {
         self.snaps.write().unwrap()
     }
 
-    pub(crate) fn spend_count(&self, id: &str) -> u64 {
-        self.spends.lock().unwrap().get(id).map_or(0, |s| s.sends)
+    pub(crate) fn sends_of(&self, id: &str) -> crate::resets::Sends {
+        self.spends.lock().unwrap().get(id).map(|s| s.sends).unwrap_or_default()
     }
 
     pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
@@ -521,7 +521,7 @@ impl Usage {
         {
             return Ok(());
         }
-        let spends_before = self.spend_count(&e.id);
+        let sends_before = self.sends_of(&e.id);
         let req = match e.provider {
             Provider::Claude => self.signed(
                 reqwest::Method::GET,
@@ -601,14 +601,16 @@ impl Usage {
         }
         let has_resets = matches!(e.provider, Provider::Claude | Provider::Codex);
         let resets_read = match e.provider {
-            Provider::Claude => body["cedar_ember"]["eligible"].as_bool() == Some(true),
+            Provider::Claude => {
+                body["cedar_ember"]["eligible"].as_bool() == Some(true) && body["cedar_ember"]["grants"].is_array()
+            }
             _ => !snap.resets_unread && body["rate_limit_reset_credits"]["available_count"].is_number(),
         };
         let _commit = match has_resets {
             true => Some(e.op_lock.lock().await),
             false => None,
         };
-        if spends_before % 2 == 1 || self.spend_count(&e.id) != spends_before {
+        if sends_before.running || self.sends_of(&e.id) != sends_before {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
         }
         if has_resets {

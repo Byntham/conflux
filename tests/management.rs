@@ -149,7 +149,7 @@ async fn consume_sends_the_body_with_the_token_replaced() {
         json!({
             "auth_index": id,
             "method": "POST",
-            "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+            "url": CONSUME_URL,
             "header": {"Authorization": "Bearer $TOKEN$", "Content-Type": "application/json"},
             "data": "{\"credit_id\":\"x\"}"
         }),
@@ -307,6 +307,7 @@ fn claims(h: &Harness) -> Vec<Value> {
 }
 
 const CONSUME: &str = "/backend-api/wham/rate-limit-reset-credits/consume";
+const CONSUME_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 
 #[tokio::test]
 async fn limit_resets_are_listed_and_spent() {
@@ -551,6 +552,35 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
     );
     assert!(attempt_files(h.dir.path()).is_empty());
 
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, second(2));
+    assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::GATEWAY_TIMEOUT);
+    let partial = json!({"five_hour": {"utilization": 100.0}, "cedar_ember": {"eligible": true}});
+    h.reply(&a.token, Reply::Json(200, vec![], partial.to_string()));
+    owner(&h, &format!("{}/usage", a.path), json!({})).await;
+    assert_eq!(
+        attempt_files(h.dir.path()).len(),
+        1,
+        "an answer without a grant list settles nothing"
+    );
+    a.list(&h, second(2)).await;
+    let hold = Hold::default();
+    h.reply(&a.token, Reply::Held(hold.clone(), Box::new(bad_gateway())));
+    h.reply(&a.token, second(2));
+    let url = format!("{}{}/reset", h.base, a.path);
+    let late = tokio::spawn(h.http.post(url).json(&json!({"reset": "weekly_2"})).send());
+    hold.reached().await;
+    let file = attempt_files(h.dir.path()).pop().unwrap();
+    let mut attempt: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    attempt["at"] = json!(chrono::Utc::now() - chrono::Duration::minutes(11));
+    std::fs::write(&file, attempt.to_string()).unwrap();
+    hold.let_go();
+    assert_eq!(
+        late.await.unwrap().unwrap().status(),
+        StatusCode::GATEWAY_TIMEOUT,
+        "an attempt that only aged out during the retry is not reported as used"
+    );
+
     let d = codex(&h, "d").await;
     let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
     h.reply(&d.token, windows.clone());
@@ -686,7 +716,7 @@ async fn spends_on_one_account_take_turns() {
     hold.reached().await;
     let consume = json!({
         "auth_index": d.id, "method": "POST",
-        "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+        "url": CONSUME_URL,
         "header": {"Authorization": "Bearer $TOKEN$"}, "data": "{\"credit_id\":\"credit-1\"}"
     });
     let r = post(&h, "api-call", consume.clone()).await;

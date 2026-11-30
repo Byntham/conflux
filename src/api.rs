@@ -531,16 +531,26 @@ pub async fn use_reset(
         };
         let mut spent = hub.usage.spend_reset(&spending, &req.reset, req.seen, listed).await;
         if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
-            return spent;
+            return (spent, false);
         }
         if spent.as_ref().is_ok_and(|s| s.used) {
             hub.usage.invalidate(&spending.id);
         }
-        if let Err(err) = hub.usage.poll(&spending).await {
-            tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
-        }
-        if let Err(SpendError::Unconfirmed { who, label }) = &spent
+        let checked = match hub.usage.poll(&spending).await {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
+                false
+            }
+        };
+        let went_down = |left: u64| {
+            let resets = hub.usage.get(&spending.id).resets;
+            resets.iter().find(|r| r.id == req.reset).is_none_or(|r| r.left < left)
+        };
+        if let Err(SpendError::Unconfirmed { who, label, left }) = &spent
+            && checked
             && !resets::has_attempt(&spending, &req.reset)
+            && went_down(*left)
         {
             spent = Ok(Spent {
                 used: true,
@@ -550,10 +560,11 @@ pub async fn use_reset(
         if spent.as_ref().is_ok_and(|s| s.used) {
             hub.router.clear_account_cooldown(&spending.id);
         }
-        spent
+        (spent, checked)
     })
     .await
     .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let (spent, checked) = spent;
     match spent {
         Ok(spent) if spent.used => Ok(Json(
             json!({ "message": spent.message, "account": account_view(&app, &e) }),
@@ -569,12 +580,18 @@ pub async fn use_reset(
             format!("conflux could not reach {who}, so the reset was not sent."),
         )),
         Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
-        Err(SpendError::Unconfirmed { who, label }) => Err(ApiError(
-            StatusCode::GATEWAY_TIMEOUT,
-            format!(
-                "{who} did not confirm the {label}, and a usage check shows the same count. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again within 10 minutes repeats the same request ID."
-            ),
-        )),
+        Err(SpendError::Unconfirmed { who, label, .. }) => {
+            let count = match checked {
+                true => "a usage check shows the same count",
+                false => "conflux could not check the count",
+            };
+            Err(ApiError(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!(
+                    "{who} did not confirm the {label}, and {count}. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again within 10 minutes repeats the same request ID."
+                ),
+            ))
+        }
     }
 }
 
