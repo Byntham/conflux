@@ -235,7 +235,7 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
     limits.check(
         "dashboard full answer, decoded bytes",
         dashboard.len(),
-        5200,
+        5100,
         "Every poller downloads it again whenever the tag changes.",
     );
     let log = text(&h, "/conflux/api/dashboard/requests").await;
@@ -279,9 +279,9 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         .unwrap();
     assert_eq!(page.headers()["content-encoding"], "gzip");
     let page_tag = page.headers()["etag"].clone();
-    limits.check("/ gzip bytes", page.bytes().await.unwrap().len(), 53_000, GREW);
+    limits.check("/ gzip bytes", page.bytes().await.unwrap().len(), 49_000, GREW);
     let page = text(&h, "/").await;
-    limits.check("/ decoded bytes", page.len(), 200_000, GREW);
+    limits.check("/ decoded bytes", page.len(), 181_000, GREW);
     let reload = get(&h, "/", page_tag.to_str().unwrap()).await;
     let missed = usize::from(reload.status() != 304);
     limits.check(
