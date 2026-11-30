@@ -327,7 +327,7 @@ async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) 
     let credits: Vec<Value> = (quota.resets_used + 1..=quota.resets_used + quota.resets_left)
         .map(|n| {
             json!({
-                "id": format!("credit-{n}"), "reset_type": "codex_rate_limits", "status": "available",
+                "id": format!("credit-{n:04}"), "reset_type": "codex_rate_limits", "status": "available",
                 "granted_at": (quota.long_resets - chrono::Duration::days(7)).to_rfc3339(),
                 "expires_at": (quota.long_resets + chrono::Duration::days(30)).to_rfc3339(),
                 "title": "Full reset (Weekly + 5 hr)", "description": "Ready to redeem"
@@ -345,7 +345,7 @@ async fn codex_consume(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, 
     let Some((name, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    if body["credit_id"] != format!("credit-{}", quota.resets_used + 1) {
+    if body["credit_id"] != format!("credit-{:04}", quota.resets_used + 1) {
         return json_reply(
             StatusCode::OK,
             vec![],

@@ -305,6 +305,7 @@ pub struct Usage {
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
     pub(crate) spending: Mutex<HashSet<String>>,
+    spends: Mutex<HashMap<String, u64>>,
     http: reqwest::Client,
     pub(crate) ep: Endpoints,
 }
@@ -331,6 +332,7 @@ impl Usage {
             }),
             paused: AtomicBool::new(false),
             spending: Mutex::default(),
+            spends: Mutex::default(),
             http,
             ep,
         }
@@ -355,8 +357,14 @@ impl Usage {
     }
 
     pub fn export(&self) -> Value {
+        let mut snaps = self.snaps.read().unwrap().clone();
+        for id in self.spending.lock().unwrap().iter() {
+            if let Some(s) = snaps.get_mut(id) {
+                s.resets.clear();
+            }
+        }
         json!({
-            "snaps": *self.snaps.read().unwrap(),
+            "snaps": snaps,
             "history": *self.history.read().unwrap(),
         })
     }
@@ -412,9 +420,16 @@ impl Usage {
     }
 
     pub(crate) fn forget_resets(&self, id: &str) {
-        if let Some(s) = self.snaps.write().unwrap().get_mut(id) {
+        let mut snaps = self.snaps.write().unwrap();
+        *self.spends.lock().unwrap().entry(id.to_string()).or_default() += 1;
+        if let Some(s) = snaps.get_mut(id) {
             s.resets.clear();
         }
+    }
+
+    fn spends_of(&self, id: &str) -> (u64, bool) {
+        let spends = self.spends.lock().unwrap().get(id).copied().unwrap_or(0);
+        (spends, self.spending.lock().unwrap().contains(id))
     }
 
     pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
@@ -484,6 +499,7 @@ impl Usage {
         {
             return Ok(());
         }
+        let spends_before = self.spends_of(&e.id);
         let req = match e.provider {
             Provider::Claude => self.signed(
                 reqwest::Method::GET,
@@ -559,8 +575,13 @@ impl Usage {
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
         }
+        let mut snaps = self.snaps.write().unwrap();
+        if self.spends_of(&e.id) != spends_before {
+            anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
+        }
+        snaps.insert(e.id.clone(), snap.clone());
+        drop(snaps);
         self.record(&e.id, snap.windows.iter(), now);
-        self.snaps.write().unwrap().insert(e.id.clone(), snap);
         match credits_unread {
             Some(err) => anyhow::bail!("the usage was read, but the reset credits were not: {err}"),
             None => Ok(()),

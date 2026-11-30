@@ -523,18 +523,15 @@ pub async fn use_reset(
     let hub = app.clone();
     let spending = e.clone();
     let spent = tokio::spawn(async move {
-        let spent = hub.usage.spend_reset(&spending, &req.reset).await;
-        if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
-            return spent;
-        }
-        if spent.as_ref().is_ok_and(|s| s.used) {
+        let spent = hub.usage.spend_reset(&spending, &req.reset).await?;
+        if spent.used {
             hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);
         }
         if let Err(err) = hub.usage.poll(&spending).await {
             tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
         }
-        spent
+        Ok(spent)
     })
     .await
     .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
@@ -549,10 +546,10 @@ pub async fn use_reset(
             format!("{id} is already using a reset. Wait for it to finish."),
         )),
         Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
-        Err(SpendError::Unconfirmed(who)) => Err(ApiError(
+        Err(SpendError::Unconfirmed { who, label, left }) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
             format!(
-                "{who} did not confirm the reset. Run `conflux reset {id}` to see whether it was used before you try again."
+                "{who} did not confirm the {label}, which had {left} left. Run `conflux reset {id}` to see whether it went down before you try again."
             ),
         )),
     }

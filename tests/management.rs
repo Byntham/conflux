@@ -199,6 +199,11 @@ async fn owner(h: &Harness, path: &str, body: Value) -> (StatusCode, Value) {
     (r.status(), r.json().await.unwrap())
 }
 
+async fn owner_owned(http: reqwest::Client, url: String) -> StatusCode {
+    let body = json!({"reset": "weekly_1"});
+    http.post(url).json(&body).send().await.unwrap().status()
+}
+
 fn sent_to(h: &Harness, path: &str) -> Vec<(String, Value)> {
     let sent = h.fake.sent.lock().unwrap();
     let to_path = sent.iter().filter(|(to, _)| to.split('?').next() == Some(path));
@@ -298,6 +303,8 @@ async fn resets_clear_cooldowns() {
         ),
     );
     h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    let until = chrono::Utc::now() + chrono::Duration::hours(1);
+    h.app.router.cool(&claude, "model:fable", until, "x");
     let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(
@@ -308,7 +315,8 @@ async fn resets_clear_cooldowns() {
         v["account"]["usage"]["resets"][0]["left"], 1,
         "the hub polls again after a reset"
     );
-    assert!(h.app.router.cooldowns(&claude).is_empty());
+    let cooling: Vec<_> = h.app.router.cooldowns(&claude).into_iter().map(|c| c.scope).collect();
+    assert_eq!(cooling, ["model:fable"], "a reset lifts only the account-wide cooldown");
     let sent = sent_to(&h, &claims);
     assert_eq!(sent.len(), 2);
     let (first, second) = (&sent[0].1, &sent[1].1);
@@ -323,13 +331,23 @@ async fn resets_clear_cooldowns() {
     let claim = headers.iter().rev().nth(1).unwrap();
     assert_eq!(claim["anthropic-beta"], "oauth-2025-04-20");
 
+    let slow = |reply: Reply| Reply::Delayed(std::time::Duration::from_millis(400), Box::new(reply));
+    h.reply("at-a", slow(usage(vec![grant("weekly_1", "Weekly reset", 1, true)])));
+    let entry = h.app.store.get(&claude).unwrap();
+    let usage_app = h.app.clone();
+    let early_poll = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     h.reply("at-a", Reply::Json(502, vec![], "{}".into()));
-    h.reply("at-a", Reply::Json(500, vec![], "{}".into()));
     let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
     assert_eq!(
         status,
         StatusCode::GATEWAY_TIMEOUT,
         "a 502 may come after the spend: {v}"
+    );
+    assert!(v["error"].as_str().unwrap().contains("which had 1 left"), "{v}");
+    assert!(
+        early_poll.await.unwrap().is_err(),
+        "a poll that started before the spend is dropped"
     );
     let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
     assert_eq!(
@@ -338,6 +356,16 @@ async fn resets_clear_cooldowns() {
         "an unconfirmed reset is not offered again until a poll succeeds"
     );
     assert_eq!(sent_to(&h, &claims).len(), 3);
+
+    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    h.reply("at-a", slow(Reply::Json(502, vec![], "{}".into())));
+    let first = tokio::spawn(owner_owned(h.http.clone(), format!("{}{accounts}/reset", h.base)));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "one reset per account at a time: {v}");
+    assert_eq!(first.await.unwrap(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(sent_to(&h, &claims).len(), 4);
 
     let codex = h.add(Provider::Codex, "d").await;
     let credit = |id: &str, expires: &str| {
