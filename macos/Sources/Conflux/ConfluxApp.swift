@@ -48,6 +48,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private var changes: AnyCancellable?
     private var outsideClicks: Any?
     private let systemCapsuleLag: TimeInterval = 0.008
+    private var opens = 0
     private var appearanceChange: NSKeyValueObservation?
     private var closedAt = Date.distantPast
 
@@ -128,11 +129,12 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
-            open()
+            open(clicked: true)
         }
     }
 
-    private func open() {
+    private func open(clicked: Bool) {
+        opens += 1
         model.menuOpened()
         place()
         NSApp.activate(ignoringOtherApps: true)
@@ -142,7 +144,11 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         showHighlight()
         CATransaction.flush()
         panel.makeKeyAndOrderFront(nil)
-        revealHighlightAfterRelease()
+        if #available(macOS 26, *), clicked {
+            revealHighlightAfterRelease(opens)
+        } else {
+            revealHighlight()
+        }
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in self?.close() }
         }
@@ -166,17 +172,22 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
     }
 
-    private func revealHighlightAfterRelease() {
+    private func revealHighlightAfterRelease(_ open: Int) {
         let pressed = CGEventSource.buttonState(.hidSystemState, button: .left)
         let sinceRelease = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
         let wait = pressed ? 0.004 : systemCapsuleLag - sinceRelease
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in
-            guard let self, self.highlight.isVisible, self.glass.isHidden else { return }
-            guard !pressed else { return self.revealHighlightAfterRelease() }
-            self.glass.isHidden = false
-            self.capsule.isHidden = false
-            CATransaction.flush()
+            guard let self, self.opens == open, self.highlight.isVisible else { return }
+            if pressed { return self.revealHighlightAfterRelease(open) }
+            self.revealHighlight()
         }
+    }
+
+    private func revealHighlight() {
+        glass.isHidden = false
+        capsule.isHidden = false
+        updateIcon()
+        CATransaction.flush()
     }
 
     private func showHighlight() {
@@ -189,7 +200,8 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
         let screen = anchor.screen?.frame ?? .zero
         let menuBarTop = anchor.screen?.visibleFrame.maxY ?? screen.maxY
-        let centering = menuBarTop < screen.maxY ? (screen.maxY + menuBarTop) / 2 - anchor.frame.midY : 0
+        let offCenter = (screen.maxY + menuBarTop) / 2 - anchor.frame.midY
+        let centering = menuBarTop < screen.maxY ? min(max(offCenter, -1), 1) : 0
         let onScreen = { (rect: CGRect) in anchor.convertToScreen(button.convert(rect, to: nil)).offsetBy(dx: 0, dy: centering) }
         let bounds = onScreen(button.bounds)
         let rect = bounds.insetBy(dx: -2, dy: -1)
@@ -235,7 +247,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !panel.isVisible { open() }
+        if !panel.isVisible { open(clicked: false) }
         return false
     }
 }
