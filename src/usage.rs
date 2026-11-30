@@ -17,7 +17,7 @@ pub const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(30);
 const HISTORY_KEPT: chrono::Duration = chrono::Duration::days(7);
 const HISTORY_STEP: chrono::Duration = chrono::Duration::minutes(15);
 const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
-const UNSETTLED_FOR: Duration = Duration::from_secs(10 * 60);
+const UNSETTLED_FOR: chrono::Duration = chrono::Duration::minutes(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Sample {
@@ -32,6 +32,14 @@ pub struct Window {
     pub resets_at: Option<DateTime<Utc>>,
     pub duration_secs: Option<i64>,
     pub model_scope: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Unsettled {
+    pub account: String,
+    pub reset: String,
+    pub left: u64,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -309,7 +317,7 @@ pub struct Usage {
     paused: AtomicBool,
     pub(crate) spending: Mutex<HashSet<String>>,
     spends: Mutex<HashMap<String, u64>>,
-    pub(crate) unsettled: Mutex<HashMap<String, (String, u64, Instant)>>,
+    pub(crate) unsettled: Mutex<Vec<Unsettled>>,
     http: reqwest::Client,
     pub(crate) spend_http: reqwest::Client,
     pub(crate) ep: Endpoints,
@@ -380,6 +388,7 @@ impl Usage {
         json!({
             "snaps": snaps,
             "history": *self.history.read().unwrap(),
+            "unsettled": *self.unsettled.lock().unwrap(),
         })
     }
 
@@ -390,6 +399,9 @@ impl Usage {
         if let Ok(history) = serde_json::from_value(state["history"].clone()) {
             *self.history.write().unwrap() = history;
             self.save_history();
+        }
+        if let Ok(unsettled) = serde_json::from_value(state["unsettled"].clone()) {
+            *self.unsettled.lock().unwrap() = unsettled;
         }
     }
 
@@ -453,19 +465,21 @@ impl Usage {
     }
 
     fn hide_unsettled(&self, id: &str, snap: &mut Snapshot) {
-        let mut unsettled = self.unsettled.lock().unwrap();
-        let Some((reset, left, at)) = unsettled.get(id).cloned() else {
-            return;
-        };
-        let waiting = snap.resets.iter().position(|r| r.id == reset && r.left >= left);
-        match waiting.filter(|_| at.elapsed() < UNSETTLED_FOR) {
-            Some(i) => {
+        let now = Utc::now();
+        self.unsettled.lock().unwrap().retain(|u| {
+            if u.account != id {
+                return now - u.at < UNSETTLED_FOR;
+            }
+            let listed = snap.resets.iter().position(|r| r.id == u.reset);
+            let went_down = listed.is_some_and(|i| snap.resets[i].left < u.left);
+            if went_down || now - u.at >= UNSETTLED_FOR {
+                return false;
+            }
+            if let Some(i) = listed {
                 snap.resets.remove(i);
             }
-            None => {
-                unsettled.remove(id);
-            }
-        }
+            true
+        });
     }
 
     fn spends_of(&self, id: &str) -> (u64, bool) {
@@ -628,12 +642,12 @@ impl Usage {
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
         }
-        self.hide_unsettled(&e.id, &mut snap);
         let mut snaps = self.snaps.write().unwrap();
         let spends_after = self.spends_of(&e.id);
         if spends_after != spends_before || spends_after.1 {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
         }
+        self.hide_unsettled(&e.id, &mut snap);
         snaps.insert(e.id.clone(), snap.clone());
         drop(snaps);
         self.record(&e.id, snap.windows.iter(), now);

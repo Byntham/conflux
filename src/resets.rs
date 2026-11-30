@@ -282,8 +282,14 @@ impl Usage {
         };
         let spent = self.send_spend(e, url, body, who, &reset).await;
         if matches!(spent, Err(SpendError::Unconfirmed { .. })) {
-            let unsettled = (reset.id.clone(), reset.left, std::time::Instant::now());
-            self.unsettled.lock().unwrap().insert(e.id.clone(), unsettled);
+            let mut unsettled = self.unsettled.lock().unwrap();
+            unsettled.retain(|u| u.account != e.id || u.reset != reset.id);
+            unsettled.push(crate::usage::Unsettled {
+                account: e.id.clone(),
+                reset: reset.id.clone(),
+                left: reset.left,
+                at: Utc::now(),
+            });
         }
         let spent = spent?;
         if spent.used {
