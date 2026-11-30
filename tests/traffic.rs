@@ -135,7 +135,32 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         .map(|k| json!({"at": latest - TimeDelta::minutes(15 * k), "used": {"five_hour": (k * 7 % 100) as f64, "seven_day": (k / 7) as f64}}))
         .collect();
     let history: BTreeMap<_, _> = ids.values().map(|id| (id, &samples)).collect();
-    h.app.usage.import(&json!({ "history": history }));
+    let reset = |id: &str, label: &str, blocked: Value| json!({"id": id, "label": label, "left": 1, "expires_at": "2030-03-08T00:00:00Z", "blocked": blocked});
+    let resets = BTreeMap::from([
+        (
+            &ids[&("claude", 1)],
+            vec![
+                reset("weekly_1", "Weekly reset", Value::Null),
+                reset(
+                    "fable_1",
+                    "Fable reset",
+                    json!("usable only once the account reaches a limit it clears"),
+                ),
+            ],
+        ),
+        (
+            &ids[&("codex", 1)],
+            vec![
+                reset("credit-0001", "Full reset (Weekly + 5 hr)", Value::Null),
+                reset("credit-0002", "Full reset (Weekly + 5 hr)", Value::Null),
+            ],
+        ),
+    ]);
+    let snaps: BTreeMap<_, _> = resets
+        .iter()
+        .map(|(id, resets)| (id, json!({"windows": [], "overage_in_use": false, "resets": resets})))
+        .collect();
+    h.app.usage.import(&json!({ "history": history, "snaps": snaps }));
 
     let report = |name: &str| {
         let report = json!({"hostname": name, "version": conflux::update::CURRENT,
@@ -235,7 +260,7 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
     limits.check(
         "dashboard full answer, decoded bytes",
         dashboard.len(),
-        5100,
+        5600,
         "Every poller downloads it again whenever the tag changes.",
     );
     let log = text(&h, "/conflux/api/dashboard/requests").await;

@@ -219,9 +219,12 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
     if allowed != AllowedCall::CodexConsumeCredit {
         return forward(&app, &account, allowed, call).await;
     }
-    let Some(slot) = app.usage.start_spend(&account.id).await else {
-        return fail(StatusCode::CONFLICT, "a reset is already being used on this account");
+    let mut slot = match app.usage.start_spend(&account.id).await {
+        Ok(slot) => slot,
+        Err(crate::resets::SpendError::Refused(why)) => return fail(StatusCode::SERVICE_UNAVAILABLE, &why),
+        Err(_) => return fail(StatusCode::CONFLICT, "a reset is already being used on this account"),
     };
+    slot.sending();
     let answer = forward(&app, &account, allowed, call).await;
     app.usage.forget_resets(&account.id);
     drop(slot);

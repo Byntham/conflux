@@ -312,6 +312,8 @@ const CONSUME: &str = "/backend-api/wham/rate-limit-reset-credits/consume";
 async fn limit_resets_are_listed_and_spent() {
     let h = Harness::new().await;
     let a = claude(&h, "a").await;
+    let mut paused = grant("paused_1", "Weekly reset", 1, true);
+    paused["paused"] = json!(true);
     let resets = a
         .list(
             &h,
@@ -320,15 +322,20 @@ async fn limit_resets_are_listed_and_spent() {
                 grant("fable_1", "Fable reset", 1, false),
                 grant("spent_1", "Weekly reset", 0, true),
                 grant("../x", "Weekly reset", 1, true),
+                paused,
             ]),
         )
         .await;
     let ids: Vec<_> = resets.as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
-    assert_eq!(ids, ["weekly_1", "fable_1"], "spent grants and unsafe IDs are left out");
+    assert_eq!(
+        ids,
+        ["weekly_1", "fable_1", "paused_1"],
+        "spent grants and unsafe IDs are left out"
+    );
     assert!(resets[0]["blocked"].is_null());
     assert!(
-        resets[1]["blocked"].is_string(),
-        "a grant that is not usable now says why"
+        resets[1]["blocked"].is_string() && resets[2]["blocked"].is_string(),
+        "a grant that is paused or not usable now says why"
     );
     let polled = h.fake.sent.lock().unwrap()[0].0.clone();
     assert_eq!(polled, "/api/oauth/usage?cedar_ember=1&skip_spend=1");
@@ -387,9 +394,11 @@ async fn limit_resets_are_listed_and_spent() {
     assert_eq!(v["usage"]["resets_unread"], true, "unread credits are not zero credits");
     h.reply(&d.token, windows.clone());
     let resets = d.list(&h, list.clone()).await;
+    let ids: Vec<_> = resets.as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
     assert_eq!(
-        (&resets[0]["id"], &resets[0]["left"]),
-        (&json!("credit-soon"), &json!(2))
+        ids,
+        ["credit-soon", "credit-late"],
+        "each credit is its own reset, soonest first"
     );
     cool(&h, &d.id);
     h.reply(
@@ -419,18 +428,51 @@ async fn limit_resets_are_listed_and_spent() {
     assert_eq!(claims(&h).len(), 2);
 }
 
+fn attempt_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(attempt_files(&path));
+        } else if entry.file_name().to_string_lossy().starts_with("spend-") {
+            found.push(path);
+        }
+    }
+    found
+}
+
 #[tokio::test]
 async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
     let h = Harness::new().await;
     let a = claude(&h, "a").await;
-    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]))
-        .await;
-    h.reply(&a.token, Reply::Json(502, vec![], "{}".into()));
-    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
+    let weekly = |left: u64| usage(vec![grant("weekly_1", "Weekly reset", left, true)]);
+    let bad_gateway = || Reply::Json(502, vec![], "{}".into());
+    a.list(&h, weekly(2)).await;
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, weekly(2));
     assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
     assert!(
         h.app.usage.get(&a.id).resets[0].unconfirmed,
         "a poll with the same count lists the reset as unconfirmed"
+    );
+
+    let stale = json!({"reset": "weekly_1", "seen": {"left": 2, "unconfirmed": false}});
+    let (status, _) = owner(&h, &format!("{}/reset", a.path), stale).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a click on a reset that changed since the owner looked sends nothing"
+    );
+    assert_eq!(claims(&h).len(), 1);
+
+    h.reply(&a.token, claim("cooldown"));
+    h.reply(&a.token, weekly(2));
+    let retry = json!({"reset": "weekly_1", "seen": {"left": 2, "unconfirmed": true}});
+    let (status, _) = owner(&h, &format!("{}/reset", a.path), retry).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        h.app.usage.get(&a.id).resets[0].unconfirmed,
+        "a retry the provider does not count as used keeps the attempt"
     );
 
     let restarted = conflux::app::App::new(
@@ -439,93 +481,115 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
         conflux::config::Endpoints::all_at(&h.fake_base),
     )
     .unwrap();
-    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
-    restarted
-        .usage
-        .poll(&restarted.store.get(&a.id).unwrap())
-        .await
-        .unwrap();
+    let entry = restarted.store.get(&a.id).unwrap();
+    h.reply(&a.token, weekly(2));
+    restarted.usage.poll(&entry).await.unwrap();
     assert!(
         restarted.usage.get(&a.id).resets[0].unconfirmed,
         "a restarted hub reads the attempt from disk"
     );
-
     h.reply(&a.token, claim("already_used"));
-    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
-    assert_eq!(
-        a.spend(&h, "weekly_1").await,
-        StatusCode::OK,
+    let retried = restarted.usage.spend_reset(&entry, "weekly_1", None, || true).await;
+    assert!(
+        retried.is_ok_and(|spent| spent.used),
         "the retry learns the first try used it"
     );
     let sent = claims(&h);
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
-    assert!(!h.app.usage.get(&a.id).resets[0].unconfirmed);
-
-    h.reply(&a.token, Reply::Json(502, vec![], "{}".into()));
-    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
-    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
-    assert_ne!(
-        claims(&h)[2]["request_id"],
-        sent[0]["request_id"],
-        "a new attempt gets a new ID"
+    assert_eq!(sent.len(), 3);
+    assert!(
+        sent.iter().all(|c| c["request_id"] == sent[0]["request_id"]),
+        "every retry repeats the first request ID"
     );
-    a.list(&h, usage(vec![grant("weekly_2", "Weekly reset", 3, true)]))
-        .await;
-    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]))
-        .await;
-    h.reply(&a.token, claim("reset"));
-    h.reply(&a.token, usage(vec![grant("weekly_2", "Weekly reset", 3, true)]));
-    assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::OK);
-    assert_ne!(
-        claims(&h)[3]["request_id"],
-        claims(&h)[2]["request_id"],
-        "a poll that no longer lists the reset settles the attempt"
-    );
+    let resets = a.list(&h, weekly(1)).await;
+    assert!(resets[0]["unconfirmed"].is_null(), "{resets}");
 
-    h.reply(&a.token, Reply::Json(502, vec![], "{}".into()));
-    h.reply(&a.token, usage(vec![grant("weekly_2", "Weekly reset", 3, true)]));
+    cool(&h, &a.id);
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, usage(vec![]));
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::OK,
+        "a usage check that no longer lists the reset reports it as used"
+    );
+    assert!(h.app.router.cooldowns(&a.id).is_empty());
+    assert!(attempt_files(h.dir.path()).is_empty());
+
+    let second = |left: u64| usage(vec![grant("weekly_2", "Weekly reset", left, true)]);
+    a.list(&h, second(3)).await;
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, second(3));
     assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::GATEWAY_TIMEOUT);
-    let resets = a
-        .list(&h, usage(vec![grant("weekly_2", "Weekly reset", 2, true)]))
-        .await;
+    let file = attempt_files(h.dir.path()).pop().unwrap();
+    let mut attempt: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let sent = claims(&h).len();
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(
+        a.spend(&h, "weekly_2").await,
+        StatusCode::BAD_REQUEST,
+        "an attempt the hub cannot read sends nothing"
+    );
+    attempt["at"] = json!(chrono::Utc::now() - chrono::Duration::minutes(11));
+    std::fs::write(&file, attempt.to_string()).unwrap();
+    assert_eq!(
+        a.spend(&h, "weekly_2").await,
+        StatusCode::BAD_REQUEST,
+        "an attempt older than 10 minutes is not repeated"
+    );
+    assert_eq!(claims(&h).len(), sent);
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, second(3));
+    assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::GATEWAY_TIMEOUT);
+    assert_ne!(
+        claims(&h).last().unwrap()["request_id"],
+        attempt["request_id"],
+        "after that, using the reset is a new request"
+    );
+    let resets = a.list(&h, second(2)).await;
     assert!(
         resets[0]["unconfirmed"].is_null(),
         "a lower count settles the attempt: {resets}"
     );
-    h.reply(&a.token, claim("reset"));
-    h.reply(&a.token, usage(vec![grant("weekly_2", "Weekly reset", 1, true)]));
-    assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::OK);
-    assert_ne!(claims(&h)[5]["request_id"], claims(&h)[4]["request_id"]);
+    assert!(attempt_files(h.dir.path()).is_empty());
 
     let d = codex(&h, "d").await;
     let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
     h.reply(&d.token, windows.clone());
     d.list(&h, list.clone()).await;
+    let redeemed = || {
+        Reply::Json(
+            200,
+            vec![],
+            json!({"code": "already_redeemed", "windows_reset": 0}).to_string(),
+        )
+    };
+    h.reply(&d.token, redeemed());
+    h.reply(&d.token, windows.clone());
+    h.reply(&d.token, list.clone());
+    assert_eq!(
+        d.spend(&h, "credit-1").await,
+        StatusCode::CONFLICT,
+        "on a first try, already_redeemed means something else used the credit"
+    );
     h.reply(&d.token, Reply::Json(504, vec![], "{}".into()));
     h.reply(&d.token, windows.clone());
     h.reply(&d.token, list.clone());
     assert_eq!(d.spend(&h, "credit-1").await, StatusCode::GATEWAY_TIMEOUT);
-    let redeemed = Reply::Json(
-        200,
-        vec![],
-        json!({"code": "already_redeemed", "windows_reset": 0}).to_string(),
-    );
-    h.reply(&d.token, redeemed);
+    h.reply(&d.token, redeemed());
     assert_eq!(
         d.spend(&h, "credit-1").await,
         StatusCode::OK,
-        "already_redeemed means this key was used"
+        "on a retry, already_redeemed means this request used it"
     );
     let consumed = sent_to(&h, CONSUME);
-    assert_eq!(consumed[0]["redeem_request_id"], consumed[1]["redeem_request_id"]);
+    assert_eq!(consumed[1]["redeem_request_id"], consumed[2]["redeem_request_id"]);
+    assert_ne!(consumed[0]["redeem_request_id"], consumed[1]["redeem_request_id"]);
 }
 
 #[tokio::test]
 async fn spends_on_one_account_take_turns() {
     let h = Harness::new().await;
     let a = claude(&h, "a").await;
-    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 3, true)]))
+    a.list(&h, usage(vec![grant("weekly_1", "Weekly reset", 4, true)]))
         .await;
 
     let hold = Hold::default();
@@ -538,8 +602,8 @@ async fn spends_on_one_account_take_turns() {
         StatusCode::CONFLICT,
         "one spend per account at a time"
     );
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 4, true)]));
     h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 3, true)]));
-    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
     let usage_app = h.app.clone();
     let entry = h.app.store.get(&a.id).unwrap();
     let during = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
@@ -556,7 +620,7 @@ async fn spends_on_one_account_take_turns() {
         &a.token,
         Reply::Held(
             hold.clone(),
-            Box::new(usage(vec![grant("weekly_1", "Weekly reset", 2, true)])),
+            Box::new(usage(vec![grant("weekly_1", "Weekly reset", 3, true)])),
         ),
     );
     let usage_app = h.app.clone();
@@ -564,14 +628,35 @@ async fn spends_on_one_account_take_turns() {
     let early = tokio::spawn(async move { usage_app.usage.poll(&entry).await });
     hold.reached().await;
     h.reply(&a.token, claim("reset"));
-    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
     assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::OK);
     hold.let_go();
     assert!(
         early.await.unwrap().is_err(),
         "a poll that started before a spend is dropped"
     );
-    assert_eq!(h.app.usage.get(&a.id).resets[0].left, 1);
+    assert_eq!(h.app.usage.get(&a.id).resets[0].left, 2);
+
+    let hold = Hold::default();
+    h.reply(&a.token, claim("reset"));
+    h.reply(
+        &a.token,
+        Reply::Held(
+            hold.clone(),
+            Box::new(usage(vec![grant("weekly_1", "Weekly reset", 1, true)])),
+        ),
+    );
+    let url = format!("{}{}/reset", h.base, a.path);
+    let used = tokio::spawn(h.http.post(url).json(&json!({"reset": "weekly_1"})).send());
+    hold.reached().await;
+    assert_eq!(
+        a.spend(&h, "weekly_1").await,
+        StatusCode::BAD_REQUEST,
+        "a used reset is not offered again until the hub has read the new count"
+    );
+    hold.let_go();
+    assert_eq!(used.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(claims(&h).len(), 3);
 
     h.app.usage.set_paused(true);
     assert_eq!(
@@ -587,7 +672,7 @@ async fn spends_on_one_account_take_turns() {
     h.reply(&a.token, usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
     assert_eq!(a.spend(&h, "weekly_1").await, StatusCode::GATEWAY_TIMEOUT);
     assert!(sent_to(&h, "/elsewhere").is_empty(), "a spend never follows a redirect");
-    assert_eq!(claims(&h).len(), 3);
+    assert_eq!(claims(&h).len(), 4);
 
     let d = codex(&h, "d").await;
     let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
@@ -611,6 +696,14 @@ async fn spends_on_one_account_take_turns() {
     let (windows, list) = credits(&[("credit-1", "2030-02-01T00:00:00Z")]);
     h.reply(&d.token, windows);
     d.list(&h, list).await;
+    h.app.usage.set_paused(true);
+    let r = post(&h, "api-call", consume.clone()).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "T3 Code's consume is refused during a handoff too"
+    );
+    h.app.usage.set_paused(false);
     h.reply(&d.token, reset);
     let r = post(&h, "api-call", consume).await;
     assert_eq!(r.status(), 200);

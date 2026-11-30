@@ -306,7 +306,7 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
-    pub(crate) spends: Mutex<HashMap<String, u64>>,
+    pub(crate) spends: Mutex<HashMap<String, crate::resets::Spends>>,
     pub(crate) spend_gate: tokio::sync::RwLock<()>,
     http: reqwest::Client,
     pub(crate) spend_http: reqwest::Client,
@@ -441,7 +441,7 @@ impl Usage {
     }
 
     pub(crate) fn spend_count(&self, id: &str) -> u64 {
-        self.spends.lock().unwrap().get(id).copied().unwrap_or(0)
+        self.spends.lock().unwrap().get(id).map_or(0, |s| s.sends)
     }
 
     pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
@@ -602,13 +602,13 @@ impl Usage {
         let has_resets = matches!(e.provider, Provider::Claude | Provider::Codex);
         let resets_read = match e.provider {
             Provider::Claude => body["cedar_ember"]["eligible"].as_bool() == Some(true),
-            _ => !snap.resets_unread,
+            _ => !snap.resets_unread && body["rate_limit_reset_credits"]["available_count"].is_number(),
         };
         let _commit = match has_resets {
             true => Some(e.op_lock.lock().await),
             false => None,
         };
-        if self.spend_count(&e.id) != spends_before {
+        if spends_before % 2 == 1 || self.spend_count(&e.id) != spends_before {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
         }
         if has_resets {

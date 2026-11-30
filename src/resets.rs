@@ -11,13 +11,16 @@ use crate::fsutil;
 use crate::usage::Usage;
 
 const SPEND_LIMIT: Duration = Duration::from_secs(25);
+const RETRY_FOR: chrono::Duration = chrono::Duration::minutes(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LimitReset {
     pub id: String,
     pub label: String,
     pub left: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unconfirmed: bool,
@@ -35,6 +38,12 @@ pub enum SpendError {
     NotSent(&'static str),
     Upstream(String),
     Unconfirmed { who: &'static str, label: String },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Seen {
+    left: u64,
+    unconfirmed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,32 +88,59 @@ fn clear_attempt(e: &AccountEntry, path: &std::path::Path) {
     }
 }
 
+pub(crate) fn has_attempt(e: &AccountEntry, reset: &str) -> bool {
+    attempt_path(e, reset).exists()
+}
+
 pub(crate) fn match_attempts(e: &AccountEntry, resets: &mut [LimitReset], listed: bool) {
+    let now = Utc::now();
     for (path, attempt) in attempts(e) {
-        match resets.iter_mut().find(|r| r.id == attempt.reset) {
-            Some(r) if r.left >= attempt.left => r.unconfirmed = true,
-            Some(_) => clear_attempt(e, &path),
-            None if listed => clear_attempt(e, &path),
-            None => {}
+        let reset = resets.iter_mut().find(|r| r.id == attempt.reset);
+        let settled = match &reset {
+            Some(r) => r.left < attempt.left,
+            None => listed,
+        };
+        if settled || now - attempt.at >= RETRY_FOR {
+            clear_attempt(e, &path);
+        } else if let Some(r) = reset {
+            r.unconfirmed = true;
         }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct Spends {
+    busy: bool,
+    pub(crate) sends: u64,
 }
 
 pub(crate) struct SpendSlot<'a> {
     usage: &'a Usage,
     account: String,
+    sending: bool,
     _gate: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl SpendSlot<'_> {
+    pub(crate) fn sending(&mut self) {
+        self.sending = true;
+        self.count_send();
+    }
+
+    fn count_send(&self) {
+        let mut spends = self.usage.spends.lock().unwrap();
+        spends.entry(self.account.clone()).or_default().sends += 1;
+    }
 }
 
 impl Drop for SpendSlot<'_> {
     fn drop(&mut self) {
-        *self
-            .usage
-            .spends
-            .lock()
-            .unwrap()
-            .entry(self.account.clone())
-            .or_default() += 1;
+        if self.sending {
+            self.count_send();
+        }
+        if let Some(state) = self.usage.spends.lock().unwrap().get_mut(&self.account) {
+            state.busy = false;
+        }
     }
 }
 
@@ -136,6 +172,9 @@ fn limit_name(limit: &str) -> &'static str {
 }
 
 fn why_claude_grant_waits(grant: &Value, status: &Value) -> String {
+    if grant["paused"].as_bool() == Some(true) {
+        return "paused".into();
+    }
     let blocking = grant["blocking"].as_array().and_then(|b| b.first()?.as_str());
     let reason = grant["unavailable_reason"].as_str().or_else(|| {
         if !status["cooldown_until"].is_null() {
@@ -168,7 +207,6 @@ pub fn from_claude_usage(status: &Value) -> Vec<LimitReset> {
     }
     let grants = status["grants"].as_array().into_iter().flatten();
     grants
-        .filter(|g| g["paused"].as_bool() != Some(true))
         .filter_map(|g| {
             let id = g["id"].as_str().filter(|id| claude_grant_id(id))?;
             let left = g["resets_left"].as_u64().filter(|n| *n > 0)?;
@@ -183,7 +221,8 @@ pub fn from_claude_usage(status: &Value) -> Vec<LimitReset> {
                 label,
                 left,
                 expires_at: time(&g["ends_at"]),
-                blocked: (g["usable_now"].as_bool() != Some(true)).then(|| why_claude_grant_waits(g, status)),
+                blocked: (g["paused"].as_bool() == Some(true) || g["usable_now"].as_bool() != Some(true))
+                    .then(|| why_claude_grant_waits(g, status)),
                 unconfirmed: false,
             })
         })
@@ -191,31 +230,27 @@ pub fn from_claude_usage(status: &Value) -> Vec<LimitReset> {
 }
 
 pub fn from_codex_credits(v: &Value) -> Option<Vec<LimitReset>> {
-    let mut credits: Vec<(&str, String, Option<DateTime<Utc>>)> = v["credits"]
+    let mut resets: Vec<LimitReset> = v["credits"]
         .as_array()?
         .iter()
         .filter(|c| c["status"].as_str() == Some("available"))
         .filter_map(|c| {
             let id = c["id"].as_str().filter(|id| !id.is_empty())?;
             let title = c["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
-            Some((id, title.unwrap_or("Reset credit").to_string(), time(&c["expires_at"])))
-        })
-        .collect();
-    credits.sort_by_key(|(id, _, expires)| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), *id));
-    let mut resets: Vec<LimitReset> = Vec::new();
-    for (id, label, expires_at) in credits {
-        match resets.iter_mut().find(|r| r.label == label) {
-            Some(r) => r.left += 1,
-            None => resets.push(LimitReset {
+            Some(LimitReset {
                 id: id.into(),
-                label,
+                label: title.unwrap_or("Reset credit").into(),
                 left: 1,
-                expires_at,
+                expires_at: time(&c["expires_at"]),
                 blocked: None,
                 unconfirmed: false,
-            }),
-        }
-    }
+            })
+        })
+        .collect();
+    resets.sort_by(|a, b| {
+        let soonest = |r: &LimitReset| r.expires_at.unwrap_or(DateTime::<Utc>::MAX_UTC);
+        (soonest(a), &a.id).cmp(&(soonest(b), &b.id))
+    });
     Some(resets)
 }
 
@@ -258,7 +293,7 @@ fn claude_spent(v: &Value, label: &str, retry: bool) -> Option<Spent> {
     Some(Spent { used, message })
 }
 
-fn codex_spent(v: &Value, label: &str) -> Option<Spent> {
+fn codex_spent(v: &Value, label: &str, retry: bool) -> Option<Spent> {
     let code = v["code"].as_str()?;
     let message = match code {
         "reset" => match v["windows_reset"].as_i64() {
@@ -266,13 +301,14 @@ fn codex_spent(v: &Value, label: &str) -> Option<Spent> {
             Some(n) if n > 1 => format!("Used the {label}. It reset {n} usage limits."),
             _ => format!("Used the {label}."),
         },
-        "already_redeemed" => format!("OpenAI says this request already used the {label}."),
+        "already_redeemed" if retry => format!("OpenAI says the earlier request used the {label}."),
+        "already_redeemed" => format!("OpenAI says the {label} was already used."),
         "nothing_to_reset" => format!("OpenAI kept the {label}, because the account has no usage to reset."),
         "no_credit" => "OpenAI says this account has no reset credit left.".into(),
         _ => return None,
     };
     Some(Spent {
-        used: code == "reset" || code == "already_redeemed",
+        used: code == "reset" || (retry && code == "already_redeemed"),
         message,
     })
 }
@@ -285,19 +321,25 @@ impl Usage {
         from_codex_credits(&v).ok_or_else(|| anyhow::anyhow!("the answer has no credit list"))
     }
 
-    pub(crate) async fn start_spend(&self, account: &str) -> Option<SpendSlot<'_>> {
-        {
-            let mut spends = self.spends.lock().unwrap();
-            let count = spends.entry(account.to_string()).or_default();
-            if *count % 2 == 1 {
-                return None;
-            }
-            *count += 1;
+    pub(crate) async fn start_spend(&self, account: &str) -> Result<SpendSlot<'_>, SpendError> {
+        let gate = self.spend_gate.read().await;
+        if self.is_paused() {
+            return Err(SpendError::Refused(
+                "the hub is handing off to a new process. Try again in a minute.".into(),
+            ));
         }
-        Some(SpendSlot {
+        let mut spends = self.spends.lock().unwrap();
+        let state = spends.entry(account.to_string()).or_default();
+        if state.busy {
+            return Err(SpendError::Busy);
+        }
+        state.busy = true;
+        drop(spends);
+        Ok(SpendSlot {
             usage: self,
             account: account.to_string(),
-            _gate: self.spend_gate.read().await,
+            sending: false,
+            _gate: gate,
         })
     }
 
@@ -330,11 +372,11 @@ impl Usage {
         }
     }
 
-    fn mark_unconfirmed(&self, account: &str, reset: &str) {
+    fn mark_unconfirmed(&self, account: &str, reset: &str, unconfirmed: bool) {
         let mut snaps = self.snaps_mut();
         let listed = snaps.get_mut(account).into_iter().flat_map(|s| s.resets.iter_mut());
         for r in listed.filter(|r| r.id == reset) {
-            r.unconfirmed = true;
+            r.unconfirmed = unconfirmed;
         }
     }
 
@@ -342,18 +384,12 @@ impl Usage {
         &self,
         e: &AccountEntry,
         id: &str,
+        seen: Option<Seen>,
         still_listed: impl FnOnce() -> bool,
     ) -> Result<Spent, SpendError> {
         let target = self.spend_target(e)?;
-        let Some(_slot) = self.start_spend(&e.id).await else {
-            return Err(SpendError::Busy);
-        };
+        let mut slot = self.start_spend(&e.id).await?;
         let _account = e.op_lock.lock().await;
-        if self.is_paused() {
-            return Err(SpendError::Refused(
-                "the hub is handing off to a new process. Try again in a minute.".into(),
-            ));
-        }
         if !still_listed() {
             return Err(SpendError::Refused(format!("{} was removed", e.id)));
         }
@@ -364,8 +400,27 @@ impl Usage {
             )));
         };
         let path = attempt_path(e, &reset.id);
-        let earlier = fsutil::read_json::<Attempt>(&path).ok().flatten();
+        let earlier = fsutil::read_json::<Attempt>(&path).map_err(|err| {
+            SpendError::Refused(format!(
+                "conflux could not read the earlier try at {}, so it sent nothing: {err:#}",
+                path.display()
+            ))
+        })?;
+        if earlier.as_ref().is_some_and(|a| Utc::now() - a.at >= RETRY_FOR) {
+            clear_attempt(e, &path);
+            self.mark_unconfirmed(&e.id, &reset.id, false);
+            return Err(SpendError::Refused(format!(
+                "The earlier try for the {} is more than 10 minutes old, so conflux no longer repeats it and sent nothing. Check the count, then use the reset again.",
+                reset.label
+            )));
+        }
         let retry = earlier.is_some();
+        if seen.is_some_and(|s| s.left != reset.left || s.unconfirmed != retry) {
+            return Err(SpendError::Refused(format!(
+                "The {} changed since you looked, so conflux sent nothing. Check it, then use it again.",
+                reset.label
+            )));
+        }
         let attempt = earlier.unwrap_or_else(|| Attempt {
             reset: reset.id.clone(),
             request_id: uuid::Uuid::new_v4().to_string(),
@@ -379,13 +434,29 @@ impl Usage {
                 "conflux could not save the reset attempt, so it sent nothing: {err:#}"
             )));
         }
-        let answer = self.send_spend(e, &target, &attempt, retry, &reset.label).await;
-        match &answer {
-            Err(SpendError::Unconfirmed { .. }) => self.mark_unconfirmed(&e.id, &reset.id),
-            Err(SpendError::NotSent(_) | SpendError::Upstream(_)) if retry => {}
-            _ => clear_attempt(e, &path),
+        slot.sending();
+        match self.send_spend(e, &target, &attempt, retry, &reset.label).await {
+            Ok(spent) if spent.used => {
+                clear_attempt(e, &path);
+                self.forget_resets(&e.id);
+                Ok(spent)
+            }
+            Ok(mut spent) if retry => {
+                spent
+                    .message
+                    .push_str(" The earlier try may still have used it, so it stays marked as not confirmed.");
+                Ok(spent)
+            }
+            Err(SpendError::Unconfirmed { who, label }) => {
+                self.mark_unconfirmed(&e.id, &reset.id, true);
+                Err(SpendError::Unconfirmed { who, label })
+            }
+            answer if retry => answer,
+            answer => {
+                clear_attempt(e, &path);
+                answer
+            }
         }
-        answer
     }
 
     async fn send_spend(
@@ -444,7 +515,7 @@ impl Usage {
         let v: Value = resp.json().await.map_err(|err| unconfirmed(err.to_string()))?;
         let spent = match e.provider {
             Provider::Claude => claude_spent(&v, label, retry),
-            _ => codex_spent(&v, label),
+            _ => codex_spent(&v, label, retry),
         };
         spent.ok_or_else(|| unconfirmed(format!("unknown answer {v}")))
     }

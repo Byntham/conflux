@@ -17,7 +17,7 @@ use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
 use crate::machines;
 use crate::oauth::{self, DevicePoll, DeviceToken, Pkce};
-use crate::resets::SpendError;
+use crate::resets::{self, Seen, SpendError, Spent};
 use crate::usage::Snapshot;
 use crate::{dashboard, setup, update};
 
@@ -512,6 +512,7 @@ pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
 #[derive(Deserialize)]
 pub struct UseReset {
     reset: String,
+    seen: Option<Seen>,
 }
 
 pub async fn use_reset(
@@ -528,16 +529,26 @@ pub async fn use_reset(
                 .get(&spending.id)
                 .is_some_and(|now| Arc::ptr_eq(&now, &spending))
         };
-        let spent = hub.usage.spend_reset(&spending, &req.reset, listed).await;
+        let mut spent = hub.usage.spend_reset(&spending, &req.reset, req.seen, listed).await;
         if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
             return spent;
         }
         if spent.as_ref().is_ok_and(|s| s.used) {
-            hub.router.clear_account_cooldown(&spending.id);
             hub.usage.invalidate(&spending.id);
         }
         if let Err(err) = hub.usage.poll(&spending).await {
             tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
+        }
+        if let Err(SpendError::Unconfirmed { who, label }) = &spent
+            && !resets::has_attempt(&spending, &req.reset)
+        {
+            spent = Ok(Spent {
+                used: true,
+                message: format!("{who} did not confirm the {label}, but a usage check shows it was used."),
+            });
+        }
+        if spent.as_ref().is_ok_and(|s| s.used) {
+            hub.router.clear_account_cooldown(&spending.id);
         }
         spent
     })
@@ -561,7 +572,7 @@ pub async fn use_reset(
         Err(SpendError::Unconfirmed { who, label }) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
             format!(
-                "{who} did not confirm the {label}. conflux kept the request, so using the reset again repeats that request instead of spending another."
+                "{who} did not confirm the {label}, and a usage check shows the same count. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again within 10 minutes repeats the same request ID."
             ),
         )),
     }
