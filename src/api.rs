@@ -500,6 +500,7 @@ pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>)
     let _op = e.op_lock.lock().await;
     app.store.remove(&id)?;
     app.router.clear(&id);
+    app.usage.remove(&id);
     Ok(Json(json!({ "removed": id })))
 }
 
@@ -536,16 +537,15 @@ pub async fn use_reset(
         if spent.as_ref().is_ok_and(|s| s.used) {
             hub.usage.invalidate(&spending.id);
         }
-        let checked = match hub.usage.poll(&spending).await {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
-                false
-            }
-        };
+        let polled = hub.usage.poll(&spending).await;
+        if let Err(err) = &polled {
+            tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
+        }
+        let now = hub.usage.get(&spending.id);
+        let checked = polled.is_ok() && now.resets_listed;
         let went_down = |left: u64| {
-            let resets = hub.usage.get(&spending.id).resets;
-            resets.iter().find(|r| r.id == req.reset).is_none_or(|r| r.left < left)
+            let listed = now.resets.iter().find(|r| r.id == req.reset);
+            listed.is_none_or(|r| r.left < left)
         };
         if let Err(SpendError::Unconfirmed { who, label, left }) = &spent
             && checked
@@ -588,7 +588,7 @@ pub async fn use_reset(
             Err(ApiError(
                 StatusCode::GATEWAY_TIMEOUT,
                 format!(
-                    "{who} did not confirm the {label}, and {count}. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again within 10 minutes repeats the same request ID."
+                    "{who} did not confirm the {label}, and {count}. Run `conflux reset {id}` to look again. While it says the last use was not confirmed, using it again repeats the same request ID, for 10 minutes from the first try."
                 ),
             ))
         }

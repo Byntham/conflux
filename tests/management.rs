@@ -412,6 +412,21 @@ async fn limit_resets_are_listed_and_spent() {
     assert_eq!(consumed["credit_id"], "credit-soon");
     assert!(uuid::Uuid::parse_str(consumed["redeem_request_id"].as_str().unwrap()).is_ok());
 
+    let r = h
+        .http
+        .delete(format!("{}{}", h.base, a.path))
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let again = claude(&h, "a").await;
+    assert_eq!(again.id, a.id);
+    assert!(
+        h.app.usage.get(&a.id).resets.is_empty(),
+        "an account added again does not inherit the removed one's resets"
+    );
+
     let no_org = h.add(Provider::Claude, "b").await;
     h.reply("at-b", usage(vec![grant("weekly_1", "Weekly reset", 2, true)]));
     owner(&h, &format!("/conflux/api/accounts/{no_org}/usage"), json!({})).await;
@@ -579,6 +594,26 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
         late.await.unwrap().unwrap().status(),
         StatusCode::GATEWAY_TIMEOUT,
         "an attempt that only aged out during the retry is not reported as used"
+    );
+    a.list(&h, second(2)).await;
+    h.reply(&a.token, bad_gateway());
+    h.reply(&a.token, second(2));
+    assert_eq!(a.spend(&h, "weekly_2").await, StatusCode::GATEWAY_TIMEOUT);
+    let hold = Hold::default();
+    h.reply(&a.token, Reply::Held(hold.clone(), Box::new(bad_gateway())));
+    h.reply(&a.token, Reply::Json(200, vec![], partial.to_string()));
+    let url = format!("{}{}/reset", h.base, a.path);
+    let late = tokio::spawn(h.http.post(url).json(&json!({"reset": "weekly_2"})).send());
+    hold.reached().await;
+    let file = attempt_files(h.dir.path()).pop().unwrap();
+    let mut attempt: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    attempt["at"] = json!(chrono::Utc::now() - chrono::Duration::minutes(11));
+    std::fs::write(&file, attempt.to_string()).unwrap();
+    hold.let_go();
+    assert_eq!(
+        late.await.unwrap().unwrap().status(),
+        StatusCode::GATEWAY_TIMEOUT,
+        "a follow-up answer without a grant list is no evidence of use"
     );
 
     let d = codex(&h, "d").await;

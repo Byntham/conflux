@@ -41,6 +41,8 @@ pub struct Snapshot {
     pub resets: Vec<crate::resets::LimitReset>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resets_unread: bool,
+    #[serde(skip)]
+    pub resets_listed: bool,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
@@ -430,6 +432,10 @@ impl Usage {
         }
     }
 
+    pub fn remove(&self, id: &str) {
+        self.snaps.write().unwrap().remove(id);
+    }
+
     pub(crate) fn forget_resets(&self, id: &str) {
         if let Some(s) = self.snaps.write().unwrap().get_mut(id) {
             s.resets.clear();
@@ -616,6 +622,7 @@ impl Usage {
         if has_resets {
             crate::resets::match_attempts(e, &mut snap.resets, resets_read);
         }
+        snap.resets_listed = resets_read;
         let mut snaps = self.snaps.write().unwrap();
         snaps.insert(e.id.clone(), snap.clone());
         drop(snaps);

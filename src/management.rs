@@ -225,9 +225,18 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
             Err(crate::resets::SpendError::Refused(why)) => return fail(StatusCode::SERVICE_UNAVAILABLE, &why),
             Err(_) => return fail(StatusCode::CONFLICT, "a reset is already being used on this account"),
         };
+        let _account = account.op_lock.lock().await;
+        if !app
+            .store
+            .get(&account.id)
+            .is_some_and(|now| Arc::ptr_eq(&now, &account))
+        {
+            return fail(StatusCode::NOT_FOUND, "account not found");
+        }
         slot.sending();
         let answer = forward(&app, &account, allowed, call).await;
         app.usage.forget_resets(&account.id);
+        app.usage.invalidate(&account.id);
         drop(slot);
         answer
     });
