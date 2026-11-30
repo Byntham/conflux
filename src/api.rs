@@ -545,7 +545,10 @@ pub async fn use_reset(
             StatusCode::CONFLICT,
             format!("{id} is already using a reset. Wait for it to finish."),
         )),
-        Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
+        Err(SpendError::Upstream(why)) => Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            format!("{why} The reset was not used. Run `conflux reset {id}` to list it again."),
+        )),
         Err(SpendError::Unconfirmed { who, label, left }) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
             format!(

@@ -199,7 +199,7 @@ async fn owner(h: &Harness, path: &str, body: Value) -> (StatusCode, Value) {
     (r.status(), r.json().await.unwrap())
 }
 
-async fn owner_owned(http: reqwest::Client, url: String) -> StatusCode {
+async fn use_weekly_reset(http: reqwest::Client, url: String) -> StatusCode {
     let body = json!({"reset": "weekly_1"});
     http.post(url).json(&body).send().await.unwrap().status()
 }
@@ -360,12 +360,31 @@ async fn resets_clear_cooldowns() {
     h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
     owner(&h, &format!("{accounts}/usage"), json!({})).await;
     h.reply("at-a", slow(Reply::Json(502, vec![], "{}".into())));
-    let first = tokio::spawn(owner_owned(h.http.clone(), format!("{}{accounts}/reset", h.base)));
+    let first = tokio::spawn(use_weekly_reset(h.http.clone(), format!("{}{accounts}/reset", h.base)));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "one reset per account at a time: {v}");
+    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    assert!(
+        h.app.usage.poll(&h.app.store.get(&claude).unwrap()).await.is_err(),
+        "a poll that ends while a spend runs is dropped"
+    );
     assert_eq!(first.await.unwrap(), StatusCode::GATEWAY_TIMEOUT);
     assert_eq!(sent_to(&h, &claims).len(), 4);
+
+    h.reply("at-a", usage(vec![grant("weekly_1", "Weekly reset", 1, true)]));
+    owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    h.reply(
+        "at-a",
+        Reply::Json(307, vec![("location", claims.clone())], "{}".into()),
+    );
+    let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        sent_to(&h, &claims).len(),
+        5,
+        "a redirect does not send the spend again"
+    );
 
     let codex = h.add(Provider::Codex, "d").await;
     let credit = |id: &str, expires: &str| {

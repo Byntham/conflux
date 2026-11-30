@@ -251,6 +251,11 @@ impl Usage {
 
     pub async fn spend_reset(&self, e: &AccountEntry, id: &str) -> Result<Spent, SpendError> {
         let (url, body, who) = self.spend_request(e, id)?;
+        if self.is_paused() {
+            return Err(SpendError::Refused(
+                "the hub is handing off to a new process. Try again in a minute.".into(),
+            ));
+        }
         if !self.spending.lock().unwrap().insert(e.id.clone()) {
             return Err(SpendError::Busy);
         }
@@ -286,7 +291,7 @@ impl Usage {
             }
         };
         let resp = self
-            .signed(reqwest::Method::POST, url, e)
+            .signed_on(&self.spend_http, reqwest::Method::POST, url, e)
             .json(&body)
             .timeout(SPEND_LIMIT)
             .send()
@@ -307,7 +312,7 @@ impl Usage {
             }
             400..500 => {
                 return Err(SpendError::Upstream(format!(
-                    "{who} refused the request with HTTP {}",
+                    "{who} refused the request with HTTP {}.",
                     resp.status()
                 )));
             }

@@ -2557,8 +2557,10 @@ function confirmRemove(id, name, kind) {
 }
 
 function confirmReset(id, reset, name, label, blocked) {
-  const waits = blocked ? ` Its provider says it is ${esc(blocked)}.` : "";
-  openModal(`<h2>Use the ${esc(label)}?</h2><p>It refills ${masked(name)}'s usage limits now. A used reset is gone.${waits}</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
+  const refill = blocked
+    ? `Its provider says it is ${esc(blocked)}, so it may refuse. If it accepts, it refills ${masked(name)}'s usage limits.`
+    : `It refills ${masked(name)}'s usage limits now.`;
+  openModal(`<h2>Use the ${esc(label)}?</h2><p>${refill} A used reset is gone.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
   $("confirm-reset").onclick = async () => {
     closeModal();
     toast("Using the reset", false, true);

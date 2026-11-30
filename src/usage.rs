@@ -307,6 +307,7 @@ pub struct Usage {
     pub(crate) spending: Mutex<HashSet<String>>,
     spends: Mutex<HashMap<String, u64>>,
     http: reqwest::Client,
+    pub(crate) spend_http: reqwest::Client,
     pub(crate) ep: Endpoints,
 }
 
@@ -334,6 +335,11 @@ impl Usage {
             spending: Mutex::default(),
             spends: Mutex::default(),
             http,
+            spend_http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .expect("build the reset client"),
             ep,
         }
     }
@@ -357,12 +363,14 @@ impl Usage {
     }
 
     pub fn export(&self) -> Value {
-        let mut snaps = self.snaps.read().unwrap().clone();
+        let held = self.snaps.read().unwrap();
+        let mut snaps = held.clone();
         for id in self.spending.lock().unwrap().iter() {
             if let Some(s) = snaps.get_mut(id) {
                 s.resets.clear();
             }
         }
+        drop(held);
         json!({
             "snaps": snaps,
             "history": *self.history.read().unwrap(),
@@ -407,6 +415,10 @@ impl Usage {
 
     pub fn get(&self, id: &str) -> Snapshot {
         self.snaps.read().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -469,8 +481,18 @@ impl Usage {
     }
 
     pub(crate) fn signed(&self, method: reqwest::Method, url: String, e: &AccountEntry) -> reqwest::RequestBuilder {
+        self.signed_on(&self.http, method, url, e)
+    }
+
+    pub(crate) fn signed_on(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        url: String,
+        e: &AccountEntry,
+    ) -> reqwest::RequestBuilder {
         let creds = e.credentials();
-        let req = self.http.request(method, url).bearer_auth(&creds.grant.access_token);
+        let req = http.request(method, url).bearer_auth(&creds.grant.access_token);
         match e.provider {
             Provider::Claude => req
                 .header("anthropic-beta", "oauth-2025-04-20")
@@ -576,7 +598,8 @@ impl Usage {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
         }
         let mut snaps = self.snaps.write().unwrap();
-        if self.spends_of(&e.id) != spends_before {
+        let spends_after = self.spends_of(&e.id);
+        if spends_after != spends_before || spends_after.1 {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
         }
         snaps.insert(e.id.clone(), snap.clone());
