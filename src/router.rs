@@ -275,6 +275,12 @@ impl Router {
         st.billing_blocked.remove(account);
     }
 
+    pub fn clear_account_cooldown(&self, account: &str) {
+        if let Some(scopes) = self.state.lock().unwrap().cooldowns.get_mut(account) {
+            scopes.remove(ACCOUNT_SCOPE);
+        }
+    }
+
     pub fn cooldowns(&self, account: &str) -> Vec<Cooldown> {
         let snap = self.usage.get(account);
         let now = Utc::now();

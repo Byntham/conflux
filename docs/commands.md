@@ -65,10 +65,10 @@ With only the account, `reset` checks the account's usage now and lists its rese
 ```
 ACCOUNT              RESET                    NAME                         LEFT  EXPIRES      STATUS
 claude-1a2b3c4d5e6f  weekly_1                 Weekly reset                 2     Dec 10 2026  ready
-claude-1a2b3c4d5e6f  fable_1                  Fable reset                  1     Mar 8 2027   usable once the account reaches a limit it clears
+claude-1a2b3c4d5e6f  fable_1                  Fable reset                  1     Mar 8 2027   usable only once the account reaches a limit it clears
 ```
 
-With a reset ID from that list, it uses that reset. conflux then clears the account's cooldowns and checks its usage again. A used reset is gone, so conflux never uses one on its own. If the provider keeps the reset, for example because the account is not at a limit that the reset clears, the command fails with the provider's reason. If the provider does not confirm the request in 25 seconds, run `conflux reset <account>` to see whether it was used before you try again.
+With a reset ID from that list, it uses that reset. conflux then clears the account's account-wide cooldown and checks its usage again. A used reset is gone, so conflux never uses one on its own. If the provider keeps the reset, for example because the account is not at a limit that the reset clears, the command fails with the provider's reason. If the provider does not confirm the request in 25 seconds, run `conflux reset <account>` to see whether it was used before you try again.
 
 The dashboard shows the same resets under each account, with a Use button that asks before it spends one.
 

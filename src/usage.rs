@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -304,7 +304,8 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
-    pub(crate) http: reqwest::Client,
+    pub(crate) spending: Mutex<HashSet<String>>,
+    http: reqwest::Client,
     pub(crate) ep: Endpoints,
 }
 
@@ -329,6 +330,7 @@ impl Usage {
                 })
             }),
             paused: AtomicBool::new(false),
+            spending: Mutex::default(),
             http,
             ep,
         }
@@ -406,6 +408,12 @@ impl Usage {
     pub fn invalidate(&self, id: &str) {
         if let Some(s) = self.snaps.write().unwrap().get_mut(id) {
             s.updated_at = None;
+        }
+    }
+
+    pub(crate) fn forget_resets(&self, id: &str) {
+        if let Some(s) = self.snaps.write().unwrap().get_mut(id) {
+            s.resets.clear();
         }
     }
 
@@ -541,15 +549,22 @@ impl Usage {
             }
             anyhow::bail!("the {} usage response has no usage", e.provider.display_name());
         }
+        let mut credits_unread = None;
         if e.provider == Provider::Codex && body["rate_limit_reset_credits"]["available_count"].as_i64() > Some(0) {
-            snap.resets = self.codex_credits(e).await;
+            match self.codex_credits(e).await {
+                Ok(resets) => snap.resets = resets,
+                Err(err) => credits_unread = Some(err),
+            }
         }
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
         }
         self.record(&e.id, snap.windows.iter(), now);
         self.snaps.write().unwrap().insert(e.id.clone(), snap);
-        Ok(())
+        match credits_unread {
+            Some(err) => anyhow::bail!("the usage was read, but the reset credits were not: {err}"),
+            None => Ok(()),
+        }
     }
 
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {

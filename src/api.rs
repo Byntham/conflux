@@ -520,13 +520,34 @@ pub async fn use_reset(
     Json(req): Json<UseReset>,
 ) -> ApiResult<Json<Value>> {
     let e = account(&app, &id)?;
-    let answer = match app.usage.spend_reset(&e, &req.reset).await {
-        Ok(spent) if spent.used => {
-            app.router.clear(&e.id);
-            Ok(spent.message)
+    let hub = app.clone();
+    let spending = e.clone();
+    let spent = tokio::spawn(async move {
+        let spent = hub.usage.spend_reset(&spending, &req.reset).await;
+        if matches!(spent, Err(SpendError::Refused(_) | SpendError::Busy)) {
+            return spent;
         }
+        if spent.as_ref().is_ok_and(|s| s.used) {
+            hub.router.clear_account_cooldown(&spending.id);
+            hub.usage.invalidate(&spending.id);
+        }
+        if let Err(err) = hub.usage.poll(&spending).await {
+            tracing::warn!(account = %spending.id, "usage poll after a limit reset failed: {err}");
+        }
+        spent
+    })
+    .await
+    .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    match spent {
+        Ok(spent) if spent.used => Ok(Json(
+            json!({ "message": spent.message, "account": account_view(&app, &e) }),
+        )),
         Ok(spent) => Err(ApiError(StatusCode::CONFLICT, spent.message)),
-        Err(SpendError::Refused(why)) => return Err(ApiError(StatusCode::BAD_REQUEST, why)),
+        Err(SpendError::Refused(why)) => Err(ApiError(StatusCode::BAD_REQUEST, why)),
+        Err(SpendError::Busy) => Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("{id} is already using a reset. Wait for it to finish."),
+        )),
         Err(SpendError::Upstream(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
         Err(SpendError::Unconfirmed(who)) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
@@ -534,13 +555,7 @@ pub async fn use_reset(
                 "{who} did not confirm the reset. Run `conflux reset {id}` to see whether it was used before you try again."
             ),
         )),
-    };
-    app.usage.invalidate(&e.id);
-    if let Err(err) = app.usage.poll(&e).await {
-        tracing::warn!(account = %e.id, "usage poll after a limit reset failed: {err}");
     }
-    let message = answer?;
-    Ok(Json(json!({ "message": message, "account": account_view(&app, &e) })))
 }
 
 fn find_guest(app: &App, name: &str) -> ApiResult<(String, Guest)> {

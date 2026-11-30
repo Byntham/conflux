@@ -26,6 +26,7 @@ pub struct Spent {
 
 pub enum SpendError {
     Refused(String),
+    Busy,
     Upstream(String),
     Unconfirmed(&'static str),
 }
@@ -63,17 +64,17 @@ fn why_claude_grant_waits(grant: &Value, status: &Value) -> String {
     });
     let blocked_by = |limit: &str| format!("blocked while the {} is reached", limit_name(limit));
     match reason {
-        Some("cooldown") => "a reset was used moments ago, try again in a minute".into(),
+        Some("cooldown") => "cooling down after a recent reset, try again in a minute".into(),
         Some("blocked") => blocked_by(blocking.unwrap_or("seven_day")),
         Some("blocked_five_hour") => blocked_by("five_hour"),
         Some("blocked_seven_day") => blocked_by("seven_day"),
         Some("blocked_opus") => blocked_by("seven_day_opus"),
         Some("blocked_sonnet") => blocked_by("seven_day_sonnet"),
         Some("blocked_other") => "blocked by another limit".into(),
-        Some("cannot_clear") => "does not clear the limit the account is at".into(),
-        Some("needs_limit") => "usable once the account reaches a limit it clears".into(),
+        Some("cannot_clear") => "unable to clear the limit the account is at".into(),
+        Some("needs_limit") => "usable only once the account reaches a limit it clears".into(),
         None if grant["use_requires_limit"].as_bool() != Some(false) => {
-            "usable once the account reaches a limit it clears".into()
+            "usable only once the account reaches a limit it clears".into()
         }
         _ => "not available right now".into(),
     }
@@ -118,7 +119,7 @@ pub fn from_codex_credits(v: &Value) -> Vec<LimitReset> {
             Some((id, title.unwrap_or("Reset credit").to_string(), time(&c["expires_at"])))
         })
         .collect();
-    credits.sort_by_key(|(_, _, expires)| expires.unwrap_or(DateTime::<Utc>::MAX_UTC));
+    credits.sort_by_key(|(id, _, expires)| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), *id));
     let mut resets: Vec<LimitReset> = Vec::new();
     for (id, label, expires_at) in credits {
         match resets.iter_mut().find(|r| r.label == label) {
@@ -135,12 +136,12 @@ pub fn from_codex_credits(v: &Value) -> Vec<LimitReset> {
     resets
 }
 
-fn claude_spent(v: &Value, label: &str) -> Spent {
+fn claude_spent(v: &Value, label: &str) -> Option<Spent> {
     let because = v["reason"]
         .as_str()
         .map(|r| format!(" ({})", r.replace('_', " ")))
         .unwrap_or_default();
-    let result = v["result"].as_str().unwrap_or("unavailable");
+    let result = v["result"].as_str()?;
     let message = match result {
         "reset" => {
             let mut cleared: Vec<&str> = Vec::new();
@@ -167,16 +168,17 @@ fn claude_spent(v: &Value, label: &str) -> Spent {
             format!("Anthropic kept the {label}, because a reset was used moments ago. Try again in a minute.")
         }
         "ineligible" => format!("Anthropic says this account cannot use limit resets{because}."),
-        _ => format!("Anthropic says the {label} is not available right now{because}."),
+        "unavailable" => format!("Anthropic says the {label} is not available right now{because}."),
+        _ => return None,
     };
-    Spent {
+    Some(Spent {
         used: result == "reset",
         message,
-    }
+    })
 }
 
-fn codex_spent(v: &Value, label: &str) -> Spent {
-    let code = v["code"].as_str().unwrap_or("");
+fn codex_spent(v: &Value, label: &str) -> Option<Spent> {
+    let code = v["code"].as_str()?;
     let message = match code {
         "reset" => match v["windows_reset"].as_i64() {
             Some(n) if n > 0 => format!("Used the {label}. It reset {n} usage limits."),
@@ -185,39 +187,24 @@ fn codex_spent(v: &Value, label: &str) -> Spent {
         "nothing_to_reset" => format!("OpenAI kept the {label}, because the account has no usage to reset."),
         "no_credit" => "OpenAI says this account has no reset credit left.".into(),
         "already_redeemed" => format!("OpenAI says the {label} was already used."),
-        other => format!("OpenAI answered {other:?}, so conflux cannot tell whether the {label} was used."),
+        _ => return None,
     };
-    Spent {
+    Some(Spent {
         used: code == "reset",
         message,
-    }
+    })
 }
 
 impl Usage {
-    pub(crate) async fn codex_credits(&self, e: &AccountEntry) -> Vec<LimitReset> {
+    pub(crate) async fn codex_credits(&self, e: &AccountEntry) -> reqwest::Result<Vec<LimitReset>> {
         let url = format!("{}/wham/rate-limit-reset-credits", self.ep.chatgpt_backend);
-        let read = async {
-            let resp = self.signed(reqwest::Method::GET, url, e).send().await?;
-            resp.error_for_status()?.json::<Value>().await
-        };
-        match read.await {
-            Ok(v) => from_codex_credits(&v),
-            Err(err) => {
-                tracing::warn!(account = %e.id, "could not read the reset credits: {err}");
-                Vec::new()
-            }
-        }
+        let resp = self.signed(reqwest::Method::GET, url, e).send().await?;
+        Ok(from_codex_credits(&resp.error_for_status()?.json::<Value>().await?))
     }
 
-    pub async fn spend_reset(&self, e: &AccountEntry, id: &str) -> Result<Spent, SpendError> {
-        let Some(reset) = self.get(&e.id).resets.into_iter().find(|r| r.id == id) else {
-            return Err(SpendError::Refused(format!(
-                "{} has no reset {id}. Run `conflux reset {}` to list its resets.",
-                e.id, e.id
-            )));
-        };
+    fn spend_request(&self, e: &AccountEntry, id: &str) -> Result<(String, Value, &'static str), SpendError> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let (url, body, who) = match e.provider {
+        match e.provider {
             Provider::Claude => {
                 let identity = e.credentials().identity;
                 let org = identity
@@ -231,25 +218,47 @@ impl Usage {
                     })?;
                 let url = format!("{}/api/organizations/{org}/reset_rate_limits", self.ep.anthropic_api);
                 let body = json!({ "program": "cedar_ember", "grant_id": id, "request_id": request_id });
-                (url, body, "Anthropic")
+                Ok((url, body, "Anthropic"))
             }
             Provider::Codex => {
                 let url = format!("{}/wham/rate-limit-reset-credits/consume", self.ep.chatgpt_backend);
-                (
-                    url,
-                    json!({ "redeem_request_id": request_id, "credit_id": id }),
-                    "OpenAI",
-                )
+                let body = json!({ "redeem_request_id": request_id, "credit_id": id });
+                Ok((url, body, "OpenAI"))
             }
-            Provider::Grok | Provider::Muse => {
-                return Err(SpendError::Refused(format!(
-                    "{} accounts have no limit resets",
-                    e.provider.display_name()
-                )));
-            }
+            Provider::Grok | Provider::Muse => Err(SpendError::Refused(format!(
+                "{} accounts have no limit resets",
+                e.provider.display_name()
+            ))),
+        }
+    }
+
+    pub async fn spend_reset(&self, e: &AccountEntry, id: &str) -> Result<Spent, SpendError> {
+        let (url, body, who) = self.spend_request(e, id)?;
+        let Some(reset) = self.get(&e.id).resets.into_iter().find(|r| r.id == id) else {
+            return Err(SpendError::Refused(format!(
+                "{} has no reset {id}. Run `conflux reset {}` to list its resets.",
+                e.id, e.id
+            )));
         };
-        let unconfirmed = |err: reqwest::Error| {
-            tracing::warn!(account = %e.id, "a limit reset was sent, but its outcome is unknown: {err}");
+        if !self.spending.lock().unwrap().insert(e.id.clone()) {
+            return Err(SpendError::Busy);
+        }
+        let spent = self.send_spend(e, url, body, who, &reset.label).await;
+        self.forget_resets(&e.id);
+        self.spending.lock().unwrap().remove(&e.id);
+        spent
+    }
+
+    async fn send_spend(
+        &self,
+        e: &AccountEntry,
+        url: String,
+        body: Value,
+        who: &'static str,
+        label: &str,
+    ) -> Result<Spent, SpendError> {
+        let unconfirmed = |why: String| {
+            tracing::warn!(account = %e.id, "a limit reset was sent, but its outcome is unknown: {why}");
             SpendError::Unconfirmed(who)
         };
         let resp = self
@@ -258,7 +267,7 @@ impl Usage {
             .timeout(SPEND_LIMIT)
             .send()
             .await
-            .map_err(unconfirmed)?;
+            .map_err(|err| unconfirmed(err.to_string()))?;
         match resp.status().as_u16() {
             200..300 => {}
             429 => {
@@ -268,16 +277,23 @@ impl Usage {
             }
             401 | 403 => {
                 return Err(SpendError::Upstream(format!(
-                    "{who} refused this account's login. Run `conflux usage {}` to refresh it, or log in again.",
-                    e.id
+                    "{who} refused this account's login. Log in to it again with `conflux login {}`.",
+                    e.provider.as_str()
                 )));
             }
-            s => return Err(SpendError::Upstream(format!("{who} answered HTTP {s}"))),
+            400..500 => {
+                return Err(SpendError::Upstream(format!(
+                    "{who} refused the request with HTTP {}",
+                    resp.status()
+                )));
+            }
+            _ => return Err(unconfirmed(format!("HTTP {}", resp.status()))),
         }
-        let v: Value = resp.json().await.map_err(unconfirmed)?;
-        Ok(match e.provider {
-            Provider::Claude => claude_spent(&v, &reset.label),
-            _ => codex_spent(&v, &reset.label),
-        })
+        let v: Value = resp.json().await.map_err(|err| unconfirmed(err.to_string()))?;
+        let spent = match e.provider {
+            Provider::Claude => claude_spent(&v, label),
+            _ => codex_spent(&v, label),
+        };
+        spent.ok_or_else(|| unconfirmed(format!("unknown answer {v}")))
     }
 }

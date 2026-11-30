@@ -88,6 +88,7 @@ struct Quota {
     long_resets: DateTime<Utc>,
     exhausted: bool,
     resets_left: u64,
+    resets_used: u64,
 }
 
 impl Quota {
@@ -119,6 +120,7 @@ impl Pretend {
                     long_resets: now + chrono::Duration::days(s.days_to_long_reset),
                     exhausted: false,
                     resets_left: RESETS_GIVEN,
+                    resets_used: 0,
                 };
                 (s.name.to_string(), quota)
             })
@@ -290,6 +292,7 @@ fn spend_reset(pretend: &Pretend, name: &str) -> Option<u64> {
     let mut quotas = pretend.quotas.lock().unwrap();
     let q = quotas.get_mut(name).filter(|q| q.resets_left > 0)?;
     q.resets_left -= 1;
+    q.resets_used += 1;
     q.exhausted = false;
     q.short_pct = 0.0;
     q.long_pct = 0.0;
@@ -321,7 +324,7 @@ async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) 
     let Some((_, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    let credits: Vec<Value> = (1..=quota.resets_left)
+    let credits: Vec<Value> = (quota.resets_used + 1..=quota.resets_used + quota.resets_left)
         .map(|n| {
             json!({
                 "id": format!("credit-{n}"), "reset_type": "codex_rate_limits", "status": "available",
@@ -339,9 +342,16 @@ async fn codex_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) 
 }
 
 async fn codex_consume(State(pretend): State<Arc<Pretend>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let Some((name, _)) = pretend.caller(&headers) else {
+    let Some((name, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
+    if body["credit_id"] != format!("credit-{}", quota.resets_used + 1) {
+        return json_reply(
+            StatusCode::OK,
+            vec![],
+            json!({"code": "already_redeemed", "windows_reset": 0}),
+        );
+    }
     if !body["redeem_request_id"].is_string() {
         return json_reply(
             StatusCode::BAD_REQUEST,

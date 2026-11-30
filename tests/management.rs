@@ -323,6 +323,22 @@ async fn resets_clear_cooldowns() {
     let claim = headers.iter().rev().nth(1).unwrap();
     assert_eq!(claim["anthropic-beta"], "oauth-2025-04-20");
 
+    h.reply("at-a", Reply::Json(502, vec![], "{}".into()));
+    h.reply("at-a", Reply::Json(500, vec![], "{}".into()));
+    let (status, v) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(
+        status,
+        StatusCode::GATEWAY_TIMEOUT,
+        "a 502 may come after the spend: {v}"
+    );
+    let (status, _) = owner(&h, &format!("{accounts}/reset"), json!({"reset": "weekly_1"})).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an unconfirmed reset is not offered again until a poll succeeds"
+    );
+    assert_eq!(sent_to(&h, &claims).len(), 3);
+
     let codex = h.add(Provider::Codex, "d").await;
     let credit = |id: &str, expires: &str| {
         json!({"id": id, "reset_type": "codex_rate_limits", "status": "available", "granted_at": "2029-01-01T00:00:00Z",
@@ -334,8 +350,16 @@ async fn resets_clear_cooldowns() {
     let credits = json!({"credits": [credit("credit-late", "2030-06-01T00:00:00Z"), credit("credit-soon", "2030-02-01T00:00:00Z"),
                                      {"id": "credit-used", "reset_type": "codex_rate_limits", "status": "redeemed", "granted_at": "2029-01-01T00:00:00Z"}],
                          "available_count": 2});
-    h.reply("at-d", Reply::Json(200, vec![], credits.to_string()));
+    h.reply("at-d", Reply::Json(500, vec![], "{}".into()));
     let accounts = format!("/conflux/api/accounts/{codex}");
+    let (status, _) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "unread credits are an error, not zero credits"
+    );
+    h.reply("at-d", Reply::Json(200, vec![], windows.to_string()));
+    h.reply("at-d", Reply::Json(200, vec![], credits.to_string()));
     let (_, v) = owner(&h, &format!("{accounts}/usage"), json!({})).await;
     assert_eq!(
         v["usage"]["resets"],

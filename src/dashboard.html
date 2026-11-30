@@ -188,6 +188,7 @@
   .note.bad { color: var(--bad); }
   .note.quiet { font-weight: 420; color: var(--muted); }
   .reset-note { display: inline-flex; align-items: center; gap: 8px; color: var(--fg); }
+  .reset-note.waits { color: var(--muted); }
   .reset-note .btn.small { height: 22px; padding: 0 8px; font-size: 12.5px; }
   .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 18px; }
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
@@ -990,7 +991,7 @@ function renderNotes(a) {
   for (const r of a.usage.resets || []) {
     const name = `${r.label}${r.left > 1 ? `, ${r.left} left` : ""}`;
     const expires = r.expires_at ? `, expires ${shortDate(r.expires_at)}` : "";
-    notes.push(`<span class="reset-note" title="${esc(r.blocked || "Ready to use")}">${esc(name + expires)}<button class="btn small" data-act="reset" data-id="${esc(a.id)}" data-reset="${esc(r.id)}" data-name="${esc(a.email || a.id)}" data-kind="${esc(r.label)}" data-blocked="${esc(r.blocked || "")}">Use</button></span>`);
+    notes.push(`<span class="reset-note ${r.blocked ? "waits" : ""}" title="${esc(r.blocked || "Ready to use")}">${esc(name + expires + (r.blocked ? `, ${r.blocked}` : ""))}<button class="btn small" data-act="reset" data-id="${esc(a.id)}" data-reset="${esc(r.id)}" data-name="${esc(a.email || a.id)}" data-kind="${esc(r.label)}" data-blocked="${esc(r.blocked || "")}">Use</button></span>`);
   }
   return notes;
 }
