@@ -156,8 +156,11 @@ async fn consume_sends_the_body_with_the_token_replaced() {
     )
     .await;
     assert_eq!(r.status(), 200);
-    let hit = h.fake.hits.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(hit.0, "/backend-api/wham/rate-limit-reset-credits/consume");
+    let hits = h.fake.hits.lock().unwrap().clone();
+    let consumed: Vec<_> = hits.iter().filter(|(path, _)| path == CONSUME).collect();
+    assert_eq!(consumed.len(), 1);
+    assert_eq!(consumed[0].1, "at-c", "the token placeholder is replaced");
+    assert_eq!(sent_to(&h, CONSUME)[0]["credit_id"], "x", "the body arrives as sent");
 }
 
 #[tokio::test]
@@ -393,6 +396,14 @@ async fn limit_resets_are_listed_and_spent() {
     let (status, v) = owner(&h, &format!("{}/usage", d.path), json!({})).await;
     assert_eq!(status, 200, "a failed credit list still saves the usage");
     assert_eq!(v["usage"]["resets_unread"], true, "unread credits are not zero credits");
+    let rowless = json!({"credits": [{"id": "credit-soon", "title": "Full reset"}], "available_count": 1});
+    h.reply(&d.token, windows.clone());
+    h.reply(&d.token, Reply::Json(200, vec![], rowless.to_string()));
+    let (_, v) = owner(&h, &format!("{}/usage", d.path), json!({})).await;
+    assert_eq!(
+        v["usage"]["resets_unread"], true,
+        "a credit row without a status is not a full list"
+    );
     h.reply(&d.token, windows.clone());
     let resets = d.list(&h, list.clone()).await;
     let ids: Vec<_> = resets.as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
@@ -542,7 +553,7 @@ async fn an_unconfirmed_spend_is_retried_with_the_same_request_id() {
         "a grant row without a count settles nothing"
     );
     let idless = json!({"five_hour": {"utilization": 100.0}, "cedar_ember": {"eligible": true,
-        "grants": [{"label": "Weekly reset", "resets_left": 2}]}});
+        "grants": [{"label": "Weekly reset", "resets_left": 2}, {"id": "", "resets_left": 2}]}});
     h.reply(&a.token, Reply::Json(200, vec![], idless.to_string()));
     owner(&h, &format!("{}/usage", a.path), json!({})).await;
     assert_eq!(

@@ -191,7 +191,7 @@ struct Target {
     who: &'static str,
 }
 
-fn claude_grant_id(id: &str) -> bool {
+pub(crate) fn claude_grant_id(id: &str) -> bool {
     (1..=40).contains(&id.len())
         && id
             .bytes()
@@ -272,8 +272,12 @@ pub fn from_claude_usage(status: &Value) -> Vec<LimitReset> {
 }
 
 pub fn from_codex_credits(v: &Value) -> Option<Vec<LimitReset>> {
-    let mut resets: Vec<LimitReset> = v["credits"]
-        .as_array()?
+    let rows = v["credits"].as_array()?;
+    let whole = |c: &Value| c["id"].as_str().is_some_and(|id| !id.is_empty()) && c["status"].is_string();
+    if !rows.iter().all(whole) {
+        return None;
+    }
+    let mut resets: Vec<LimitReset> = rows
         .iter()
         .filter(|c| c["status"].as_str() == Some("available"))
         .filter_map(|c| {

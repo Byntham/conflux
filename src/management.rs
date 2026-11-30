@@ -236,6 +236,7 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
         slot.sending();
         let answer = forward(&app, &account, allowed, call).await;
         app.usage.forget_resets(&account.id);
+        app.usage.invalidate(&account.id);
         drop(slot);
         let usage = app.usage.clone();
         let polled = account.clone();

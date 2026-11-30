@@ -613,7 +613,11 @@ impl Usage {
             Provider::Claude => {
                 let grants = body["cedar_ember"]["grants"].as_array();
                 body["cedar_ember"]["eligible"].as_bool() == Some(true)
-                    && grants.is_some_and(|g| g.iter().all(|g| g["id"].is_string() && g["resets_left"].is_u64()))
+                    && grants.is_some_and(|g| {
+                        g.iter().all(|g| {
+                            g["id"].as_str().is_some_and(crate::resets::claude_grant_id) && g["resets_left"].is_u64()
+                        })
+                    })
             }
             _ => !snap.resets_unread && body["rate_limit_reset_credits"]["available_count"].is_number(),
         };
@@ -623,6 +627,9 @@ impl Usage {
         };
         if self.is_paused() {
             anyhow::bail!("the hub is handing off, so the usage poll saves nothing");
+        }
+        if e.is_removed() {
+            anyhow::bail!("the account was removed during the usage poll");
         }
         if sends_before.running || self.sends_of(&e.id) != sends_before {
             anyhow::bail!("a limit reset ran during the usage poll, so its reading is out of date");
