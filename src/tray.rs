@@ -975,3 +975,20 @@ fn badge_color(name: &str, light: bool) -> [u8; 3] {
         (_, false) => [0x60, 0xcd, 0xff],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_draws_every_dot_in_the_logo() {
+        let dots = LOGO.matches("<circle").count();
+        assert!(dots > 100, "{dots}");
+        assert_eq!(logo_circles().matches("<circle").count(), dots);
+        assert_eq!(logo_circles().matches("/>").count(), dots);
+        let bounds = logo().expect("the logo parses").bounds();
+        let grown = 800.0 + 2.0 * SMALL_LOGO_DOT_GROWTH;
+        assert!((bounds.width() - grown).abs() < 1.0, "{bounds:?}");
+        assert!((bounds.height() - grown).abs() < 1.0, "{bounds:?}");
+    }
+}

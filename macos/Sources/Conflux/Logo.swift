@@ -3,6 +3,9 @@ import AppKit
 enum Logo {
     static let box: CGFloat = 1024
     static let smallGrowth: CGFloat = 8
+    static let bundledSmall: CGPath? = Bundle.main.url(forResource: "icon", withExtension: "svg")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        .flatMap { path(svg: $0, grow: smallGrowth) }
 
     static func path(svg: String, grow: CGFloat = 0) -> CGPath? {
         let path = CGMutablePath()
@@ -21,7 +24,7 @@ enum Logo {
         return Double(tag[start.upperBound..<end]).map { CGFloat($0) }
     }
 
-    static func draw(_ path: CGPath, in rect: CGRect, context: CGContext) {
+    static func draw(_ path: CGPath, in rect: CGRect, context: CGContext, gradient: CGGradient? = nil) {
         let bounds = path.boundingBoxOfPath
         let scale = min(rect.width / bounds.width, rect.height / bounds.height)
         context.saveGState()
@@ -31,7 +34,13 @@ enum Logo {
         )
         context.scaleBy(x: scale, y: scale)
         context.addPath(path)
-        context.fillPath()
+        if let gradient {
+            context.clip()
+            let start = CGPoint(x: bounds.minX, y: bounds.minY)
+            context.drawLinearGradient(gradient, start: start, end: CGPoint(x: bounds.maxX, y: bounds.maxY), options: [])
+        } else {
+            context.fillPath()
+        }
         context.restoreGState()
     }
 }

@@ -22,6 +22,8 @@
   --track: rgba(0, 0, 0, 0.12);
   --meter: rgba(0, 0, 0, 0.5);
   --accent: var(--accent-light, #005fb8);
+  --logo-from: #22b8c8;
+  --logo-to: #3b3fc4;
   --info: #005fb8;
   --on-accent: #fff;
   --ok: #0f7b0f;
@@ -50,6 +52,8 @@
     --track: rgba(255, 255, 255, 0.16);
     --meter: rgba(255, 255, 255, 0.62);
     --accent: var(--accent-dark, #60cdff);
+    --logo-from: #4fd6e2;
+    --logo-to: #8b8ef5;
     --info: #60cdff;
     --on-accent: #000;
     --ok: #6ccb5f;
@@ -678,7 +682,7 @@ function esc(text) {
 }
 
 function logo() {
-  return `<svg viewBox="0 0 1024 1024" aria-hidden="true"><linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1597a8"/><stop offset="1" stop-color="#3135a8"/></linearGradient><rect width="1024" height="1024" rx="224" fill="url(#tile)"/><g transform="translate(112 112) scale(0.78)" fill="#fff" stroke="#fff" stroke-width="16">${LOGO}</g></svg>`;
+  return `<svg viewBox="100 100 824 824" aria-hidden="true"><linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="112" y1="112" x2="912" y2="912"><stop offset="0" style="stop-color:var(--logo-from)"/><stop offset="1" style="stop-color:var(--logo-to)"/></linearGradient><g fill="url(#flow)" stroke="url(#flow)" stroke-width="16">${LOGO}</g></svg>`;
 }
 
 function notice(title, detail, buttons = "") {

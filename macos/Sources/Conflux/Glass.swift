@@ -48,6 +48,8 @@ enum Palette {
             : NSColor.clear
     })
     static let meter = dynamic(light: 0x71717A, dark: 0xA1A1AA)
+    static let logoFrom = dynamic(light: 0x22B8C8, dark: 0x4FD6E2)
+    static let logoTo = dynamic(light: 0x3B3FC4, dark: 0x8B8EF5)
     static let muted = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor.white.withAlphaComponent(0.62)

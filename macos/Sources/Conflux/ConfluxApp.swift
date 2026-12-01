@@ -232,9 +232,6 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 }
 
 enum MenuBarIcon {
-    private static let logo: CGPath? = Bundle.main.url(forResource: "icon", withExtension: "svg")
-        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-        .flatMap { Logo.path(svg: $0, grow: Logo.smallGrowth) }
     private struct Key: Hashable {
         let badge: NSColor?
         let dimmed: Bool
@@ -250,7 +247,7 @@ enum MenuBarIcon {
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let glyph = badged ? NSColor.labelColor.withAlphaComponent(dimmed ? 0.55 : 1) : NSColor.black
             context.setFillColor(glyph.cgColor)
-            if let logo {
+            if let logo = Logo.bundledSmall {
                 Logo.draw(logo, in: rect.insetBy(dx: 1.5, dy: 1), context: context)
             } else {
                 context.fillEllipse(in: rect.insetBy(dx: 4, dy: 4))

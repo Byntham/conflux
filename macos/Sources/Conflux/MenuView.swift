@@ -120,13 +120,11 @@ struct Header: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            let iconShape = RoundedRectangle(cornerRadius: 6.7, style: .continuous)
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 36, height: 36)
-                .frame(width: 30, height: 30)
-                .clipShape(iconShape)
-                .overlay(iconShape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+            if let logo = Logo.bundledSmall {
+                LogoShape(logo: Path(logo))
+                    .fill(LinearGradient(colors: [Palette.logoFrom, Palette.logoTo], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 30, height: 30)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text("conflux").font(.system(size: 13, weight: .semibold))
                 if !model.roleLine.isEmpty {
@@ -146,6 +144,19 @@ struct Header: View {
             }
         }
         .padding(.horizontal, 14)
+    }
+}
+
+struct LogoShape: Shape {
+    let logo: Path
+
+    func path(in rect: CGRect) -> Path {
+        let bounds = logo.boundingRect
+        let scale = min(rect.width / bounds.width, rect.height / bounds.height)
+        return logo.applying(
+            CGAffineTransform(translationX: rect.midX - bounds.midX * scale, y: rect.midY - bounds.midY * scale)
+                .scaledBy(x: scale, y: scale)
+        )
     }
 }
 

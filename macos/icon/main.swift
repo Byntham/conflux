@@ -27,31 +27,16 @@ func render(pixels: Int) -> Data {
     context.translateBy(x: 0, y: Logo.box)
     context.scaleBy(x: 1, y: -1)
 
-    let body = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let shape = CGPath(roundedRect: body, cornerWidth: 185, cornerHeight: 185, transform: nil)
-    context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: 10), blur: 20, color: NSColor.black.withAlphaComponent(0.25).cgColor)
-    context.addPath(shape)
-    context.setFillColor(NSColor.white.cgColor)
-    context.fillPath()
-    context.restoreGState()
-
-    context.saveGState()
-    context.addPath(shape)
-    context.clip()
     let gradient = CGGradient(
         colorsSpace: CGColorSpaceCreateDeviceRGB(),
         colors: [
-            NSColor(srgbRed: 0.082, green: 0.592, blue: 0.659, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.192, green: 0.208, blue: 0.659, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.133, green: 0.722, blue: 0.784, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.231, green: 0.247, blue: 0.769, alpha: 1).cgColor,
         ] as CFArray,
         locations: [0, 1]
     )!
-    context.drawLinearGradient(gradient, start: CGPoint(x: 100, y: 100), end: CGPoint(x: 924, y: 924), options: [])
-    context.restoreGState()
-
-    context.setFillColor(NSColor.white.cgColor)
-    Logo.draw(pixels <= 64 ? small : logo, in: body.insetBy(dx: 140, dy: 140), context: context)
+    let body = CGRect(x: 100, y: 100, width: 824, height: 824)
+    Logo.draw(pixels <= 64 ? small : logo, in: body, context: context, gradient: gradient)
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
