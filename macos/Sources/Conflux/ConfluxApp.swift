@@ -156,7 +156,8 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             self, selector: #selector(close), name: NSApplication.didResignActiveNotification, object: nil
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(updateIcon), name: NSWindow.didChangeOcclusionStateNotification, object: highlight
+            self, selector: #selector(highlightOcclusionChanged), name: NSWindow.didChangeOcclusionStateNotification,
+            object: highlight
         )
     }
 
@@ -176,6 +177,17 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         icon.isHidden = !highlightDrawsIcon
         item.button?.image = buttonBlank ? NSImage(size: image.size) : image
         item.button?.setAccessibilityLabel(model.needsAttention ? "conflux needs attention" : "conflux")
+    }
+
+    @objc private func highlightOcclusionChanged() {
+        if !highlight.occlusionState.contains(.visible) {
+            highlightIconFrame = nil
+            covered = false
+            stopCoverLink()
+        } else if highlight.alphaValue > 0 {
+            return hoverChanged()
+        }
+        updateIcon()
     }
 
     @objc private func toggle() {
