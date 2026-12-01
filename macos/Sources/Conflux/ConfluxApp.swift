@@ -22,6 +22,34 @@ enum Main {
     }
 }
 
+final class HighlightView: NSView {
+    var entered: (() -> Void)?
+    var exited: (() -> Void)?
+    var pressed: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        pressed?()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        entered?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if window?.frame.contains(NSEvent.mouseLocation) != true { exited?() }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .assumeInside], owner: self
+        ))
+    }
+}
+
 final class Panel: NSPanel {
     var dismiss: (() -> Void)?
 
@@ -43,14 +71,17 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         return NSView()
     }()
     private let capsule = NSView()
+    private let highlightView = HighlightView()
     private let icon = NSImageView()
     private let host: NSHostingView<AnyView>
     private var changes: AnyCancellable?
     private var outsideClicks: Any?
-    private let systemCapsuleLag: TimeInterval = 0.008
-    private var opens = 0
     private var appearanceChange: NSKeyValueObservation?
     private var closedAt = Date.distantPast
+    private var covered = false
+    private var coverLink: AnyObject?
+    private var panelDrawn = false
+    private var isOpen = false
 
     init(model: Model) {
         self.model = model
@@ -74,7 +105,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         highlight.isOpaque = false
         highlight.backgroundColor = .clear
         highlight.hasShadow = false
-        highlight.ignoresMouseEvents = true
+        highlight.ignoresMouseEvents = false
         highlight.level = .statusBar
         highlight.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         capsule.wantsLayer = true
@@ -82,15 +113,26 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         glass.layer?.masksToBounds = true
         icon.contentTintColor = .labelColor
         icon.setAccessibilityElement(false)
-        highlight.contentView?.addSubview(glass)
-        highlight.contentView?.addSubview(capsule)
-        highlight.contentView?.addSubview(icon)
+        highlight.contentView = highlightView
+        highlightView.addSubview(glass)
+        highlightView.addSubview(capsule)
+        highlightView.addSubview(icon)
+        highlightView.pressed = { [weak self] in self?.toggle() }
+        highlightView.entered = { [weak self] in self?.cover() }
+        highlightView.exited = { [weak self] in
+            if self?.isOpen == false { self?.uncover() }
+        }
         if #unavailable(macOS 26) {
             item.button?.wantsLayer = true
             item.button?.layer?.cornerRadius = 6
         }
         item.button?.target = self
         item.button?.action = #selector(toggle)
+        if #available(macOS 26, *) {
+            item.button?.addTrackingArea(NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: highlightView
+            ))
+        }
         updateIcon()
         appearanceChange = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in
@@ -114,13 +156,13 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if highlight.isVisible { showHighlight() }
     }
 
-    private var highlightDrawsIcon: Bool {
-        highlight.isVisible && highlight.contentView?.isHidden == false && highlight.occlusionState.contains(.visible)
-    }
-
     @objc private func updateIcon() {
         let image = MenuBarIcon.image(badge: model.attention, dimmed: model.isDown)
+        let highlightDrawsIcon = covered && highlight.occlusionState.contains(.visible)
         icon.image = image
+        glass.alphaValue = highlightDrawsIcon && isOpen ? 1 : 0
+        capsule.alphaValue = glass.alphaValue
+        icon.isHidden = !highlightDrawsIcon
         item.button?.image = highlightDrawsIcon ? NSImage(size: image.size) : image
         item.button?.setAccessibilityLabel(model.needsAttention ? "conflux needs attention" : "conflux")
     }
@@ -129,26 +171,19 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
-            open(clicked: true)
+            open()
         }
     }
 
-    private func open(clicked: Bool) {
-        opens += 1
+    private func open() {
         model.menuOpened()
         place()
         NSApp.activate(ignoringOtherApps: true)
-        glass.isHidden = true
-        capsule.isHidden = true
-        highlight.contentView?.isHidden = false
-        showHighlight()
+        isOpen = true
+        cover()
+        updateIcon()
         CATransaction.flush()
         panel.makeKeyAndOrderFront(nil)
-        if #available(macOS 26, *), clicked {
-            revealHighlightAfterRelease(opens)
-        } else {
-            revealHighlight()
-        }
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in self?.close() }
         }
@@ -156,10 +191,13 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 
     @objc private func close() {
         guard panel.isVisible else { return }
-        highlight.contentView?.isHidden = true
-        updateIcon()
-        CATransaction.flush()
-        highlight.orderOut(nil)
+        isOpen = false
+        panelDrawn = false
+        if highlight.frame.contains(NSEvent.mouseLocation) {
+            updateIcon()
+        } else {
+            uncover()
+        }
         panel.orderOut(nil)
         closedAt = Date()
         if #unavailable(macOS 26) {
@@ -172,22 +210,40 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
     }
 
-    private func revealHighlightAfterRelease(_ open: Int) {
-        let pressed = CGEventSource.buttonState(.hidSystemState, button: .left)
-        let sinceRelease = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
-        let wait = pressed ? 0.004 : systemCapsuleLag - sinceRelease
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in
-            guard let self, self.opens == open, self.highlight.isVisible else { return }
-            if pressed { return self.revealHighlightAfterRelease(open) }
-            self.revealHighlight()
+    private func cover() {
+        guard !covered, coverLink == nil else { return }
+        showHighlight()
+        if #available(macOS 26, *) {
+            let link = highlightView.displayLink(target: self, selector: #selector(highlightShown))
+            link.add(to: .main, forMode: .common)
+            coverLink = link
+        } else {
+            covered = true
         }
     }
 
-    private func revealHighlight() {
-        glass.isHidden = false
-        capsule.isHidden = false
+    @objc private func highlightShown() {
+        guard highlight.occlusionState.contains(.visible) else { return }
+        if isOpen && !panelDrawn {
+            panelDrawn = panel.occlusionState.contains(.visible)
+            return
+        }
+        stopCoverLink()
+        covered = true
+        updateIcon()
+    }
+
+    private func stopCoverLink() {
+        if #available(macOS 14, *) { (coverLink as? CADisplayLink)?.invalidate() }
+        coverLink = nil
+    }
+
+    private func uncover() {
+        covered = false
+        stopCoverLink()
         updateIcon()
         CATransaction.flush()
+        highlight.orderOut(nil)
     }
 
     private func showHighlight() {
@@ -226,7 +282,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         )
         icon.frame = highlight.contentView?.backingAlignedRect(glyph, options: .alignAllEdgesNearest) ?? glyph
         let appearances: [NSAppearance.Name] = [
-            .aqua, .vibrantDark, .accessibilityHighContrastAqua, .accessibilityHighContrastVibrantDark,
+            .vibrantLight, .vibrantDark, .accessibilityHighContrastVibrantLight, .accessibilityHighContrastVibrantDark,
         ]
         icon.appearance = NSAppearance(named: button.effectiveAppearance.bestMatch(from: appearances) ?? .aqua)
         highlight.orderFront(nil)
@@ -251,7 +307,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !panel.isVisible { open(clicked: false) }
+        if !panel.isVisible { open() }
         return false
     }
 }
