@@ -612,6 +612,15 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         .await
         .unwrap();
     assert_eq!(status["accounts"][0]["usage"]["reset_credits"], 2);
+    h.reply("at-c", Reply::Json(200, vec![], json!({"rate_limit": {}}).to_string()));
+    conflux::usage::Usage::poll(&h.app.usage, &h.app.store.get(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        h.app.usage.get(&id).reset_credits,
+        2,
+        "a usage reply without the reset count keeps the last one"
+    );
 
     let credits = |soon: &str| {
         let expires = |hours: i64| (Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
@@ -620,6 +629,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
             {"id": "soon", "status": soon, "reset_type": "codex_rate_limits", "expires_at": expires(24)},
             {"id": "other", "status": "available", "reset_type": "something_else", "expires_at": expires(12)},
             {"id": "lapsed", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(-24)},
+            {"id": "unsupported", "status": "available", "reset_type": "codex_rate_limits", "is_supported_by_plan": false, "expires_at": expires(6)},
         ]);
         let listed: Vec<_> = list
             .as_array()
@@ -650,11 +660,15 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     };
 
     h.reply("at-c", Reply::Json(200, vec![], json!({"credits": []}).to_string()));
-    h.reply("at-c", usage(100.0, 0));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
     assert!(
         consumed(&h).is_empty(),
         "an account with no reset left sends no consume call"
+    );
+    assert!(
+        h.app.usage.get(&id).is_fresh(Utc::now()),
+        "a refused reset whose usage check fails keeps the last reading, so a full account stays skipped"
     );
 
     h.reply("at-c", credits("available"));
@@ -738,13 +752,23 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
     h.reply("at-c", credits("redeemed"));
-    h.reply("at-c", usage(0.0, 0));
+    h.reply("at-c", usage(0.0, 2));
     assert_eq!(redeem(&h).await.unwrap().status(), 200);
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("reset"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), 200);
+    assert_eq!(
+        h.app.usage.get(&id).reset_credits,
+        0,
+        "after a reset the old count is not offered again, even when the next usage check fails"
+    );
 
     let asked = consumed(&h);
     assert_eq!(
         asked.len(),
-        11,
+        12,
         "a credit Codex already shows as redeemed is not asked for again"
     );
     assert!(
@@ -757,7 +781,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         keys[4..10].iter().all(|k| *k == keys[4]),
         "a 401, 403, 409, or 429 is no answer about the reset, so the key is kept"
     );
-    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[10]];
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[10], &keys[11]];
     assert!(
         fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)),
         "a refused reset is forgotten, so the next one gets a new key"

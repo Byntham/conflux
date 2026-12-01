@@ -522,7 +522,6 @@ pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -
         ResetOutcome::Busy => refused("a reset is already running on this account"),
         ResetOutcome::NoCredit => refused("this account has no banked resets"),
         ResetOutcome::NothingToReset => refused("Codex found nothing to reset on this account and kept its reset"),
-        ResetOutcome::AlreadyRedeemed => refused("Codex says this reset was already used"),
     }
 }
 

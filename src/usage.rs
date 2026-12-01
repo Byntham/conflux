@@ -17,6 +17,7 @@ pub const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(30);
 const HISTORY_KEPT: chrono::Duration = chrono::Duration::days(7);
 const HISTORY_STEP: chrono::Duration = chrono::Duration::minutes(15);
 const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
+const CODEX_APPLIES_A_RESET_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Sample {
@@ -325,7 +326,6 @@ pub enum ResetOutcome {
     Busy,
     NoCredit,
     NothingToReset,
-    AlreadyRedeemed,
 }
 
 #[derive(Clone)]
@@ -548,6 +548,9 @@ impl Usage {
         }
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
+            if body["rate_limit_reset_credits"]["available_count"].is_null() {
+                snap.reset_credits = old.reset_credits;
+            }
         }
         self.record(&e.id, snap.windows.iter(), now);
         self.snaps.write().unwrap().insert(e.id.clone(), snap);
@@ -569,13 +572,24 @@ impl Usage {
         r
     }
 
-    pub async fn redeem_codex_reset(&self, e: &AccountEntry) -> anyhow::Result<ResetOutcome> {
+    pub async fn redeem_codex_reset(self: &Arc<Self>, e: &Arc<AccountEntry>) -> anyhow::Result<ResetOutcome> {
         let slot = self.resets.lock().unwrap().entry(e.id.clone()).or_default().clone();
         let Ok(mut unanswered) = slot.try_lock_owned() else {
             return Ok(ResetOutcome::Busy);
         };
         let outcome = self.consume_reset(e, &mut unanswered).await;
-        self.invalidate(&e.id);
+        if matches!(outcome, Ok(ResetOutcome::Reset)) {
+            if let Some(s) = self.snaps.write().unwrap().get_mut(&e.id) {
+                s.reset_credits = 0;
+            }
+            let (usage, e) = (self.clone(), e.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(CODEX_APPLIES_A_RESET_WITHIN).await;
+                if let Err(err) = usage.poll(&e).await {
+                    tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
+                }
+            });
+        }
         if let Err(err) = self.poll(e).await {
             tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
         }
@@ -610,6 +624,7 @@ impl Usage {
                 .iter()
                 .filter(|c| c["status"] == "available")
                 .filter(|c| c["reset_type"].as_str().is_none_or(|t| t == "codex_rate_limits"))
+                .filter(|c| c["is_supported_by_plan"] != false)
                 .filter_map(|c| {
                     let expires = c["expires_at"].as_str().and_then(parse_reset);
                     let id = c["id"].as_str()?;
@@ -655,8 +670,7 @@ impl Usage {
             Some("reset") => ResetOutcome::Reset,
             Some("nothing_to_reset") => ResetOutcome::NothingToReset,
             Some("no_credit") => ResetOutcome::NoCredit,
-            Some("already_redeemed") if retrying => ResetOutcome::Reset,
-            Some("already_redeemed") => ResetOutcome::AlreadyRedeemed,
+            Some("already_redeemed") => ResetOutcome::Reset,
             other => anyhow::bail!("Codex answered the reset with {other:?}"),
         };
         *unanswered = None;
