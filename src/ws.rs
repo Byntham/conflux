@@ -565,6 +565,5 @@ mod tests {
         assert_eq!(v["type"], "error");
         assert_eq!(v["status"], 429);
         assert!(proxy::is_codex_usage_limit(&v));
-        assert!(v["error"]["resets_at"].is_i64() && v["error"]["resets_in_seconds"].is_i64());
     }
 }

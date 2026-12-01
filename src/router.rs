@@ -164,7 +164,7 @@ impl Router {
             let cooled_until = cooldowns.iter().map(|c| c.until).max();
             let reset = windows
                 .filter(|_| !unauthorized)
-                .and_then(|w| w.into_iter().max().max(cooled_until));
+                .and_then(|w| w.into_iter().chain(cooled_until).max());
             if let Some(r) = reset {
                 soonest = Some(soonest.map_or(r, |s| s.min(r)));
             }

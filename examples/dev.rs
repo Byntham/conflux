@@ -475,27 +475,38 @@ async fn muse_responses(State(pretend): State<Arc<Pretend>>, headers: HeaderMap)
     event_stream(vec![], &events)
 }
 
-fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
-    let known = pretend
+fn set_quota(pretend: &Pretend, name: &str, exhausted: bool, resets: DateTime<Utc>) -> bool {
+    pretend
         .quotas
         .lock()
         .unwrap()
         .get_mut(name)
         .map(|q| {
             q.exhausted = exhausted;
-            q.short_resets = Utc::now() + chrono::Duration::hours(3);
+            q.short_resets = resets;
         })
-        .is_some();
-    let (status, text) = match (known, exhausted) {
-        (false, _) => (
-            StatusCode::NOT_FOUND,
-            format!("There is no dev account named {name}.\n"),
-        ),
-        (true, true) => (
+        .is_some()
+}
+
+fn no_dev_account(name: &str) -> Response {
+    respond(
+        StatusCode::NOT_FOUND,
+        "text/plain",
+        vec![],
+        format!("There is no dev account named {name}.\n"),
+    )
+}
+
+fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
+    if !set_quota(pretend, name, exhausted, Utc::now() + chrono::Duration::hours(3)) {
+        return no_dev_account(name);
+    }
+    let (status, text) = match exhausted {
+        true => (
             StatusCode::OK,
             format!("{name} is out of quota until you restore it.\n"),
         ),
-        (true, false) => (StatusCode::OK, format!("{name} has quota again.\n")),
+        false => (StatusCode::OK, format!("{name} has quota again.\n")),
     };
     respond(status, "text/plain", vec![], text)
 }
@@ -508,19 +519,21 @@ async fn exhaust_for(
     State(pretend): State<Arc<Pretend>>,
     UrlPath((name, seconds)): UrlPath<(String, u64)>,
 ) -> Response {
-    let reset = conflux::proxy::whole_second_after(Utc::now() + Duration::from_secs(seconds));
-    let known = pretend
-        .quotas
-        .lock()
-        .unwrap()
-        .get_mut(&name)
-        .map(|q| {
-            q.exhausted = true;
-            q.short_resets = reset;
-        })
-        .is_some();
-    if !known {
-        return set_exhausted(&pretend, &name, true);
+    let Some(reset) = i64::try_from(seconds)
+        .ok()
+        .and_then(chrono::Duration::try_seconds)
+        .and_then(|d| Utc::now().checked_add_signed(d))
+        .map(conflux::proxy::whole_second_after)
+    else {
+        return respond(
+            StatusCode::BAD_REQUEST,
+            "text/plain",
+            vec![],
+            format!("{seconds} seconds is too far away.\n"),
+        );
+    };
+    if !set_quota(&pretend, &name, true, reset) {
+        return no_dev_account(&name);
     }
     let text = format!("{name} is out of quota until {reset}.\n");
     tokio::spawn(async move {

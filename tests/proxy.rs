@@ -123,8 +123,13 @@ async fn all_accounts_limited_reports_the_soonest_reset() {
                 message.contains("(reset after 0h 29m") || message.contains("(reset after 0h 30m"),
                 "{message}"
             );
+            let reset_at = message.split(" resets at ").nth(1).and_then(|r| r.split(' ').next());
             assert!(
-                message.contains("out of quota") && message.contains(" resets at 20"),
+                reset_at.is_some_and(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok()),
+                "{message}"
+            );
+            assert!(
+                message.contains("out of quota") && message.ends_with("s)."),
                 "{message}"
             );
         }
