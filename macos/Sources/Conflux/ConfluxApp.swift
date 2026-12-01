@@ -270,7 +270,10 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
         let hovering = NSMouseInRect(NSEvent.mouseLocation, rect, false)
         let sliding = CACurrentMediaTime() < statusSlideEnds
-        if isOpen || hovering && !sliding && !NSEvent.modifierFlags.contains(.command) {
+        let barHidden = hovering && !isOpen && !menuBarShown
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(hoverChanged), object: nil)
+        if barHidden { perform(#selector(hoverChanged), with: nil, afterDelay: 0.1) }
+        if isOpen || hovering && !sliding && !barHidden && !NSEvent.modifierFlags.contains(.command) {
             cover()
         } else {
             uncover()
@@ -356,6 +359,21 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         let centering = menuBarTop < screen.frame.maxY ? min(max(offCenter, -1), 1) : 0
         let rect = anchor.convertToScreen(button.convert(part(button), to: nil)).offsetBy(dx: 0, dy: centering)
         return screen.frame.intersects(rect) ? rect : nil
+    }
+
+    private var menuBarShown: Bool {
+        guard let anchor = item.button?.window,
+              let display = anchor.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        else { return false }
+        let top = CGDisplayBounds(display).minY
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { window in
+            guard window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)),
+                  let bounds = (window[kCGWindowBounds as String] as? NSDictionary)
+                      .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) })
+            else { return false }
+            return bounds.minY == top && bounds.minX <= anchor.frame.midX && anchor.frame.midX <= bounds.maxX
+        }
     }
 
     private var highlightRect: CGRect? {
