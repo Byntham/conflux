@@ -308,7 +308,7 @@ async fn a_second_handshake_401_after_a_refresh_moves_to_the_next_account() {
 }
 
 #[tokio::test]
-async fn quota_error_mid_socket_says_when_to_resume_then_closes() {
+async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     async fn finish_turn(ws: &mut Client) {
         ws.send(create("m")).await.unwrap();
         while next_json(ws).await.unwrap()["type"] != "response.completed" {}
@@ -359,13 +359,10 @@ async fn quota_error_mid_socket_says_when_to_resume_then_closes() {
     h.ws_script(first, WsScript::QuotaMidStream);
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
-    let err = next_json(&mut ws).await.unwrap();
-    let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
     assert!(
-        (0..=2).contains(&resets_in),
-        "another account has room, so resume now: {err}"
+        next_json(&mut ws).await.is_none(),
+        "another account has room, so the socket closes and Codex retries"
     );
-    assert!(next_json(&mut ws).await.is_none());
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     next_json(&mut ws).await.unwrap();
