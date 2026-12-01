@@ -423,7 +423,10 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
             let err = next_json(&mut ws).await.unwrap();
             assert_eq!(err["status"], 429, "a started turn ends instead of replaying: {err}");
             let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
-            let expected = if room { 0..=2 } else { 290..=301 };
+            if room {
+                assert_eq!(err["error"]["type"], "usage_limit_reached", "{err}");
+            }
+            let expected = if room { 59..=61 } else { 290..=301 };
             assert!(expected.contains(&resets_in), "room {room}: {err}");
             let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
             assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)), "{closed:?}");
@@ -443,6 +446,18 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
         "with no known reset a started turn still ends: {err}"
     );
     assert!(err["error"].get("resets_at").is_none(), "{err}");
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    h.ws_script("at-c", WsScript::QuotaWithFullWindow);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "codex.rate_limits");
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["error"]["message"], "limit",
+        "with no known reset and nothing streamed the upstream frame passes through"
+    );
 }
 
 #[tokio::test]

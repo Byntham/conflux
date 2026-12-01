@@ -34,6 +34,7 @@ pub enum WsScript {
     QuotaAfterError,
     QuotaAfterInterrupt,
     QuotaAfterFullWindow,
+    QuotaWithFullWindow,
     SlowTurn,
     FailedTurn,
     ErroredTurn,
@@ -177,6 +178,10 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                     json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {
                         "code": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600
                     }}}),
+                ],
+                WsScript::QuotaWithFullWindow => vec![
+                    json!({"type": "codex.rate_limits", "rate_limits": {"primary": {"used_percent": 100, "window_minutes": 300}}}),
+                    json!({"type": "error", "error": {"type": "usage_limit_reached", "message": "limit"}}),
                 ],
                 WsScript::QuotaAfterFullWindow => vec![
                     json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),

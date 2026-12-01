@@ -412,8 +412,8 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                         (Ok(_), true) => own(error_frame(
                             429,
                             "usage_limit_reached",
-                            "conflux: this codex account ran out of quota. Another account has room, so try again now.",
-                            Some(proxy::pool_reset(Utc::now())),
+                            "conflux: this codex account ran out of quota. Another account has room, so try again in a minute.",
+                            Some(proxy::pool_reset(Utc::now() + chrono::Duration::minutes(1))),
                         )),
                         (Err(why @ NoAccount::AllLimited(Some(_))), _) => own(no_account_frame(why)),
                         (Err(_), true) => own(no_account_frame(NoAccount::AllLimited(None))),
