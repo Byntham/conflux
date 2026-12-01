@@ -138,6 +138,9 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
                 NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { _ in moved() },
                 NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { moved(); return $0 },
             ].compactMap { $0 }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(hoverChanged), name: NSWindow.didMoveNotification, object: item.button?.window
+            )
         }
         updateIcon()
         appearanceChange = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -153,9 +156,6 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         )
         NotificationCenter.default.addObserver(
             self, selector: #selector(updateIcon), name: NSWindow.didChangeOcclusionStateNotification, object: highlight
-        )
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(hoverChanged), name: NSWindow.didMoveNotification, object: item.button?.window
         )
     }
 
@@ -231,15 +231,14 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 
     private func pointerMoved() {
         let pointer = NSEvent.mouseLocation
-        guard let anchor = item.button?.window, pointer.y >= anchor.frame.minY, !highlight.isVisible,
-              !NSEvent.modifierFlags.contains(.command), let rect = clickRect, NSMouseInRect(pointer, rect, false)
-        else { return }
-        hoverChanged()
+        guard !isOpen, let anchor = item.button?.window, pointer.y >= anchor.frame.minY, let rect = clickRect else { return }
+        let hovered = highlight.isVisible || !commandWatch.isEmpty
+        if NSMouseInRect(pointer, rect, false) != hovered { hoverChanged() }
     }
 
     private func watchCommand(_ watch: Bool) {
         if watch, commandWatch.isEmpty {
-            let changed: () -> Void = { [weak self] in Task { @MainActor in self?.hoverChanged() } }
+            let changed: () -> Void = { [weak self] in MainActor.assumeIsolated { self?.hoverChanged() } }
             commandWatch = [
                 NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { _ in changed() },
                 NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { changed(); return $0 },
@@ -357,9 +356,9 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         highlight.ignoresMouseEvents = true
         showHighlight()
         DispatchQueue.main.async { [self] in
-            highlight.orderOut(nil)
             highlight.alphaValue = 1
             highlight.ignoresMouseEvents = false
+            hoverChanged()
         }
     }
 
