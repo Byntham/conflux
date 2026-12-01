@@ -135,6 +135,19 @@ fn no_account_frame(why: NoAccount) -> String {
     }
 }
 
+fn resume_frame(app: &App, route: &RouteRequest, spent: &AccountEntry) -> Option<String> {
+    match app.router.pick(route, &HashSet::from([spent.id.clone()])) {
+        Ok(_) => Some(error_frame(
+            429,
+            "usage_limit_reached",
+            "conflux: this codex account ran out of quota. Another account has room, so try again now.",
+            Some(proxy::pool_reset(Utc::now())),
+        )),
+        Err(why @ NoAccount::AllLimited(Some(_))) => Some(no_account_frame(why)),
+        Err(_) => None,
+    }
+}
+
 async fn close_with(client: &mut WebSocket, text: String) {
     let _ = client.send(ClientMsg::Text(text.into())).await;
     let _ = client.send(ClientMsg::Close(None)).await;
@@ -397,7 +410,14 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     turns.upstream_sent(t.as_str());
                 }
                 let closing = matches!(msg, UpstreamMsg::Close(_));
-                let Some(out) = to_client(msg) else { continue };
+                let resume = quota_hit.then(|| resume_frame(&app, &route, &account)).flatten();
+                let out = match resume {
+                    Some(frame) => ClientMsg::Text(frame.into()),
+                    None => match to_client(msg) {
+                        Some(out) => out,
+                        None => continue,
+                    },
+                };
                 if client.send(out).await.is_err() || closing {
                     break;
                 }
