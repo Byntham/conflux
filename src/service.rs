@@ -273,7 +273,10 @@ pub fn install() -> Result<String> {
         }
         windows_stop_service();
         windows_start(&exe)?;
-        Ok("a startup entry that runs conflux and its tray app when you sign in".to_string())
+        Ok(format!(
+            "a startup entry that runs conflux and its tray app when you sign in (logs in {})",
+            crate::config::Paths::from_env()?.log_file().display()
+        ))
     } else if cfg!(target_os = "macos") {
         let log = home()?.join("Library/Logs/conflux.log");
         launchd_load(LAUNCHD_LABEL, &launchd_plist(&exe, &log))?;

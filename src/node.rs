@@ -666,6 +666,7 @@ pub async fn serve(cfg: Config, paths: Paths) -> Result<()> {
     if let Some(takeover) = takeover {
         takeover.ready(None, |_| {}).await?;
     }
+    node.lifecycle.restart_if_hung(addr);
     node.resume_move().await?;
     let control = tokio::spawn(node.clone().run_control());
     update::remove_old_binaries(&exe);

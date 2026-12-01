@@ -580,6 +580,7 @@ pub async fn serve(cfg: Config, paths: Paths, ep: Endpoints) -> Result<()> {
             .ready(Some(app.lifecycle.in_flight()), move |change| app.import_later(&change))
             .await?;
     }
+    lifecycle.restart_if_hung(addr);
     update::remove_old_binaries(&exe);
     lifecycle.drain_started().await;
     tracing::info!("a newer conflux took over; finishing the requests already running");
