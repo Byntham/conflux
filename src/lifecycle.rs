@@ -19,6 +19,10 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DRAIN_LIMIT: Duration = Duration::from_secs(60 * 60);
 const DRAIN_POLL: Duration = Duration::from_millis(100);
+const PROBE_EVERY: Duration = Duration::from_secs(20);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const MISSES_BEFORE_RESTART: u32 = 3;
+const LOG_BEFORE_EXIT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize)]
 struct Invitation {
@@ -81,6 +85,36 @@ impl Lifecycle {
             }
             tokio::time::sleep(DRAIN_POLL).await;
         }
+    }
+
+    pub fn restart_if_hung(self: &Arc<Self>, addr: SocketAddr) {
+        let lifecycle = self.clone();
+        let watching = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
+            if lifecycle.hung(addr, PROBE_EVERY, PROBE_TIMEOUT) {
+                let (logged, written) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    tracing::error!(%addr, "this conflux stopped answering requests; restarting it");
+                    let _ = logged.send(());
+                });
+                let _ = written.recv_timeout(LOG_BEFORE_EXIT);
+                std::process::exit(1);
+            }
+        });
+        if let Err(e) = watching {
+            tracing::warn!("could not start the watchdog: {e}");
+        }
+    }
+
+    fn hung(&self, addr: SocketAddr, every: Duration, timeout: Duration) -> bool {
+        let mut misses = 0;
+        while !self.is_draining() {
+            std::thread::sleep(every);
+            misses = if answers(addr, timeout) { 0 } else { misses + 1 };
+            if misses == MISSES_BEFORE_RESTART && !self.is_draining() {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn listen(&self, addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
@@ -274,6 +308,20 @@ impl Takeover {
     }
 }
 
+fn answers(addr: SocketAddr, timeout: Duration) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let request = format!("HEAD / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let mut reply = [0u8; 5];
+    stream.set_read_timeout(Some(timeout)).is_ok()
+        && stream.set_write_timeout(Some(timeout)).is_ok()
+        && stream.write_all(request.as_bytes()).is_ok()
+        && stream.read_exact(&mut reply).is_ok()
+        && &reply == b"HTTP/"
+}
+
 async fn send(link: &mut BufReader<TcpStream>, message: &Value) -> Result<()> {
     let mut line = message.to_string();
     line.push('\n');
@@ -344,4 +392,40 @@ unsafe fn adopt(handle: u64) -> std::net::TcpListener {
 unsafe fn adopt(handle: u64) -> std::net::TcpListener {
     use std::os::windows::io::FromRawSocket;
     unsafe { std::net::TcpListener::from_raw_socket(handle) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAST: Duration = Duration::from_millis(10);
+    const WAIT: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn a_worker_that_never_accepts_counts_as_hung() {
+        let frozen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let lifecycle = Lifecycle::default();
+        assert!(lifecycle.hung(frozen.local_addr().unwrap(), FAST, WAIT));
+    }
+
+    #[test]
+    fn a_worker_that_answers_is_left_running_until_it_drains() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let lifecycle = Arc::new(Lifecycle::default());
+        let server = {
+            let lifecycle = lifecycle.clone();
+            std::thread::spawn(move || {
+                for _ in 0..MISSES_BEFORE_RESTART * 2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let _ = stream.read(&mut [0u8; 512]);
+                    stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\n\r\n").unwrap();
+                }
+                lifecycle.begin_drain();
+            })
+        };
+        assert!(!lifecycle.hung(addr, FAST, WAIT));
+        server.join().unwrap();
+    }
 }

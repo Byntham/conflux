@@ -47,6 +47,9 @@ impl Paths {
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
     }
+    pub fn log_file(&self) -> PathBuf {
+        self.data_dir.join("conflux.log")
+    }
     pub fn accounts_dir(&self) -> PathBuf {
         self.data_dir.join("accounts")
     }
