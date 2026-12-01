@@ -393,23 +393,41 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
         "the other account frees up first: {err}"
     );
 
-    for script in [WsScript::QuotaAfterCreated, WsScript::QuotaFailedAfterCreated] {
-        let h = Harness::new().await;
-        let a = h.add(Provider::Codex, "a").await;
-        let b = h.add(Provider::Codex, "b").await;
-        let first = if a < b { "at-a" } else { "at-b" };
-        h.ws_script(first, script);
-        let mut ws = open(&h, &[]).await.unwrap();
-        ws.send(create("m")).await.unwrap();
-        assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
-        let err = next_json(&mut ws).await.unwrap();
-        assert_eq!(err["status"], 429, "a started turn ends instead of replaying: {err}");
-        let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
-        assert!(
-            (0..=2).contains(&resets_in),
-            "another account has room, so try again now: {err}"
-        );
-        assert!(next_json(&mut ws).await.is_none());
+    for script in [
+        WsScript::QuotaAfterCreated,
+        WsScript::QuotaFailedAfterCreated,
+        WsScript::QuotaAfterInterrupt,
+    ] {
+        for room in [true, false] {
+            let h = Harness::new().await;
+            let a = h.add(Provider::Codex, "a").await;
+            let b = h.add(Provider::Codex, "b").await;
+            let (first, other) = if a < b { ("at-a", b) } else { ("at-b", a) };
+            if !room {
+                h.app.router.cool(
+                    &other,
+                    conflux::router::ACCOUNT,
+                    Utc::now() + chrono::Duration::seconds(300),
+                    "Codex usage limit",
+                );
+            }
+            h.ws_script(first, script);
+            let mut ws = open(&h, &[]).await.unwrap();
+            ws.send(create("m")).await.unwrap();
+            assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+            if matches!(script, WsScript::QuotaAfterInterrupt) {
+                ws.send(Message::Text(json!({"type": "response.interrupt"}).to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let err = next_json(&mut ws).await.unwrap();
+            assert_eq!(err["status"], 429, "a started turn ends instead of replaying: {err}");
+            let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+            let expected = if room { 0..=2 } else { 290..=301 };
+            assert!(expected.contains(&resets_in), "room {room}: {err}");
+            let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+            assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)), "{closed:?}");
+        }
     }
 }
 

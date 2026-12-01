@@ -54,12 +54,15 @@ struct FrameKind<'a> {
 
 #[derive(Default, Deserialize)]
 struct FrameFields {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     model: Option<Value>,
     prompt_cache_key: Option<Value>,
     response: Option<Value>,
 }
 
 struct FrameRoute {
+    creates: bool,
     model: Option<String>,
     cache_key: Option<String>,
 }
@@ -73,6 +76,7 @@ fn frame_route(frame: &[u8]) -> FrameRoute {
             .map(str::to_string)
     };
     FrameRoute {
+        creates: f.kind.as_deref() == Some("response.create"),
         model: field(&f.model, "model"),
         cache_key: field(&f.prompt_cache_key, "prompt_cache_key"),
     }
@@ -373,8 +377,10 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 };
                 if let Some(frame) = frame {
                     turn.started.set(Instant::now());
-                    turn.streamed.set(false);
                     let next = frame_route(frame);
+                    if next.creates {
+                        turn.streamed.set(false);
+                    }
                     if let Some(model) = next.model {
                         route.model = Some(model);
                     }
@@ -400,7 +406,9 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 }
                 if quota_hit {
                     let streamed = turn.streamed.get();
-                    let out = match app.router.pick(&route, &HashSet::from([account.id.clone()])) {
+                    let mut skip = tried.clone();
+                    skip.insert(account.id.clone());
+                    let out = match app.router.pick(&route, &skip) {
                         Ok(_) if !streamed => None,
                         Ok(_) => Some(ClientMsg::Text(
                             error_frame(
@@ -411,10 +419,17 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                             )
                             .into(),
                         )),
-                        Err(why) if streamed || matches!(why, NoAccount::AllLimited(Some(_))) => {
-                            Some(ClientMsg::Text(no_account_frame(why).into()))
+                        Err(why) => {
+                            let soonest = match why {
+                                NoAccount::AllLimited(soonest) => soonest,
+                                NoAccount::NoneConfigured => None,
+                            };
+                            if streamed || soonest.is_some() {
+                                Some(ClientMsg::Text(no_account_frame(NoAccount::AllLimited(soonest)).into()))
+                            } else {
+                                to_client(msg)
+                            }
                         }
-                        Err(_) => to_client(msg),
                     };
                     if let Some(out) = out {
                         let _ = client.send(out).await;
