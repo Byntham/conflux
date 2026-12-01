@@ -36,6 +36,8 @@ STATUS is `ok`, or one or more of these:
 - `cooling <scope> until <time>`. The account hit a limit, and conflux skips it until that time. The scope is `account` for the whole account, or `model:<name>` for one model.
 - `overage allowed`. You turned on paid extra usage with `conflux overage`.
 
+A Codex account with banked resets also shows how many, such as `ok, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
+
 On a machine that is waiting to be linked, `status` says so and tells you how to link it.
 
 On the hub's owner's machines, `status` also lists machines that wait for your approval. See [`conflux guest`](#conflux-guest-approvedenyremove-machine). On a guest machine, it says whether the hub's owner has approved it yet.
@@ -53,6 +55,12 @@ The browser does not have to be on the hub or on the machine where you run the c
 ### `conflux usage <account>`
 
 Asks the provider for the account's current usage, then prints it in the same table as `status`. Use it when `status` shows old numbers.
+
+### `conflux reset <account>`
+
+Uses one of a Codex account's banked resets now. Codex refills the account's 5-hour and weekly windows. conflux uses the reset that expires first. A used reset cannot be given back. `status` shows how many resets each account has banked, and the dashboard offers the same action in the account's menu.
+
+conflux never uses a reset on its own.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 

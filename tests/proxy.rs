@@ -613,23 +613,47 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         .unwrap();
     assert_eq!(status["accounts"][0]["usage"]["reset_credits"], 2);
 
-    let credits = |available: &[(&str, i64)]| {
-        let mut list: Vec<_> = available
-            .iter()
-            .map(|(id, days)| {
-                let expires = (Utc::now() + chrono::Duration::days(*days)).to_rfc3339();
-                json!({"id": id, "status": "available", "expires_at": expires})
-            })
-            .collect();
-        list.push(json!({"id": "spent", "status": "redeemed", "expires_at": Utc::now().to_rfc3339()}));
-        Reply::Json(200, vec![], json!({"credits": list}).to_string())
+    let credits = |soon: &str| {
+        let expires = |hours: i64| (Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
+        let list = json!([
+            {"id": "later", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(480)},
+            {"id": "soon", "status": soon, "reset_type": "codex_rate_limits", "expires_at": expires(24)},
+            {"id": "other", "status": "available", "reset_type": "something_else", "expires_at": expires(12)},
+            {"id": "lapsed", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(-24)},
+        ]);
+        Reply::Json(200, vec![], json!({ "credits": list }).to_string())
     };
-    let answer = |code: &str| Reply::Json(200, vec![], json!({"code": code}).to_string());
+    let answer = |code: &str| Reply::Json(200, vec![], json!({ "code": code }).to_string());
+    let consumed = |h: &Harness| -> Vec<serde_json::Value> {
+        let headers = h.fake.http_headers.lock().unwrap().clone();
+        let hits = h.fake.hits.lock().unwrap().clone();
+        assert!(
+            hits.iter()
+                .zip(&headers)
+                .filter(|((path, _), _)| path.ends_with("/consume"))
+                .all(|((_, token), headers)| token == "at-c" && headers["chatgpt-account-id"] == "acct-c")
+        );
+        h.fake
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.ends_with("/consume"))
+            .map(|(_, body)| serde_json::from_slice(body).unwrap())
+            .collect()
+    };
 
-    h.reply("at-c", credits(&[]));
+    h.reply("at-c", Reply::Json(200, vec![], json!({"credits": []}).to_string()));
+    h.reply("at-c", usage(100.0, 0));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
-    h.reply("at-c", credits(&[("later", 20), ("soon", 1)]));
+    assert!(
+        consumed(&h).is_empty(),
+        "an account with no reset left sends no consume call"
+    );
+
+    h.reply("at-c", credits("available"));
     h.reply("at-c", answer("nothing_to_reset"));
+    h.reply("at-c", usage(100.0, 2));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
     assert_eq!(
         h.app.router.cooldowns(&id).len(),
@@ -637,44 +661,43 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         "a refused reset leaves the cooldown"
     );
 
-    h.reply("at-c", credits(&[("later", 20), ("soon", 1)]));
-    h.reply("at-c", answer("reset"));
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("already_redeemed"));
     h.reply("at-c", usage(0.0, 1));
     let r = redeem(&h).await.unwrap();
-    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.status(),
+        200,
+        "a retry with the same key that Codex already applied is the same reset"
+    );
     let view: serde_json::Value = r.json().await.unwrap();
     assert_eq!(view["usage"]["reset_credits"], 1);
     assert_eq!(view["usage"]["windows"][0]["used_pct"], 0.0);
     assert!(h.app.router.cooldowns(&id).is_empty());
-    let consumed: Vec<_> = h
-        .fake
-        .hits
-        .lock()
-        .unwrap()
-        .iter()
-        .zip(h.fake.http_headers.lock().unwrap().iter())
-        .filter(|((path, _), _)| path == "/backend-api/wham/rate-limit-reset-credits/consume")
-        .map(|((_, token), headers)| (token.clone(), headers["chatgpt-account-id"].clone()))
-        .collect();
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    h.reply("at-c", credits("redeemed"));
+    h.reply("at-c", usage(0.0, 0));
+    assert_eq!(redeem(&h).await.unwrap().status(), 200);
+
+    let asked = consumed(&h);
     assert_eq!(
-        consumed,
-        vec![("at-c".to_string(), "acct-c".parse().unwrap()); 2],
-        "an account with no reset left sends no consume call"
+        asked.len(),
+        4,
+        "a credit Codex already shows as redeemed is not asked for again"
     );
-    let asked: Vec<serde_json::Value> = h
-        .fake
-        .bodies
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(path, _)| path == "/backend-api/wham/rate-limit-reset-credits/consume")
-        .map(|(_, body)| serde_json::from_slice(body).unwrap())
-        .collect();
     assert!(
         asked.iter().all(|b| b["credit_id"] == "soon"),
-        "the reset that expires first goes first"
+        "the live reset that expires first goes first"
     );
-    assert_ne!(asked[0]["redeem_request_id"], asked[1]["redeem_request_id"]);
+    let keys: Vec<_> = asked.iter().map(|b| b["redeem_request_id"].clone()).collect();
+    assert_eq!(keys[1], keys[2], "a retry after no answer reuses its key");
+    assert!(keys[0] != keys[1] && keys[1] != keys[3]);
 
     let claude = h.add(Provider::Claude, "a").await;
     let r = h

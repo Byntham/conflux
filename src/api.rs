@@ -516,25 +516,22 @@ pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -
             "only Codex accounts have banked resets".into(),
         ));
     }
-    let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
-    match app.usage.redeem_codex_reset(&e).await?.as_str() {
-        "reset" => {}
-        "no_credit" => return refused("this account has no banked resets"),
-        "nothing_to_reset" => return refused("Codex found nothing to reset on this account and kept its reset"),
-        "already_redeemed" => return refused("Codex says this reset was already used"),
-        other => {
-            return Err(ApiError(
-                StatusCode::BAD_GATEWAY,
-                format!("Codex answered the reset with {other}"),
-            ));
-        }
-    }
-    app.router.clear(&id);
+    let code = app.usage.redeem_codex_reset(&e).await?;
     app.usage.invalidate(&id);
     if let Err(err) = app.usage.poll(&e).await {
         tracing::warn!(account = %id, "usage poll after a banked reset failed: {err}");
     }
-    Ok(Json(account_view(&app, &e)))
+    let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
+    match code.as_str() {
+        "reset" => Ok(Json(account_view(&app, &e))),
+        "no_credit" => refused("this account has no banked resets"),
+        "nothing_to_reset" => refused("Codex found nothing to reset on this account and kept its reset"),
+        "already_redeemed" => refused("Codex says this reset was already used"),
+        other => Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            format!("Codex answered the reset with {other}"),
+        )),
+    }
 }
 
 fn find_guest(app: &App, name: &str) -> ApiResult<(String, Guest)> {

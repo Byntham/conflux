@@ -881,6 +881,11 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         ),
         (Method::POST, "/conflux/api/update/check".into(), json!({})),
         (
+            Method::POST,
+            format!("/conflux/api/accounts/{account}/reset"),
+            json!({}),
+        ),
+        (
             Method::PATCH,
             "/conflux/api/machines/owner-box".into(),
             json!({ "routing": false }),

@@ -298,7 +298,7 @@ async fn codex_answer(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     let resp = req.send().await?;
     let status = resp.status();
     if !status.is_success() {
-        anyhow::bail!("Codex answered the reset request with HTTP {status}");
+        anyhow::bail!("Codex answered with HTTP {status}");
     }
     Ok(resp.json().await?)
 }
@@ -315,8 +315,15 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
+    unanswered_resets: Mutex<HashMap<String, UnansweredReset>>,
     http: reqwest::Client,
     ep: Endpoints,
+}
+
+#[derive(Clone)]
+struct UnansweredReset {
+    credit_id: String,
+    request_id: String,
 }
 
 impl Usage {
@@ -340,6 +347,7 @@ impl Usage {
                 })
             }),
             paused: AtomicBool::new(false),
+            unanswered_resets: Mutex::default(),
             http,
             ep,
         }
@@ -554,30 +562,57 @@ impl Usage {
 
     pub async fn redeem_codex_reset(&self, e: &AccountEntry) -> anyhow::Result<String> {
         let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
-        let soonest = listed["credits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| c["status"] == "available")
-            .min_by_key(|c| {
-                c["expires_at"]
-                    .as_str()
-                    .and_then(parse_reset)
-                    .unwrap_or(DateTime::<Utc>::MAX_UTC)
-            })
-            .and_then(|c| c["id"].as_str());
-        let Some(credit_id) = soonest else {
+        let credits = listed["credits"].as_array().cloned().unwrap_or_default();
+        let status_of = |id: &str| credits.iter().find(|c| c["id"] == id).map(|c| c["status"].clone());
+        let unanswered = self.unanswered_resets.lock().unwrap().get(&e.id).cloned();
+        let retry = match unanswered {
+            Some(u) if status_of(&u.credit_id) == Some(json!("redeemed")) => {
+                self.unanswered_resets.lock().unwrap().remove(&e.id);
+                return Ok("reset".into());
+            }
+            Some(u) if status_of(&u.credit_id).is_some() => Some(u),
+            _ => None,
+        };
+        let now = Utc::now();
+        let soonest = || {
+            credits
+                .iter()
+                .filter(|c| c["status"] == "available")
+                .filter(|c| c["reset_type"].as_str().is_none_or(|t| t == "codex_rate_limits"))
+                .filter_map(|c| {
+                    let expires = c["expires_at"].as_str().and_then(parse_reset);
+                    let id = c["id"].as_str()?;
+                    expires
+                        .is_none_or(|t| t > now)
+                        .then(|| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), id))
+                })
+                .min()
+                .map(|(_, id)| UnansweredReset {
+                    credit_id: id.to_string(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                })
+        };
+        let retrying = retry.is_some();
+        let Some(attempt) = retry.or_else(soonest) else {
             return Ok("no_credit".into());
         };
+        self.unanswered_resets
+            .lock()
+            .unwrap()
+            .insert(e.id.clone(), attempt.clone());
         let done = codex_answer(
             self.codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
-                .json(&json!({ "redeem_request_id": uuid::Uuid::new_v4().to_string(), "credit_id": credit_id })),
+                .json(&json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.credit_id })),
         )
         .await?;
-        done["code"]
+        let code = done["code"]
             .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| anyhow::anyhow!("Codex answered the reset without a result code"))
+            .ok_or_else(|| anyhow::anyhow!("Codex answered the reset without a result code"))?;
+        self.unanswered_resets.lock().unwrap().remove(&e.id);
+        Ok(match code {
+            "already_redeemed" if retrying => "reset".into(),
+            other => other.into(),
+        })
     }
 
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {
