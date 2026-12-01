@@ -308,7 +308,7 @@ async fn a_second_handshake_401_after_a_refresh_moves_to_the_next_account() {
 }
 
 #[tokio::test]
-async fn quota_error_mid_socket_is_forwarded_then_closed() {
+async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     async fn finish_turn(ws: &mut Client) {
         ws.send(create("m")).await.unwrap();
         while next_json(ws).await.unwrap()["type"] != "response.completed" {}
@@ -339,6 +339,8 @@ async fn quota_error_mid_socket_is_forwarded_then_closed() {
     ws.send(create("m")).await.unwrap();
     let err = next_json(&mut ws).await.unwrap();
     assert_eq!(err["error"]["type"], "usage_limit_reached");
+    let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+    assert!((590..=601).contains(&resets_in), "{err}");
     assert!(
         next_json(&mut ws).await.is_none(),
         "socket closes after the quota error"
@@ -348,6 +350,111 @@ async fn quota_error_mid_socket_is_forwarded_then_closed() {
     assert!(
         matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)),
         "an idle socket on the same account closes too"
+    );
+
+    let h = Harness::new().await;
+    let a = h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+    h.ws_script(first, WsScript::QuotaAfterError);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert_eq!(next_json(&mut ws).await.unwrap()["status"], 500);
+    ws.send(create("m")).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(
+        matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)),
+        "another account has room, so the socket closes and Codex retries: {closed:?}"
+    );
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    next_json(&mut ws).await.unwrap();
+    next_json(&mut ws).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
+
+    let h = Harness::new().await;
+    let a = h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let (first, sooner) = if a < b { ("at-a", b) } else { ("at-b", a) };
+    h.app.router.cool(
+        &sooner,
+        conflux::router::ACCOUNT,
+        Utc::now() + chrono::Duration::seconds(300),
+        "Codex usage limit",
+    );
+    h.ws_script(first, WsScript::QuotaMidStream);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    let err = next_json(&mut ws).await.unwrap();
+    let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+    assert!(
+        (290..=301).contains(&resets_in),
+        "the other account frees up first: {err}"
+    );
+
+    for script in [
+        WsScript::QuotaAfterCreated,
+        WsScript::QuotaFailedAfterCreated,
+        WsScript::QuotaAfterInterrupt,
+    ] {
+        for room in [true, false] {
+            let h = Harness::new().await;
+            let a = h.add(Provider::Codex, "a").await;
+            let b = h.add(Provider::Codex, "b").await;
+            let (first, other) = if a < b { ("at-a", b) } else { ("at-b", a) };
+            if !room {
+                h.app.router.cool(
+                    &other,
+                    conflux::router::ACCOUNT,
+                    Utc::now() + chrono::Duration::seconds(300),
+                    "Codex usage limit",
+                );
+            }
+            h.ws_script(first, script);
+            let mut ws = open(&h, &[]).await.unwrap();
+            ws.send(create("m")).await.unwrap();
+            assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+            if matches!(script, WsScript::QuotaAfterInterrupt) {
+                ws.send(Message::Text(json!({"type": "response.interrupt"}).to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let err = next_json(&mut ws).await.unwrap();
+            assert_eq!(err["status"], 429, "a started turn ends instead of replaying: {err}");
+            let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+            assert_eq!(err["error"]["type"], "usage_limit_reached", "{err}");
+            let expected = if room { 50..=61 } else { 290..=301 };
+            assert!(expected.contains(&resets_in), "room {room}: {err}");
+            let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+            assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)), "{closed:?}");
+        }
+    }
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    h.ws_script("at-c", WsScript::QuotaAfterFullWindow);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "codex.rate_limits");
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["status"], 429,
+        "with no known reset a started turn still ends: {err}"
+    );
+    assert!(err["error"].get("resets_at").is_none(), "{err}");
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    h.ws_script("at-c", WsScript::QuotaWithFullWindow);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "codex.rate_limits");
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["error"]["message"], "limit",
+        "with no known reset and nothing streamed the upstream frame passes through"
     );
 }
 

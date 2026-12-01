@@ -29,6 +29,12 @@ pub enum Reply {
 pub enum WsScript {
     Normal,
     QuotaMidStream,
+    QuotaAfterCreated,
+    QuotaFailedAfterCreated,
+    QuotaAfterError,
+    QuotaAfterInterrupt,
+    QuotaAfterFullWindow,
+    QuotaWithFullWindow,
     SlowTurn,
     FailedTurn,
     ErroredTurn,
@@ -167,6 +173,45 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                     "type": "error", "status": 429,
                     "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
                 })],
+                WsScript::QuotaFailedAfterCreated => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
+                    json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {
+                        "code": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600
+                    }}}),
+                ],
+                WsScript::QuotaWithFullWindow => vec![
+                    json!({"type": "codex.rate_limits", "rate_limits": {"primary": {"used_percent": 100, "window_minutes": 300}}}),
+                    json!({"type": "error", "error": {"type": "usage_limit_reached", "message": "limit"}}),
+                ],
+                WsScript::QuotaAfterFullWindow => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
+                    json!({"type": "codex.rate_limits", "rate_limits": {"primary": {"used_percent": 100, "window_minutes": 300}}}),
+                    json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {
+                        "code": "usage_limit_reached", "message": "limit"
+                    }}}),
+                ],
+                WsScript::QuotaAfterInterrupt if n == 1 => {
+                    vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}})]
+                }
+                WsScript::QuotaAfterInterrupt => vec![json!({
+                    "type": "error", "status": 429,
+                    "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
+                })],
+                WsScript::QuotaAfterError if n == 1 => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),
+                    json!({"type": "error", "status": 500, "error": {"type": "server_error", "message": "boom"}}),
+                ],
+                WsScript::QuotaAfterError => vec![json!({
+                    "type": "error", "status": 429,
+                    "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
+                })],
+                WsScript::QuotaAfterCreated => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
+                    json!({
+                        "type": "error", "status": 429,
+                        "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
+                    }),
+                ],
                 WsScript::CutTurn => vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}})],
                 WsScript::ErroredTurn if n == 1 => vec![
                     json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),

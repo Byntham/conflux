@@ -54,12 +54,15 @@ struct FrameKind<'a> {
 
 #[derive(Default, Deserialize)]
 struct FrameFields {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     model: Option<Value>,
     prompt_cache_key: Option<Value>,
     response: Option<Value>,
 }
 
 struct FrameRoute {
+    creates: bool,
     model: Option<String>,
     cache_key: Option<String>,
 }
@@ -73,6 +76,7 @@ fn frame_route(frame: &[u8]) -> FrameRoute {
             .map(str::to_string)
     };
     FrameRoute {
+        creates: f.kind.as_deref() == Some("response.create"),
         model: field(&f.model, "model"),
         cache_key: field(&f.prompt_cache_key, "prompt_cache_key"),
     }
@@ -322,6 +326,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         machine: proxy::machine_name(&app, &headers),
         started: Cell::new(started),
         record: Cell::new(None),
+        streamed: Cell::new(false),
     };
     let (mut up_tx, mut up_rx) = upstream.split();
     if up_tx.send(UpstreamMsg::Text(first.into())).await.is_err() {
@@ -373,6 +378,9 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 if let Some(frame) = frame {
                     turn.started.set(Instant::now());
                     let next = frame_route(frame);
+                    if next.creates {
+                        turn.streamed.set(false);
+                    }
                     if let Some(model) = next.model {
                         route.model = Some(model);
                     }
@@ -396,14 +404,31 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     quota_hit = inspect_event(&app, &account, &route, &turn, t.as_str());
                     turns.upstream_sent(t.as_str());
                 }
+                if quota_hit {
+                    let own = |frame: String| Some(ClientMsg::Text(frame.into()));
+                    let spent = HashSet::from([account.id.clone()]);
+                    let out = match (app.router.pick(&route, &spent), turn.streamed.get()) {
+                        (Ok(_), false) => None,
+                        (Ok(_), true) => own(error_frame(
+                            429,
+                            "usage_limit_reached",
+                            "conflux: this codex account ran out of quota. Another account has room, so try again in a minute.",
+                            Some(proxy::pool_reset(Utc::now() + chrono::Duration::minutes(1))),
+                        )),
+                        (Err(why @ NoAccount::AllLimited(Some(_))), _) => own(no_account_frame(why)),
+                        (Err(_), true) => own(no_account_frame(NoAccount::AllLimited(None))),
+                        (Err(_), false) => to_client(msg),
+                    };
+                    if let Some(out) = out {
+                        let _ = client.send(out).await;
+                    }
+                    let _ = client.send(ClientMsg::Close(None)).await;
+                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
+                    break;
+                }
                 let closing = matches!(msg, UpstreamMsg::Close(_));
                 let Some(out) = to_client(msg) else { continue };
                 if client.send(out).await.is_err() || closing {
-                    break;
-                }
-                if quota_hit {
-                    let _ = client.send(ClientMsg::Close(None)).await;
-                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
                     break;
                 }
             }
@@ -457,6 +482,7 @@ struct Turn {
     machine: String,
     started: Cell<Instant>,
     record: Cell<Option<RequestRecord>>,
+    streamed: Cell<bool>,
 }
 
 fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: &Turn, text: &str) -> bool {
@@ -478,6 +504,7 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
     }
     match kind {
         Some("response.created") => {
+            turn.streamed.set(true);
             let record = proxy::log_attempt(
                 app,
                 Provider::Codex,
