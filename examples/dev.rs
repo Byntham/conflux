@@ -481,7 +481,10 @@ fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
         .lock()
         .unwrap()
         .get_mut(name)
-        .map(|q| q.exhausted = exhausted)
+        .map(|q| {
+            q.exhausted = exhausted;
+            q.short_resets = Utc::now() + chrono::Duration::hours(3);
+        })
         .is_some();
     let (status, text) = match (known, exhausted) {
         (false, _) => (
@@ -499,6 +502,37 @@ fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
 
 async fn exhaust(State(pretend): State<Arc<Pretend>>, UrlPath(name): UrlPath<String>) -> Response {
     set_exhausted(&pretend, &name, true)
+}
+
+async fn exhaust_for(
+    State(pretend): State<Arc<Pretend>>,
+    UrlPath((name, seconds)): UrlPath<(String, u64)>,
+) -> Response {
+    let reset = conflux::proxy::whole_second_after(Utc::now() + Duration::from_secs(seconds));
+    let known = pretend
+        .quotas
+        .lock()
+        .unwrap()
+        .get_mut(&name)
+        .map(|q| {
+            q.exhausted = true;
+            q.short_resets = reset;
+        })
+        .is_some();
+    if !known {
+        return set_exhausted(&pretend, &name, true);
+    }
+    let text = format!("{name} is out of quota until {reset}.\n");
+    tokio::spawn(async move {
+        tokio::time::sleep((reset - Utc::now()).to_std().unwrap_or_default()).await;
+        if let Some(q) = pretend.quotas.lock().unwrap().get_mut(&name)
+            && q.short_resets == reset
+        {
+            q.exhausted = false;
+            q.short_resets = Utc::now() + chrono::Duration::hours(3);
+        }
+    });
+    respond(StatusCode::OK, "text/plain", vec![], text)
 }
 
 async fn restore(State(pretend): State<Arc<Pretend>>, UrlPath(name): UrlPath<String>) -> Response {
@@ -546,6 +580,7 @@ async fn start_provider() -> Result<String> {
         .route("/meta/v1/responses", post(muse_responses))
         .route("/meta/muse-code/key", post(muse_key))
         .route("/dev/exhaust/{name}", post(exhaust))
+        .route("/dev/exhaust/{name}/{seconds}", post(exhaust_for))
         .route("/dev/restore/{name}", post(restore))
         .route("/dev/release/{version}", post(offer_release))
         .route("/releases/latest", get(latest_release))
@@ -839,6 +874,8 @@ async fn main() -> Result<()> {
             println!("Use up an account's quota, then give it back:");
             println!("  curl -X POST {base}/dev/exhaust/dev-a");
             println!("  curl -X POST {base}/dev/restore/dev-a");
+            println!("Use it up until it resets in 120 seconds:");
+            println!("  curl -X POST {base}/dev/exhaust/dev-a/120");
             println!("Offer a newer release, so the machines show an update:");
             println!("  curl -X POST {base}/dev/release/9.9.9");
         }

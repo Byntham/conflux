@@ -11,10 +11,6 @@ use conflux::refresh::RefreshResult;
 use http::StatusCode;
 use serde_json::json;
 
-fn quota_429_5h() -> Reply {
-    quota_429_5h_resetting_in(chrono::Duration::hours(2))
-}
-
 fn quota_429_5h_resetting_in(wait: chrono::Duration) -> Reply {
     let reset = (Utc::now() + wait).timestamp().to_string();
     Reply::Json(
@@ -108,17 +104,52 @@ async fn quota_rejection_fails_over_and_cools_the_account() {
 }
 
 #[tokio::test]
-async fn all_accounts_limited_returns_last_upstream_429() {
+async fn all_accounts_limited_reports_the_soonest_reset() {
+    let (soon, late) = (chrono::Duration::minutes(30), chrono::Duration::hours(2));
+    for (wait_a, wait_b) in [(soon, late), (late, soon)] {
+        let h = Harness::new().await;
+        h.add(Provider::Claude, "a").await;
+        h.add(Provider::Claude, "b").await;
+        h.reply("at-a", quota_429_5h_resetting_in(wait_a));
+        h.reply("at-b", quota_429_5h_resetting_in(wait_b));
+        for _ in 0..2 {
+            let r = h.claude(json!({})).send().await.unwrap();
+            assert_eq!(r.status(), 429);
+            let retry_after: i64 = r.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+            assert!((1790..=1802).contains(&retry_after), "{retry_after}");
+            let v: serde_json::Value = r.json().await.unwrap();
+            let message = v["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("(reset after 0h 29m") || message.contains("(reset after 0h 30m"),
+                "{message}"
+            );
+            assert!(
+                message.contains("out of quota") && message.contains(" resets at 20"),
+                "{message}"
+            );
+        }
+        assert_eq!(h.hits_for("at-a"), 1);
+        assert_eq!(h.hits_for("at-b"), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_401_after_a_quota_429_reaches_the_client() {
     let h = Harness::new().await;
-    h.add(Provider::Claude, "a").await;
-    h.reply("at-a", quota_429_5h());
+    let a = h.add(Provider::Claude, "a").await;
+    let b = h.add(Provider::Claude, "b").await;
+    let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+    h.reply(first, quota_429_5h_resetting_in(chrono::Duration::minutes(30)));
+    h.reply(second, Reply::Json(401, vec![], "{}".into()));
+    h.fake
+        .refresh_replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Json(503, vec![], "busy".into()));
     let r = h.claude(json!({})).send().await.unwrap();
-    assert_eq!(r.status(), 429);
-    let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["message"], "limit");
-    let r = h.claude(json!({})).send().await.unwrap();
-    assert_eq!(r.status(), 429);
-    assert!(r.headers().get("retry-after").is_some());
+    assert_eq!(r.status(), 401);
+    assert_eq!(h.hits_for(first), 1);
+    assert_eq!(h.hits_for(second), 1);
 }
 
 #[tokio::test]
@@ -293,24 +324,33 @@ async fn codex_paths_and_account_header() {
 
 #[tokio::test]
 async fn codex_usage_limit_fails_over() {
-    let h = Harness::new().await;
-    h.add(Provider::Codex, "c1").await;
-    h.add(Provider::Codex, "c2").await;
-    let body = json!({"error": {"type": "usage_limit_reached", "resets_in_seconds": 3600}}).to_string();
-    h.reply("at-c1", Reply::Json(429, vec![], body.clone()));
-    h.reply("at-c2", Reply::Json(429, vec![], body));
-    h.reply("at-c1", Reply::Json(200, vec![], "{}".into()));
-    let r = h
-        .http
-        .post(format!("{}/v1/responses", h.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 429);
-    assert_eq!(h.hits_for("at-c1"), 1);
-    assert_eq!(h.hits_for("at-c2"), 1);
+    let limit = |secs: i64| {
+        let body = json!({"error": {"type": "usage_limit_reached", "resets_in_seconds": secs}});
+        Reply::Json(429, vec![], body.to_string())
+    };
+    for (secs_1, secs_2) in [(600, 3600), (3600, 600)] {
+        let h = Harness::new().await;
+        h.add(Provider::Codex, "c1").await;
+        h.add(Provider::Codex, "c2").await;
+        h.reply("at-c1", limit(secs_1));
+        h.reply("at-c2", limit(secs_2));
+        for _ in 0..2 {
+            let r = h
+                .http
+                .post(format!("{}/v1/responses", h.base))
+                .header("user-agent", "codex_cli_rs/0.200.0")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 429);
+            let v: serde_json::Value = r.json().await.unwrap();
+            let resets_in = v["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+            assert!((590..=602).contains(&resets_in), "{v}");
+        }
+        assert_eq!(h.hits_for("at-c1"), 1);
+        assert_eq!(h.hits_for("at-c2"), 1);
+    }
 }
 
 fn grok(h: &Harness, session: &str) -> reqwest::RequestBuilder {

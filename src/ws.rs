@@ -7,7 +7,7 @@ use std::time::Instant;
 use axum::extract::FromRequestParts;
 use axum::extract::ws::{CloseFrame, Message as ClientMsg, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
@@ -106,10 +106,11 @@ impl TurnTracker {
     }
 }
 
-pub fn error_frame(status: u16, kind: &str, message: &str, resets_in_seconds: Option<i64>) -> String {
+pub fn error_frame(status: u16, kind: &str, message: &str, resets_at: Option<DateTime<Utc>>) -> String {
     let mut error = json!({ "type": kind, "message": message });
-    if let Some(s) = resets_in_seconds {
-        error["resets_in_seconds"] = json!(s);
+    if let Some(t) = resets_at.map(proxy::whole_second_after) {
+        error["resets_in_seconds"] = json!(proxy::seconds_until(t));
+        error["resets_at"] = json!(t.timestamp());
     }
     json!({ "type": "error", "status": status, "error": error }).to_string()
 }
@@ -122,15 +123,12 @@ fn no_account_frame(why: NoAccount) -> String {
             "conflux: no codex account is logged in on the hub. Run `conflux login codex` there.",
             None,
         ),
-        NoAccount::AllLimited(soonest) => {
-            let secs = soonest.map(|t| (t - Utc::now()).num_seconds().max(1));
-            error_frame(
-                429,
-                "usage_limit_reached",
-                "conflux: every codex account is rate limited.",
-                secs,
-            )
-        }
+        NoAccount::AllLimited(soonest) => error_frame(
+            429,
+            "usage_limit_reached",
+            "conflux: every codex account is rate limited.",
+            soonest,
+        ),
     }
 }
 
@@ -248,11 +246,20 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     let mut tried = HashSet::new();
     let mut refreshed = HashSet::new();
     let mut last_rejection: Option<String> = None;
+    let mut out_of_quota = false;
     let (upstream, account) = loop {
         let account = match app.router.pick(&route, &tried) {
             Ok(a) => a,
-            Err(why) => return close_with(&mut client, last_rejection.unwrap_or_else(|| no_account_frame(why))).await,
+            Err(why) => {
+                let soonest_known = matches!(why, NoAccount::AllLimited(Some(_)));
+                let frame = match last_rejection {
+                    Some(f) if !(out_of_quota && soonest_known) => f,
+                    _ => no_account_frame(why),
+                };
+                return close_with(&mut client, frame).await;
+            }
         };
+        out_of_quota = false;
         if !app.accepting_requests() {
             let frame = error_frame(503, "server_error", proxy::HUB_NOT_ACTIVE, None);
             return close_with(&mut client, frame).await;
@@ -268,7 +275,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                         &account.id,
                         router::ACCOUNT,
                         Utc::now() + chrono::Duration::seconds(60),
-                        "upstream 401",
+                        router::UNAUTHORIZED,
                     );
                     tried.insert(account.id.clone());
                     last_rejection = Some(error_frame(401, "server_error", &String::from_utf8_lossy(&body), None));
@@ -281,6 +288,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
             }) => {
                 let rejection = proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now());
                 apply_rejection(&app, &account, &rejection);
+                out_of_quota = matches!(rejection, Rejection::Quota { .. });
                 tried.insert(account.id.clone());
                 last_rejection = Some(String::from_utf8_lossy(&body).to_string()).filter(|s| !s.is_empty());
             }
@@ -547,7 +555,7 @@ mod tests {
 
     #[test]
     fn error_frame_shape() {
-        let v: Value = serde_json::from_str(&error_frame(429, "usage_limit_reached", "m", Some(5))).unwrap();
+        let v: Value = serde_json::from_str(&error_frame(429, "usage_limit_reached", "m", Some(Utc::now()))).unwrap();
         assert_eq!(v["type"], "error");
         assert_eq!(v["status"], 429);
         assert!(proxy::is_codex_usage_limit(&v));

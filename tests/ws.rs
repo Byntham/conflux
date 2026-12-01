@@ -2,6 +2,7 @@ mod common;
 
 use std::time::Duration;
 
+use chrono::Utc;
 use common::{Harness, Reply, WsScript};
 use conflux::accounts::Provider;
 use conflux::requests::Speed;
@@ -192,13 +193,26 @@ async fn handshake_quota_rejection_fails_over() {
     } else {
         ("at-b", &b, "at-a")
     };
-    h.ws_script(first, WsScript::RejectHandshake429);
+    h.ws_script(first, WsScript::RejectHandshake429(600));
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     next_json(&mut ws).await.unwrap();
     next_json(&mut ws).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
     assert_eq!(h.app.router.cooldowns(first_id).len(), 1);
+
+    for (secs_a, secs_b) in [(600, 3600), (3600, 600)] {
+        h.app.router.clear(&a);
+        h.app.router.clear(&b);
+        h.ws_script("at-a", WsScript::RejectHandshake429(secs_a));
+        h.ws_script("at-b", WsScript::RejectHandshake429(secs_b));
+        let mut ws = open(&h, &[]).await.unwrap();
+        ws.send(create("m")).await.unwrap();
+        let err = next_json(&mut ws).await.unwrap();
+        assert_eq!(err["status"], 429);
+        let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+        assert!((590..=601).contains(&resets_in), "{err}");
+    }
 }
 
 #[tokio::test]
@@ -216,6 +230,22 @@ async fn handshake_401_with_a_failed_refresh_reports_the_401() {
     let frame = next_json(&mut ws).await.unwrap();
     assert_eq!(frame["status"], 401);
     assert_eq!(frame["error"]["message"], "token revoked");
+
+    let b = h.add(Provider::Codex, "b").await;
+    let a = conflux::accounts::account_id(Provider::Codex, "a");
+    h.app.router.clear(&a);
+    let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+    h.ws_script(first, WsScript::RejectHandshake429(600));
+    h.ws_script(second, WsScript::RejectHandshake401);
+    h.fake
+        .refresh_replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Json(503, vec![], "busy".into()));
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    let frame = next_json(&mut ws).await.unwrap();
+    assert_eq!(frame["status"], 401, "a 401 after a quota 429 reaches the client");
 }
 
 #[tokio::test]

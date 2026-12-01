@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::response::Response;
 use bytes::Bytes;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use futures_util::{Stream, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use serde_json::{Value, json};
@@ -418,6 +418,15 @@ pub fn provider_error(provider: Provider, status: StatusCode, kind: &str, messag
     json_response(status, body, None)
 }
 
+pub fn seconds_until(t: DateTime<Utc>) -> i64 {
+    (whole_second_after(t).timestamp() - Utc::now().timestamp()).max(1)
+}
+
+pub fn whole_second_after(t: DateTime<Utc>) -> DateTime<Utc> {
+    let up = i64::from(t.timestamp_subsec_nanos() > 0);
+    DateTime::from_timestamp(t.timestamp() + up, 0).unwrap_or(t)
+}
+
 fn no_account_response(provider: Provider, why: NoAccount) -> Response {
     match why {
         NoAccount::NoneConfigured => provider_error(
@@ -427,10 +436,16 @@ fn no_account_response(provider: Provider, why: NoAccount) -> Response {
             &format!("conflux: no {provider} account is logged in on the hub. Run `conflux login {provider}` there."),
         ),
         NoAccount::AllLimited(soonest) => {
-            let now = Utc::now();
-            let secs = soonest.map(|t| (t - now).num_seconds().max(1));
-            let message = match soonest {
-                Some(t) => format!("conflux: every {provider} account is rate limited. The soonest frees up at {t}."),
+            let soonest = soonest.map(whole_second_after);
+            let secs = soonest.map(seconds_until);
+            let message = match soonest.zip(secs) {
+                Some((t, s)) => format!(
+                    "conflux: every {provider} account is out of quota or rate limited. The soonest resets at {} (reset after {}h {}m {}s).",
+                    t.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    s / 3600,
+                    s % 3600 / 60,
+                    s % 60
+                ),
                 None => format!("conflux: every {provider} account is rate limited."),
             };
             let body = match provider {
@@ -439,6 +454,7 @@ fn no_account_response(provider: Provider, why: NoAccount) -> Response {
                     "type": "usage_limit_reached",
                     "message": message,
                     "resets_in_seconds": secs,
+                    "resets_at": soonest.map(|t| t.timestamp()),
                 }}),
             };
             json_response(
@@ -604,11 +620,19 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
 
     let mut tried = HashSet::new();
     let mut last_rejection: Option<Response> = None;
+    let mut out_of_quota = false;
     loop {
         let account = match app.router.pick(&route, &tried) {
             Ok(a) => a,
-            Err(why) => return last_rejection.unwrap_or_else(|| no_account_response(provider, why)),
+            Err(why) => {
+                let soonest_known = matches!(why, NoAccount::AllLimited(Some(_)));
+                return match last_rejection {
+                    Some(r) if !(out_of_quota && soonest_known) => r,
+                    _ => no_account_response(provider, why),
+                };
+            }
         };
+        out_of_quota = false;
         if !app.accepting_requests() {
             return provider_error(provider, StatusCode::SERVICE_UNAVAILABLE, "api_error", HUB_NOT_ACTIVE);
         }
@@ -663,7 +687,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                     &account.id,
                     router::ACCOUNT,
                     Utc::now() + chrono::Duration::seconds(60),
-                    "upstream 401",
+                    router::UNAUTHORIZED,
                 );
                 log(&account, 401);
                 last_rejection = Some(buffered_response(StatusCode::UNAUTHORIZED, &headers, bytes));
@@ -687,6 +711,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                     app.router.cool(&account.id, scope, *until, router::SHORT_THROTTLE)
                 }
             }
+            out_of_quota = matches!(rejection, Rejection::Quota { .. });
             log(&account, 429);
             last_rejection = Some(buffered_response(StatusCode::TOO_MANY_REQUESTS, &headers, bytes));
             continue;
