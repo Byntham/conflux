@@ -578,10 +578,12 @@ impl Usage {
             return Ok(ResetOutcome::Busy);
         };
         let outcome = self.consume_reset(e, &mut unanswered).await;
-        if matches!(outcome, Ok(ResetOutcome::Reset)) {
-            if let Some(s) = self.snaps.write().unwrap().get_mut(&e.id) {
-                s.reset_credits = 0;
-            }
+        if matches!(outcome, Ok(ResetOutcome::Reset))
+            && let Some(s) = self.snaps.write().unwrap().get_mut(&e.id)
+        {
+            s.reset_credits = 0;
+        }
+        if matches!(outcome, Ok(ResetOutcome::Reset) | Err(_)) {
             let (usage, e) = (self.clone(), e.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(CODEX_APPLIES_A_RESET_WITHIN).await;

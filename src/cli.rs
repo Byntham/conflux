@@ -530,11 +530,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Reset { account } => {
-            let v = daemon
+            daemon
                 .post(&format!("/conflux/api/accounts/{account}/reset"), json!({}))
                 .await?;
-            println!("Used a banked reset on {account}.\n");
-            print_status(&json!({ "accounts": [v] }))
+            println!(
+                "Used a banked reset on {account}. Codex refills its usage within about 30 seconds, and `conflux status` shows it then."
+            );
+            Ok(())
         }
         Command::Usage { account } => {
             let v = daemon

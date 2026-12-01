@@ -2556,7 +2556,7 @@ function confirmReset(id, name) {
     try {
       await api("POST", `/conflux/api/accounts/${encodeURIComponent(id)}/reset`, {});
       closeModal();
-      toast("Reset used");
+      toast("Reset used. The bars refill within 30 seconds.");
       await refresh();
     } catch (e) { closeModal(); showError(e); }
   };

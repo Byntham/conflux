@@ -765,10 +765,19 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         "after a reset the old count is not offered again, even when the next usage check fails"
     );
 
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("already_redeemed"));
+    h.reply("at-c", usage(0.0, 1));
+    assert_eq!(
+        redeem(&h).await.unwrap().status(),
+        200,
+        "Codex says already_redeemed when this key's reset went through"
+    );
+
     let asked = consumed(&h);
     assert_eq!(
         asked.len(),
-        12,
+        13,
         "a credit Codex already shows as redeemed is not asked for again"
     );
     assert!(
@@ -781,7 +790,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         keys[4..10].iter().all(|k| *k == keys[4]),
         "a 401, 403, 409, or 429 is no answer about the reset, so the key is kept"
     );
-    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[10], &keys[11]];
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[10], &keys[11], &keys[12]];
     assert!(
         fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)),
         "a refused reset is forgotten, so the next one gets a new key"
