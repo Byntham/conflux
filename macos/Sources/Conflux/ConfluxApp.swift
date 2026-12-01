@@ -77,6 +77,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private let host: NSHostingView<AnyView>
     private var changes: AnyCancellable?
     private var outsideClicks: Any?
+    private var pointerWatch: [Any] = []
     private var commandWatch: [Any] = []
     private var appearanceChange: NSKeyValueObservation?
     private var closedAt = Date.distantPast
@@ -132,6 +133,11 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             item.button?.addTrackingArea(NSTrackingArea(
                 rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: highlightView
             ))
+            let moved: () -> Void = { [weak self] in Task { @MainActor in self?.pointerMoved() } }
+            pointerWatch = [
+                NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { _ in moved() },
+                NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { moved(); return $0 },
+            ].compactMap { $0 }
         }
         updateIcon()
         appearanceChange = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -210,7 +216,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     @objc private func hoverChanged() {
-        guard #available(macOS 26, *), let rect = highlightRect else {
+        guard #available(macOS 26, *), let rect = clickRect else {
             watchCommand(false)
             return uncover()
         }
@@ -221,6 +227,11 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             uncover()
         }
         watchCommand(hovering)
+    }
+
+    private func pointerMoved() {
+        guard !highlight.isVisible, let rect = clickRect, NSMouseInRect(NSEvent.mouseLocation, rect, false) else { return }
+        hoverChanged()
     }
 
     private func watchCommand(_ watch: Bool) {
@@ -237,7 +248,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     private func cover() {
-        if !highlight.isVisible || highlight.frame != highlightRect?.integral { showHighlight() }
+        if !highlight.isVisible || highlight.frame != clickRect?.integral { showHighlight() }
         updateIcon()
         guard #available(macOS 26, *), highlight.isVisible, !covered, coverLink == nil else { return }
         let link = highlightView.displayLink(target: self, selector: #selector(highlightShown))
@@ -282,6 +293,11 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         buttonRect?.insetBy(dx: -2, dy: -1)
     }
 
+    private var clickRect: CGRect? {
+        guard let rect = highlightRect, let anchor = item.button?.window else { return nil }
+        return rect.union(anchor.frame)
+    }
+
     private func showHighlight() {
         guard let button = item.button else { return }
         guard #available(macOS 26, *) else {
@@ -290,8 +306,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             }
             return
         }
-        guard let bounds = buttonRect, let rect = highlightRect else { return uncover() }
-        let frame = rect.integral
+        guard let bounds = buttonRect, let rect = highlightRect, let frame = clickRect?.integral else { return uncover() }
         highlight.setFrame(frame, display: false)
         highlight.appearance = button.effectiveAppearance
         glass.frame = rect.offsetBy(dx: -frame.minX, dy: -frame.minY)
