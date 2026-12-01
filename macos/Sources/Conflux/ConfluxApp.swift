@@ -195,7 +195,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     @objc private func toggle() {
-        guard NSApp.currentEvent?.modifierFlags.contains(.command) != true else { return }
+        guard NSApp.currentEvent?.modifierFlags.isDisjoint(with: [.command, .control]) != false else { return }
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
