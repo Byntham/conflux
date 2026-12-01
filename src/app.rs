@@ -382,6 +382,7 @@ impl App {
             .route("/", get(dashboard::page))
             .route("/conflux/api/dashboard", get(dashboard::data))
             .route("/conflux/api/dashboard/history", get(dashboard::history))
+            .route("/conflux/api/dashboard/icon.svg", get(dashboard::icon))
             .route("/conflux/api/status", get(api::status))
             .merge(owner_only)
             .merge(t3)

@@ -45,6 +45,7 @@ use crate::config::{Config, Paths};
 
 const PAGE: &str = include_str!("tray.html");
 const LOGO: &str = include_str!("../assets/icon.svg");
+const SMALL_LOGO_DOT_GROWTH: f32 = 8.0;
 const WIDTH: f64 = 360.0;
 const MARGIN: f64 = 12.0;
 const TICK: Duration = Duration::from_secs(3);
@@ -172,7 +173,7 @@ fn serve(paths: Paths, exe: PathBuf, reopened: Signal, mut open: bool) -> Result
         (0x2c, 0x2c, 0x2c, 0xff)
     };
     let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_html(PAGE.replace("__LOGO__", logo_data().unwrap_or_default()))
+        .with_html(PAGE.replace("__LOGO__", &logo_circles()))
         .with_background_color(background)
         .with_ipc_handler(move |request| {
             let _ = page_proxy.send_event(Message::Page(request.into_body()));
@@ -893,60 +894,24 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn logo_data() -> Option<&'static str> {
-    let start = LOGO.find(" d=\"")? + 4;
-    let end = start + LOGO[start..].find('"')?;
-    Some(&LOGO[start..end])
+fn logo_circles() -> String {
+    LOGO.split("<circle")
+        .skip(1)
+        .filter_map(|tag| tag.find("/>").map(|end| format!("<circle{}/>", &tag[..end])))
+        .collect()
 }
 
-fn logo() -> Option<tiny_skia::Path> {
+fn logo(growth: f32) -> Option<tiny_skia::Path> {
     let mut builder = PathBuilder::new();
-    let mut numbers: Vec<f32> = Vec::new();
-    let mut command = 'M';
-    let mut token = String::new();
-    let finish = |command: char, numbers: &mut Vec<f32>, builder: &mut PathBuilder| {
-        match command {
-            'M' => {
-                for (i, [x, y]) in numbers.as_chunks::<2>().0.iter().enumerate() {
-                    if i == 0 {
-                        builder.move_to(*x, *y);
-                    } else {
-                        builder.line_to(*x, *y);
-                    }
-                }
-            }
-            'L' => numbers
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .for_each(|[x, y]| builder.line_to(*x, *y)),
-            'C' => numbers
-                .as_chunks::<6>()
-                .0
-                .iter()
-                .for_each(|[a, b, c, d, x, y]| builder.cubic_to(*a, *b, *c, *d, *x, *y)),
-            'Z' | 'z' => builder.close(),
-            _ => {}
-        }
-        numbers.clear();
-    };
-    for c in logo_data()?.chars().chain(std::iter::once(' ')) {
-        if c.is_ascii_digit() || c == '.' {
-            token.push(c);
-            continue;
-        }
-        if let Ok(n) = token.parse() {
-            numbers.push(n);
-        }
-        token.clear();
-        if c == '-' {
-            token.push('-');
-        } else if c.is_ascii_alphabetic() {
-            finish(command, &mut numbers, &mut builder);
-            command = c;
+    for tag in LOGO.split("<circle").skip(1) {
+        let number = |name: &str| {
+            let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+            tag[start..].split('"').next()?.parse::<f32>().ok()
+        };
+        if let (Some(x), Some(y), Some(r)) = (number("cx"), number("cy"), number("r")) {
+            builder.push_circle(x, y, r + growth);
         }
     }
-    finish(command, &mut numbers, &mut builder);
     builder.finish()
 }
 
@@ -961,7 +926,8 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     };
     let glyph = if light { 0x1c } else { 0xff };
     paint.set_color_rgba8(glyph, glyph, glyph, if dimmed { 140 } else { 255 });
-    if let Some(path) = logo() {
+    let growth = if size <= 48 { SMALL_LOGO_DOT_GROWTH } else { 0.0 };
+    if let Some(path) = logo(growth) {
         let bounds = path.bounds();
         let inset = side * 0.06;
         let scale = ((side - 2.0 * inset) / bounds.width()).min((side - 2.0 * inset) / bounds.height());
@@ -1008,5 +974,28 @@ fn badge_color(name: &str, light: bool) -> [u8; 3] {
         ("orange", false) => [0xfb, 0xbf, 0x24],
         (_, true) => [0x00, 0x5f, 0xb8],
         (_, false) => [0x60, 0xcd, 0xff],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_draws_every_dot_in_the_logo() {
+        let dots = LOGO.matches("<circle").count();
+        assert!(dots > 100, "{dots}");
+        assert_eq!(logo_circles().matches("<circle").count(), dots);
+        assert_eq!(logo_circles().matches("/>").count(), dots);
+        let path = logo(SMALL_LOGO_DOT_GROWTH).expect("the logo parses");
+        let contours = path
+            .segments()
+            .filter(|segment| matches!(segment, tiny_skia::PathSegment::MoveTo(_)))
+            .count();
+        assert_eq!(contours, dots);
+        let bounds = path.bounds();
+        let grown = 800.0 + 2.0 * SMALL_LOGO_DOT_GROWTH;
+        assert!((bounds.width() - grown).abs() < 1.0, "{bounds:?}");
+        assert!((bounds.height() - grown).abs() < 1.0, "{bounds:?}");
     }
 }
