@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <style>.a{stop-color:#22b8c8}.b{stop-color:#3b3fc4}@media (prefers-color-scheme:dark){.a{stop-color:#4fd6e2}.b{stop-color:#8b8ef5}}@media (max-width:16px){g{stroke:url(#flow);stroke-width:16}}</style>
+  <style>.a{stop-color:#22b8c8}.b{stop-color:#3b3fc4}@media (prefers-color-scheme:dark){.a{stop-color:#4fd6e2}.b{stop-color:#8b8ef5}}@media (max-width:24px){g{stroke:url(#flow);stroke-width:16}}</style>
   <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="112" y1="112" x2="912" y2="912">
     <stop class="a" offset="0"/>
     <stop class="b" offset="1"/>

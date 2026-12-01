@@ -926,7 +926,7 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     };
     let glyph = if light { 0x1c } else { 0xff };
     paint.set_color_rgba8(glyph, glyph, glyph, if dimmed { 140 } else { 255 });
-    let growth = if size <= 32 { SMALL_LOGO_DOT_GROWTH } else { 0.0 };
+    let growth = if size <= 48 { SMALL_LOGO_DOT_GROWTH } else { 0.0 };
     if let Some(path) = logo(growth) {
         let bounds = path.bounds();
         let inset = side * 0.06;
