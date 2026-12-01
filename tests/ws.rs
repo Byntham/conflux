@@ -215,6 +215,20 @@ async fn handshake_quota_rejection_fails_over() {
         assert!((1190..=1201).contains(&resets_in), "{err}");
         assert_eq!(h.fake.ws_headers.lock().unwrap().len(), 2, "both accounts were tried");
     }
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "a").await;
+    h.add(Provider::Codex, "b").await;
+    let billing = 8 * 86400;
+    h.ws_script("at-a", WsScript::RejectHandshake429(billing));
+    h.ws_script("at-b", WsScript::RejectHandshake429(billing));
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["error"]["resets_in_seconds"], billing,
+        "with no known pool reset the upstream frame passes through"
+    );
 }
 
 #[tokio::test]
