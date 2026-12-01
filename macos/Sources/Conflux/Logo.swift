@@ -3,9 +3,10 @@ import AppKit
 enum Logo {
     static let box: CGFloat = 1024
     static let smallGrowth: CGFloat = 8
-    static let bundledSmall: CGPath? = Bundle.main.url(forResource: "icon", withExtension: "svg")
+    private static let bundledSVG: String? = Bundle.main.url(forResource: "icon", withExtension: "svg")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-        .flatMap { path(svg: $0, grow: smallGrowth) }
+    static let bundled: CGPath? = bundledSVG.flatMap { path(svg: $0) }
+    static let bundledSmall: CGPath? = bundledSVG.flatMap { path(svg: $0, grow: smallGrowth) }
 
     static func path(svg: String, grow: CGFloat = 0) -> CGPath? {
         let path = CGMutablePath()

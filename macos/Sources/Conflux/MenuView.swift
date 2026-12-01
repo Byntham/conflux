@@ -120,7 +120,7 @@ struct Header: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let logo = Logo.bundledSmall {
+            if let logo = Logo.bundled {
                 LogoShape(logo: Path(logo))
                     .fill(LinearGradient(colors: [Palette.logoFrom, Palette.logoTo], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: 30, height: 30)
