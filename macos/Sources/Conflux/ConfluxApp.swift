@@ -347,11 +347,15 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     private var buttonRect: CGRect? {
+        onScreen(\.bounds)
+    }
+
+    private func onScreen(_ part: (NSStatusBarButton) -> CGRect) -> CGRect? {
         guard let button = item.button, let anchor = button.window, let screen = anchor.screen else { return nil }
         let menuBarTop = screen.visibleFrame.maxY
         let offCenter = (screen.frame.maxY + menuBarTop) / 2 - anchor.frame.midY
         let centering = menuBarTop < screen.frame.maxY ? min(max(offCenter, -1), 1) : 0
-        let rect = anchor.convertToScreen(button.convert(button.bounds, to: nil)).offsetBy(dx: 0, dy: centering)
+        let rect = anchor.convertToScreen(button.convert(part(button), to: nil)).offsetBy(dx: 0, dy: centering)
         return screen.frame.intersects(rect) ? rect : nil
     }
 
@@ -372,7 +376,9 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             }
             return
         }
-        guard let bounds = buttonRect, let rect = highlightRect, let frame = clickRect?.integral else { return uncover() }
+        guard let rect = highlightRect, let frame = clickRect?.integral,
+              let image = onScreen({ $0.cell?.imageRect(forBounds: $0.bounds) ?? .zero })
+        else { return uncover() }
         highlight.setFrame(frame, display: false)
         highlight.appearance = button.effectiveAppearance
         glass.frame = rect.offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -385,13 +391,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
             capsule.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         }
-        let size = icon.image?.size ?? .zero
-        let glyph = CGRect(
-            x: bounds.midX + 0.5 - frame.minX - size.width / 2,
-            y: bounds.midY - frame.minY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
+        let glyph = image.offsetBy(dx: -frame.minX, dy: -frame.minY)
         icon.frame = highlight.contentView?.backingAlignedRect(glyph, options: .alignAllEdgesNearest) ?? glyph
         let appearances: [NSAppearance.Name] = [
             .vibrantLight, .vibrantDark, .accessibilityHighContrastVibrantLight, .accessibilityHighContrastVibrantDark,
