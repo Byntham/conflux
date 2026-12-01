@@ -722,7 +722,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     h.reply("at-c", credits("available"));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
-    for kept in [409, 401] {
+    for kept in [401, 403, 409, 429] {
         h.reply("at-c", credits("available"));
         h.reply("at-c", Reply::Json(kept, vec![], "{}".into()));
         assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
@@ -744,7 +744,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     let asked = consumed(&h);
     assert_eq!(
         asked.len(),
-        9,
+        11,
         "a credit Codex already shows as redeemed is not asked for again"
     );
     assert!(
@@ -754,10 +754,10 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     let keys: Vec<_> = asked.iter().map(|b| b["redeem_request_id"].clone()).collect();
     assert_eq!(keys[1], keys[2]);
     assert!(
-        keys[4..8].iter().all(|k| *k == keys[4]),
-        "a 409 or 401 is no answer about the reset, so the key is kept"
+        keys[4..10].iter().all(|k| *k == keys[4]),
+        "a 401, 403, 409, or 429 is no answer about the reset, so the key is kept"
     );
-    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[8]];
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[10]];
     assert!(
         fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)),
         "a refused reset is forgotten, so the next one gets a new key"

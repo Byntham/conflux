@@ -2550,7 +2550,7 @@ function confirmRemove(id, name, kind) {
 }
 
 function confirmReset(id, name) {
-  openModal(`<h2>Use a banked reset?</h2><p>Codex refills the 5-hour and weekly windows of ${masked(name)} now. A used reset cannot be given back.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
+  openModal(`<h2>Use a banked reset?</h2><p>Codex refills the usage windows of ${masked(name)} now. A used reset cannot be given back.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
   $("confirm-reset").onclick = async (ev) => {
     ev.currentTarget.disabled = true;
     try {

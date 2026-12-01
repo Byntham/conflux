@@ -561,6 +561,7 @@ impl Usage {
             .request(method, format!("{}/{path}", self.ep.chatgpt_backend))
             .header("OpenAI-Beta", "codex-1")
             .header("Originator", "codex_cli_rs")
+            .timeout(Duration::from_secs(30))
             .bearer_auth(&creds.grant.access_token);
         if let Some(acct) = &creds.chatgpt_account_id {
             r = r.header("Chatgpt-Account-Id", acct);

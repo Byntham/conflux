@@ -58,7 +58,7 @@ Asks the provider for the account's current usage, then prints it in the same ta
 
 ### `conflux reset <account>`
 
-Uses one of a Codex account's banked resets now. Codex refills the account's 5-hour and weekly windows. conflux uses the reset that expires first. A used reset cannot be given back. `status` shows how many resets each account has banked, and the dashboard offers the same action in the account's menu.
+Uses one of a Codex account's banked resets now. Codex refills the account's usage windows. conflux uses the reset that expires first. A used reset cannot be given back. `status` shows how many resets each account has banked, and the dashboard offers the same action in the account's menu.
 
 conflux never uses a reset on its own.
 

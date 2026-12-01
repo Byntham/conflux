@@ -60,7 +60,7 @@ pub enum Command {
     #[command(
         about = "Use one of a Codex account's banked resets now",
         long_about = "Use one of a Codex account's banked resets now.\n\n\
-                      It refills the account's 5-hour and weekly windows. A used reset cannot be \
+                      It refills the account's usage windows. A used reset cannot be \
                       given back. `conflux status` shows how many each account has banked."
     )]
     Reset {
