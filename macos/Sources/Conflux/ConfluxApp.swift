@@ -23,8 +23,7 @@ enum Main {
 }
 
 final class HighlightView: NSView {
-    var entered: (() -> Void)?
-    var exited: (() -> Void)?
+    var hoverChanged: (() -> Void)?
     var pressed: (() -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -34,11 +33,11 @@ final class HighlightView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        entered?()
+        hoverChanged?()
     }
 
     override func mouseExited(with event: NSEvent) {
-        if window?.frame.contains(NSEvent.mouseLocation) != true { exited?() }
+        hoverChanged?()
     }
 
     override func updateTrackingAreas() {
@@ -65,7 +64,9 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private let model: Model
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let panel: Panel
-    private let highlight = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+    private let highlight = NSPanel(
+        contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true
+    )
     private let glass: NSView = {
         if #available(macOS 26, *) { return NSGlassEffectView() }
         return NSView()
@@ -76,6 +77,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private let host: NSHostingView<AnyView>
     private var changes: AnyCancellable?
     private var outsideClicks: Any?
+    private var commandWatch: [Any] = []
     private var appearanceChange: NSKeyValueObservation?
     private var closedAt = Date.distantPast
     private var covered = false
@@ -105,7 +107,8 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         highlight.isOpaque = false
         highlight.backgroundColor = .clear
         highlight.hasShadow = false
-        highlight.ignoresMouseEvents = false
+        highlight.hidesOnDeactivate = false
+        highlight.animationBehavior = .none
         highlight.level = .statusBar
         highlight.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         capsule.wantsLayer = true
@@ -118,10 +121,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         highlightView.addSubview(capsule)
         highlightView.addSubview(icon)
         highlightView.pressed = { [weak self] in self?.toggle() }
-        highlightView.entered = { [weak self] in self?.cover() }
-        highlightView.exited = { [weak self] in
-            if self?.isOpen == false { self?.uncover() }
-        }
+        highlightView.hoverChanged = { [weak self] in self?.hoverChanged() }
         if #unavailable(macOS 26) {
             item.button?.wantsLayer = true
             item.button?.layer?.cornerRadius = 6
@@ -148,6 +148,9 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         NotificationCenter.default.addObserver(
             self, selector: #selector(updateIcon), name: NSWindow.didChangeOcclusionStateNotification, object: highlight
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(hoverChanged), name: NSWindow.didMoveNotification, object: item.button?.window
+        )
     }
 
     private func modelChanged() {
@@ -168,6 +171,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     @objc private func toggle() {
+        guard NSApp.currentEvent?.modifierFlags.contains(.command) != true else { return }
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
@@ -193,11 +197,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         guard panel.isVisible else { return }
         isOpen = false
         panelDrawn = false
-        if highlight.frame.contains(NSEvent.mouseLocation) {
-            updateIcon()
-        } else {
-            uncover()
-        }
+        hoverChanged()
         panel.orderOut(nil)
         closedAt = Date()
         if #unavailable(macOS 26) {
@@ -210,16 +210,36 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
     }
 
-    private func cover() {
-        guard !covered, coverLink == nil else { return }
-        showHighlight()
-        if #available(macOS 26, *) {
-            let link = highlightView.displayLink(target: self, selector: #selector(highlightShown))
-            link.add(to: .main, forMode: .common)
-            coverLink = link
+    @objc private func hoverChanged() {
+        guard #available(macOS 26, *), let rect = highlightRect else { return uncover() }
+        let hovering = rect.contains(NSEvent.mouseLocation)
+        if isOpen || hovering && !NSEvent.modifierFlags.contains(.command) {
+            cover()
         } else {
-            covered = true
+            uncover()
         }
+        watchCommand(hovering)
+    }
+
+    private func watchCommand(_ watch: Bool) {
+        if watch, commandWatch.isEmpty {
+            let changed: () -> Void = { [weak self] in Task { @MainActor in self?.hoverChanged() } }
+            commandWatch = [
+                NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { _ in changed() },
+                NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { changed(); return $0 },
+            ].compactMap { $0 }
+        } else if !watch {
+            commandWatch.forEach(NSEvent.removeMonitor)
+            commandWatch = []
+        }
+    }
+
+    private func cover() {
+        if !highlight.isVisible || highlight.frame != highlightRect?.integral { showHighlight() }
+        guard #available(macOS 26, *), highlight.isVisible, !covered, coverLink == nil else { return }
+        let link = highlightView.displayLink(target: self, selector: #selector(highlightShown))
+        link.add(to: .main, forMode: .common)
+        coverLink = link
     }
 
     @objc private func highlightShown() {
@@ -246,20 +266,28 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         highlight.orderOut(nil)
     }
 
+    private var buttonRect: CGRect? {
+        guard let button = item.button, let anchor = button.window, let screen = anchor.screen else { return nil }
+        let menuBarTop = screen.visibleFrame.maxY
+        let offCenter = (screen.frame.maxY + menuBarTop) / 2 - anchor.frame.midY
+        let centering = menuBarTop < screen.frame.maxY ? min(max(offCenter, -1), 1) : 0
+        let rect = anchor.convertToScreen(button.convert(button.bounds, to: nil)).offsetBy(dx: 0, dy: centering)
+        return screen.frame.intersects(rect) ? rect : nil
+    }
+
+    private var highlightRect: CGRect? {
+        buttonRect?.insetBy(dx: -2, dy: -1)
+    }
+
     private func showHighlight() {
-        guard let button = item.button, let anchor = button.window else { return }
+        guard let button = item.button else { return }
         guard #available(macOS 26, *) else {
             button.effectiveAppearance.performAsCurrentDrawingAppearance {
                 button.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
             }
             return
         }
-        let screen = anchor.screen?.frame ?? .zero
-        let menuBarTop = anchor.screen?.visibleFrame.maxY ?? screen.maxY
-        let offCenter = (screen.maxY + menuBarTop) / 2 - anchor.frame.midY
-        let centering = menuBarTop < screen.maxY ? min(max(offCenter, -1), 1) : 0
-        let bounds = anchor.convertToScreen(button.convert(button.bounds, to: nil)).offsetBy(dx: 0, dy: centering)
-        let rect = bounds.insetBy(dx: -2, dy: -1)
+        guard let bounds = buttonRect, let rect = highlightRect else { return uncover() }
         let frame = rect.integral
         highlight.setFrame(frame, display: false)
         highlight.appearance = button.effectiveAppearance
@@ -300,6 +328,18 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             CGRect(x: x, y: below.minY - size.height + margin - 10, width: size.width, height: size.height),
             display: true
         )
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard #available(macOS 26, *) else { return }
+        highlight.alphaValue = 0
+        highlight.ignoresMouseEvents = true
+        showHighlight()
+        DispatchQueue.main.async { [self] in
+            highlight.orderOut(nil)
+            highlight.alphaValue = 1
+            highlight.ignoresMouseEvents = false
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
