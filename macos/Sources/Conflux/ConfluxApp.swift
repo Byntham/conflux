@@ -202,8 +202,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         let menuBarTop = anchor.screen?.visibleFrame.maxY ?? screen.maxY
         let offCenter = (screen.maxY + menuBarTop) / 2 - anchor.frame.midY
         let centering = menuBarTop < screen.maxY ? min(max(offCenter, -1), 1) : 0
-        let onScreen = { (rect: CGRect) in anchor.convertToScreen(button.convert(rect, to: nil)).offsetBy(dx: 0, dy: centering) }
-        let bounds = onScreen(button.bounds)
+        let bounds = anchor.convertToScreen(button.convert(button.bounds, to: nil)).offsetBy(dx: 0, dy: centering)
         let rect = bounds.insetBy(dx: -2, dy: -1)
         let frame = rect.integral
         highlight.setFrame(frame, display: false)
@@ -218,8 +217,13 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
             capsule.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         }
-        let image = button.cell?.imageRect(forBounds: button.bounds) ?? button.bounds
-        let glyph = onScreen(image).offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let size = icon.image?.size ?? .zero
+        let glyph = CGRect(
+            x: bounds.midX - frame.minX - size.width / 2,
+            y: bounds.midY - frame.minY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
         icon.frame = highlight.contentView?.backingAlignedRect(glyph, options: .alignAllEdgesNearest) ?? glyph
         let appearances: [NSAppearance.Name] = [
             .aqua, .vibrantDark, .accessibilityHighContrastAqua, .accessibilityHighContrastVibrantDark,
