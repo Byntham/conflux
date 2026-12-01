@@ -159,18 +159,16 @@ impl Router {
             } else {
                 Some(Vec::new())
             };
-            let mut cooled = false;
-            let mut quota_reset = None;
-            for c in Self::cooling(&st, &e.id, model, now) {
-                cooled = true;
-                if c.reason != UNAUTHORIZED {
-                    quota_reset = quota_reset.max(Some(c.until));
-                }
-            }
-            if let Some(r) = windows.and_then(|w| w.into_iter().max().max(quota_reset)) {
+            let cooldowns: Vec<_> = Self::cooling(&st, &e.id, model, now).collect();
+            let unauthorized = cooldowns.iter().any(|c| c.reason == UNAUTHORIZED);
+            let cooled_until = cooldowns.iter().map(|c| c.until).max();
+            let reset = windows
+                .filter(|_| !unauthorized)
+                .and_then(|w| w.into_iter().max().max(cooled_until));
+            if let Some(r) = reset {
                 soonest = Some(soonest.map_or(r, |s| s.min(r)));
             }
-            if cooled || tried.contains(&e.id) {
+            if !cooldowns.is_empty() || tried.contains(&e.id) {
                 continue;
             }
             if exhausted || (fresh && snap.overage_in_use) {
@@ -391,13 +389,15 @@ mod tests {
 
     #[test]
     fn soonest_reset_is_the_latest_known_block_of_each_account() {
-        let (_d, _s, usage, router) = setup(&[
+        let (_d, store, usage, router) = setup(&[
             ("a", Provider::Claude),
             ("b", Provider::Claude),
             ("c", Provider::Claude),
+            ("d", Provider::Claude),
         ]);
         let now = Utc::now();
         let minute = chrono::Duration::minutes(1);
+        usage.set(&id(Provider::Claude, "a"), snap(1, 10.0, 100.0));
         router.cool(&id(Provider::Claude, "a"), ACCOUNT, now + minute, UNAUTHORIZED);
         usage.set(&id(Provider::Claude, "b"), snap(-1, 100.0, 100.0));
         router.cool(
@@ -415,11 +415,19 @@ mod tests {
             now + minute,
             "Claude subscription limit",
         );
+        let d = id(Provider::Claude, "d");
+        store
+            .get(&d)
+            .unwrap()
+            .update_settings(|s| s.allow_overage = true)
+            .unwrap();
+        usage.set(&d, snap(100, 10.0, 100.0));
+        router.cool(&d, ACCOUNT, now + minute * 90, "Claude subscription limit");
         let Err(NoAccount::AllLimited(Some(soonest))) = router.pick(&route(Provider::Claude), &HashSet::new()) else {
             panic!("every account is blocked");
         };
         let wait = soonest - now;
-        assert!(wait > minute * 119 && wait < minute * 121, "{soonest}");
+        assert!(wait > minute * 89 && wait < minute * 91, "{soonest}");
     }
 
     #[test]

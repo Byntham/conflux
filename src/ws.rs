@@ -106,11 +106,11 @@ impl TurnTracker {
     }
 }
 
-pub fn error_frame(status: u16, kind: &str, message: &str, resets_at: Option<DateTime<Utc>>) -> String {
+pub fn error_frame(status: u16, kind: &str, message: &str, reset: Option<(DateTime<Utc>, i64)>) -> String {
     let mut error = json!({ "type": kind, "message": message });
-    if let Some(t) = resets_at.map(proxy::whole_second_after) {
-        error["resets_in_seconds"] = json!(proxy::seconds_until(t));
-        error["resets_at"] = json!(t.timestamp());
+    if let Some((at, secs)) = reset {
+        error["resets_in_seconds"] = json!(secs);
+        error["resets_at"] = json!(at.timestamp());
     }
     json!({ "type": "error", "status": status, "error": error }).to_string()
 }
@@ -123,12 +123,15 @@ fn no_account_frame(why: NoAccount) -> String {
             "conflux: no codex account is logged in on the hub. Run `conflux login codex` there.",
             None,
         ),
-        NoAccount::AllLimited(soonest) => error_frame(
-            429,
-            "usage_limit_reached",
-            "conflux: every codex account is rate limited.",
-            soonest,
-        ),
+        NoAccount::AllLimited(soonest) => {
+            let reset = soonest.map(proxy::pool_reset);
+            error_frame(
+                429,
+                "usage_limit_reached",
+                &proxy::all_limited_message(Provider::Codex, reset),
+                reset,
+            )
+        }
     }
 }
 
@@ -286,6 +289,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 headers: h,
                 body,
             }) => {
+                app.usage.observe_headers(&account.id, Provider::Codex, &h);
                 let rejection = proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now());
                 apply_rejection(&app, &account, &rejection);
                 out_of_quota = matches!(rejection, Rejection::Quota { .. });
@@ -555,7 +559,13 @@ mod tests {
 
     #[test]
     fn error_frame_shape() {
-        let v: Value = serde_json::from_str(&error_frame(429, "usage_limit_reached", "m", Some(Utc::now()))).unwrap();
+        let v: Value = serde_json::from_str(&error_frame(
+            429,
+            "usage_limit_reached",
+            "m",
+            Some(proxy::pool_reset(Utc::now())),
+        ))
+        .unwrap();
         assert_eq!(v["type"], "error");
         assert_eq!(v["status"], 429);
         assert!(proxy::is_codex_usage_limit(&v));

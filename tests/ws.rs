@@ -211,7 +211,7 @@ async fn handshake_quota_rejection_fails_over() {
         let err = next_json(&mut ws).await.unwrap();
         assert_eq!(err["status"], 429);
         let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
-        assert!((590..=601).contains(&resets_in), "{err}");
+        assert!((1199..=1201).contains(&resets_in), "{err}");
     }
 }
 

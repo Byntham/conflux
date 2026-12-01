@@ -323,7 +323,7 @@ fn codex_out_of_quota(q: &Quota) -> Value {
     json!({"error": {
         "type": "usage_limit_reached",
         "message": "This dev account is out of quota.",
-        "resets_in_seconds": (q.short_resets - Utc::now()).num_seconds().max(60)
+        "resets_in_seconds": (q.short_resets - Utc::now()).num_seconds().max(1)
     }})
 }
 
