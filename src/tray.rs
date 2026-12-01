@@ -901,7 +901,7 @@ fn logo_circles() -> String {
         .collect()
 }
 
-fn logo() -> Option<tiny_skia::Path> {
+fn logo(growth: f32) -> Option<tiny_skia::Path> {
     let mut builder = PathBuilder::new();
     for tag in LOGO.split("<circle").skip(1) {
         let number = |name: &str| {
@@ -909,7 +909,7 @@ fn logo() -> Option<tiny_skia::Path> {
             tag[start..].split('"').next()?.parse::<f32>().ok()
         };
         if let (Some(x), Some(y), Some(r)) = (number("cx"), number("cy"), number("r")) {
-            builder.push_circle(x, y, r + SMALL_LOGO_DOT_GROWTH);
+            builder.push_circle(x, y, r + growth);
         }
     }
     builder.finish()
@@ -926,7 +926,8 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     };
     let glyph = if light { 0x1c } else { 0xff };
     paint.set_color_rgba8(glyph, glyph, glyph, if dimmed { 140 } else { 255 });
-    if let Some(path) = logo() {
+    let growth = if size <= 32 { SMALL_LOGO_DOT_GROWTH } else { 0.0 };
+    if let Some(path) = logo(growth) {
         let bounds = path.bounds();
         let inset = side * 0.06;
         let scale = ((side - 2.0 * inset) / bounds.width()).min((side - 2.0 * inset) / bounds.height());
@@ -986,7 +987,7 @@ mod tests {
         assert!(dots > 100, "{dots}");
         assert_eq!(logo_circles().matches("<circle").count(), dots);
         assert_eq!(logo_circles().matches("/>").count(), dots);
-        let path = logo().expect("the logo parses");
+        let path = logo(SMALL_LOGO_DOT_GROWTH).expect("the logo parses");
         let contours = path
             .segments()
             .filter(|segment| matches!(segment, tiny_skia::PathSegment::MoveTo(_)))

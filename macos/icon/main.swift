@@ -36,7 +36,7 @@ func render(pixels: Int) -> Data {
         locations: [0, 1]
     )!
     let body = CGRect(x: 100, y: 100, width: 824, height: 824)
-    Logo.draw(pixels <= 64 ? small : logo, in: body, context: context, gradient: gradient)
+    Logo.draw(pixels <= 32 ? small : logo, in: body, context: context, gradient: gradient)
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

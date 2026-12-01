@@ -88,6 +88,7 @@ body { height: 100vh; overflow: hidden auto; }
 
 header { display: flex; align-items: center; gap: 12px; padding: 0 16px; }
 header svg { width: 32px; height: 32px; flex: none; }
+@media (min-resolution: 1.2dppx) { header svg g { stroke-width: 0; } }
 header .names { flex: 1; min-width: 0; }
 header .title { font-weight: 600; }
 header .role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
