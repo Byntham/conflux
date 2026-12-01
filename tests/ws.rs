@@ -429,6 +429,20 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
             assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)), "{closed:?}");
         }
     }
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    h.ws_script("at-c", WsScript::QuotaAfterFullWindow);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "codex.rate_limits");
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["status"], 429,
+        "with no known reset a started turn still ends: {err}"
+    );
+    assert!(err["error"].get("resets_at").is_none(), "{err}");
 }
 
 #[tokio::test]

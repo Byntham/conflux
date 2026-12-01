@@ -405,31 +405,19 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     turns.upstream_sent(t.as_str());
                 }
                 if quota_hit {
-                    let streamed = turn.streamed.get();
-                    let mut skip = tried.clone();
-                    skip.insert(account.id.clone());
-                    let out = match app.router.pick(&route, &skip) {
-                        Ok(_) if !streamed => None,
-                        Ok(_) => Some(ClientMsg::Text(
-                            error_frame(
-                                429,
-                                "usage_limit_reached",
-                                "conflux: this codex account ran out of quota. Another account has room, so try again now.",
-                                Some(proxy::pool_reset(Utc::now())),
-                            )
-                            .into(),
+                    let own = |frame: String| Some(ClientMsg::Text(frame.into()));
+                    let spent = HashSet::from([account.id.clone()]);
+                    let out = match (app.router.pick(&route, &spent), turn.streamed.get()) {
+                        (Ok(_), false) => None,
+                        (Ok(_), true) => own(error_frame(
+                            429,
+                            "usage_limit_reached",
+                            "conflux: this codex account ran out of quota. Another account has room, so try again now.",
+                            Some(proxy::pool_reset(Utc::now())),
                         )),
-                        Err(why) => {
-                            let soonest = match why {
-                                NoAccount::AllLimited(soonest) => soonest,
-                                NoAccount::NoneConfigured => None,
-                            };
-                            if streamed || soonest.is_some() {
-                                Some(ClientMsg::Text(no_account_frame(NoAccount::AllLimited(soonest)).into()))
-                            } else {
-                                to_client(msg)
-                            }
-                        }
+                        (Err(why @ NoAccount::AllLimited(Some(_))), _) => own(no_account_frame(why)),
+                        (Err(_), true) => own(no_account_frame(NoAccount::AllLimited(None))),
+                        (Err(_), false) => to_client(msg),
                     };
                     if let Some(out) = out {
                         let _ = client.send(out).await;
