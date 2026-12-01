@@ -153,7 +153,7 @@ impl Router {
             let exhausted = fresh && snap.exhausted(now);
             let windows = if exhausted && !e.settings().allow_overage {
                 snap.shared_windows()
-                    .filter(|w| w.used_pct >= 100.0 && w.resets_at.is_none_or(|r| r > now))
+                    .filter(|w| w.used_pct >= 100.0)
                     .map(|w| w.resets_at)
                     .collect::<Option<Vec<_>>>()
             } else {

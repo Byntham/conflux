@@ -249,14 +249,12 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     let mut tried = HashSet::new();
     let mut refreshed = HashSet::new();
     let mut last_rejection: Option<String> = None;
-    let mut hit_quota = false;
     let (upstream, account) = loop {
         let account = match app.router.pick(&route, &tried) {
             Ok(a) => a,
             Err(why) => {
-                let soonest_known = matches!(why, NoAccount::AllLimited(Some(_)));
                 let frame = match last_rejection {
-                    Some(f) if !(hit_quota && soonest_known) => f,
+                    Some(f) if !matches!(why, NoAccount::AllLimited(Some(_))) => f,
                     _ => no_account_frame(why),
                 };
                 return close_with(&mut client, frame).await;
@@ -291,7 +289,6 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 app.usage.observe_headers(&account.id, Provider::Codex, &h);
                 let rejection = proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now());
                 apply_rejection(&app, &account, &rejection);
-                hit_quota |= matches!(rejection, Rejection::Quota { .. });
                 tried.insert(account.id.clone());
                 last_rejection = Some(String::from_utf8_lossy(&body).to_string()).filter(|s| !s.is_empty());
             }
@@ -568,5 +565,6 @@ mod tests {
         assert_eq!(v["type"], "error");
         assert_eq!(v["status"], 429);
         assert!(proxy::is_codex_usage_limit(&v));
+        assert!(v["error"]["resets_at"].is_i64() && v["error"]["resets_in_seconds"].is_i64());
     }
 }

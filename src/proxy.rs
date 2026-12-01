@@ -626,14 +626,12 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
 
     let mut tried = HashSet::new();
     let mut last_rejection: Option<Response> = None;
-    let mut hit_quota = false;
     loop {
         let account = match app.router.pick(&route, &tried) {
             Ok(a) => a,
             Err(why) => {
-                let soonest_known = matches!(why, NoAccount::AllLimited(Some(_)));
                 return match last_rejection {
-                    Some(r) if !(hit_quota && soonest_known) => r,
+                    Some(r) if !matches!(why, NoAccount::AllLimited(Some(_))) => r,
                     _ => no_account_response(provider, why),
                 };
             }
@@ -716,7 +714,6 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                     app.router.cool(&account.id, scope, *until, router::SHORT_THROTTLE)
                 }
             }
-            hit_quota |= matches!(rejection, Rejection::Quota { .. });
             log(&account, 429);
             last_rejection = Some(buffered_response(StatusCode::TOO_MANY_REQUESTS, &headers, bytes));
             continue;

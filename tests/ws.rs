@@ -253,7 +253,8 @@ async fn a_handshake_401_does_not_hide_the_pool_reset_in_either_order() {
         ws.send(create("m")).await.unwrap();
         let frame = next_json(&mut ws).await.unwrap();
         assert_eq!(frame["status"], 429, "{frame}");
-        assert!(frame["error"]["resets_at"].is_i64(), "{frame}");
+        let resets_in = frame["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+        assert!((1190..=1201).contains(&resets_in), "{frame}");
         assert_eq!(h.fake.ws_headers.lock().unwrap().len(), 2, "both accounts were tried");
     }
 }
