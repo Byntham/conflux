@@ -621,7 +621,13 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
             {"id": "other", "status": "available", "reset_type": "something_else", "expires_at": expires(12)},
             {"id": "lapsed", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(-24)},
         ]);
-        Reply::Json(200, vec![], json!({ "credits": list }).to_string())
+        let listed: Vec<_> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["status"] != "gone")
+            .collect();
+        Reply::Json(200, vec![], json!({ "credits": listed }).to_string())
     };
     let answer = |code: &str| Reply::Json(200, vec![], json!({ "code": code }).to_string());
     let consumed = |h: &Harness| -> Vec<serde_json::Value> {
@@ -664,19 +670,38 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     h.reply("at-c", credits("available"));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
-    h.reply("at-c", credits("available"));
+    h.reply("at-c", credits("gone"));
     h.reply("at-c", answer("already_redeemed"));
     h.reply("at-c", usage(0.0, 1));
     let r = redeem(&h).await.unwrap();
     assert_eq!(
         r.status(),
         200,
-        "a retry with the same key that Codex already applied is the same reset"
+        "a retry after no answer resends the same credit and key, and Codex already applied it"
     );
     let view: serde_json::Value = r.json().await.unwrap();
     assert_eq!(view["usage"]["reset_credits"], 1);
     assert_eq!(view["usage"]["windows"][0]["used_pct"], 0.0);
     assert!(h.app.router.cooldowns(&id).is_empty());
+
+    h.reply("at-c", credits("available"));
+    h.reply(
+        "at-c",
+        Reply::Delayed(Duration::from_millis(300), Box::new(answer("reset"))),
+    );
+    h.reply("at-c", usage(0.0, 0));
+    let (first, second) = tokio::join!(redeem(&h), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        redeem(&h).await
+    });
+    assert_eq!(first.unwrap().status(), 200);
+    let second = second.unwrap();
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        second.json::<serde_json::Value>().await.unwrap()["error"],
+        "a reset is already running on this account",
+        "a second reset on the same account is turned away, not queued behind the first"
+    );
 
     h.reply("at-c", credits("available"));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
@@ -688,7 +713,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     let asked = consumed(&h);
     assert_eq!(
         asked.len(),
-        4,
+        5,
         "a credit Codex already shows as redeemed is not asked for again"
     );
     assert!(
@@ -696,8 +721,9 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         "the live reset that expires first goes first"
     );
     let keys: Vec<_> = asked.iter().map(|b| b["redeem_request_id"].clone()).collect();
-    assert_eq!(keys[1], keys[2], "a retry after no answer reuses its key");
-    assert!(keys[0] != keys[1] && keys[1] != keys[3]);
+    assert_eq!(keys[1], keys[2]);
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4]];
+    assert!(fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)));
 
     let claude = h.add(Provider::Claude, "a").await;
     let r = h

@@ -315,7 +315,7 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
-    unanswered_resets: Mutex<HashMap<String, UnansweredReset>>,
+    resets: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<UnansweredReset>>>>>,
     http: reqwest::Client,
     ep: Endpoints,
 }
@@ -347,7 +347,7 @@ impl Usage {
                 })
             }),
             paused: AtomicBool::new(false),
-            unanswered_resets: Mutex::default(),
+            resets: Mutex::default(),
             http,
             ep,
         }
@@ -561,18 +561,20 @@ impl Usage {
     }
 
     pub async fn redeem_codex_reset(&self, e: &AccountEntry) -> anyhow::Result<String> {
+        let slot = self.resets.lock().unwrap().entry(e.id.clone()).or_default().clone();
+        let Ok(mut unanswered) = slot.try_lock_owned() else {
+            return Ok("busy".into());
+        };
         let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
         let credits = listed["credits"].as_array().cloned().unwrap_or_default();
-        let status_of = |id: &str| credits.iter().find(|c| c["id"] == id).map(|c| c["status"].clone());
-        let unanswered = self.unanswered_resets.lock().unwrap().get(&e.id).cloned();
-        let retry = match unanswered {
-            Some(u) if status_of(&u.credit_id) == Some(json!("redeemed")) => {
-                self.unanswered_resets.lock().unwrap().remove(&e.id);
-                return Ok("reset".into());
-            }
-            Some(u) if status_of(&u.credit_id).is_some() => Some(u),
-            _ => None,
-        };
+        if let Some(u) = unanswered.as_ref()
+            && credits
+                .iter()
+                .any(|c| c["id"] == u.credit_id.as_str() && c["status"] == "redeemed")
+        {
+            *unanswered = None;
+            return Ok("reset".into());
+        }
         let now = Utc::now();
         let soonest = || {
             credits
@@ -592,14 +594,11 @@ impl Usage {
                     request_id: uuid::Uuid::new_v4().to_string(),
                 })
         };
-        let retrying = retry.is_some();
-        let Some(attempt) = retry.or_else(soonest) else {
+        let retrying = unanswered.is_some();
+        let Some(attempt) = unanswered.clone().or_else(soonest) else {
             return Ok("no_credit".into());
         };
-        self.unanswered_resets
-            .lock()
-            .unwrap()
-            .insert(e.id.clone(), attempt.clone());
+        *unanswered = Some(attempt.clone());
         let done = codex_answer(
             self.codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
                 .json(&json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.credit_id })),
@@ -608,7 +607,7 @@ impl Usage {
         let code = done["code"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Codex answered the reset without a result code"))?;
-        self.unanswered_resets.lock().unwrap().remove(&e.id);
+        *unanswered = None;
         Ok(match code {
             "already_redeemed" if retrying => "reset".into(),
             other => other.into(),

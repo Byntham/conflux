@@ -517,6 +517,12 @@ pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -
         ));
     }
     let code = app.usage.redeem_codex_reset(&e).await?;
+    if code == "busy" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a reset is already running on this account".into(),
+        ));
+    }
     app.usage.invalidate(&id);
     if let Err(err) = app.usage.poll(&e).await {
         tracing::warn!(account = %id, "usage poll after a banked reset failed: {err}");
