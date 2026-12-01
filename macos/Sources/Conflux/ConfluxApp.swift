@@ -234,7 +234,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 enum MenuBarIcon {
     private static let logo: CGPath? = Bundle.main.url(forResource: "icon", withExtension: "svg")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-        .flatMap { Logo.path(svg: $0, grow: 8) }
+        .flatMap { Logo.path(svg: $0, grow: Logo.smallGrowth) }
     private struct Key: Hashable {
         let badge: NSColor?
         let dimmed: Bool

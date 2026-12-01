@@ -839,6 +839,8 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .unwrap();
+    assert!(icon.ends_with(&format!("?v={}", conflux::update::CURRENT)), "{icon}");
+    assert_eq!(page.matches(icon).count(), 3, "{icon}");
     let served = hub.http.get(format!("{}{icon}", hub.base)).send().await.unwrap();
     assert_eq!(served.status(), StatusCode::OK, "{icon}");
     assert_eq!(served.headers()["content-type"], "image/svg+xml", "{icon}");

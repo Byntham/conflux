@@ -173,7 +173,7 @@ fn serve(paths: Paths, exe: PathBuf, reopened: Signal, mut open: bool) -> Result
         (0x2c, 0x2c, 0x2c, 0xff)
     };
     let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_html(PAGE.replace("__LOGO__", logo_circles()))
+        .with_html(PAGE.replace("__LOGO__", &logo_circles()))
         .with_background_color(background)
         .with_ipc_handler(move |request| {
             let _ = page_proxy.send_event(Message::Page(request.into_body()));
@@ -894,10 +894,11 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn logo_circles() -> &'static str {
-    let start = LOGO.find("<circle").unwrap_or(0);
-    let end = LOGO.rfind("/>").map_or(start, |end| end + 2);
-    &LOGO[start..end]
+fn logo_circles() -> String {
+    LOGO.split("<circle")
+        .skip(1)
+        .filter_map(|tag| tag.find("/>").map(|end| format!("<circle{}/>", &tag[..end])))
+        .collect()
 }
 
 fn logo() -> Option<tiny_skia::Path> {

@@ -2,6 +2,7 @@ import AppKit
 
 enum Logo {
     static let box: CGFloat = 1024
+    static let smallGrowth: CGFloat = 8
 
     static func path(svg: String, grow: CGFloat = 0) -> CGPath? {
         let path = CGMutablePath()

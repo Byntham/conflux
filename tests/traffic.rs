@@ -282,6 +282,19 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
     limits.check("/ gzip bytes", page.bytes().await.unwrap().len(), 49_000, GREW);
     let page = text(&h, "/").await;
     limits.check("/ decoded bytes", page.len(), 181_000, GREW);
+    let icon = packed
+        .get(format!("{}/conflux/api/dashboard/icon.svg", h.base))
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(icon.headers()["content-encoding"], "gzip");
+    limits.check(
+        "/conflux/api/dashboard/icon.svg gzip bytes",
+        icon.bytes().await.unwrap().len(),
+        1_400,
+        "assets/icon.svg grew, and every browser downloads it again after an update.",
+    );
     let reload = get(&h, "/", page_tag.to_str().unwrap()).await;
     let missed = usize::from(reload.status() != 304);
     limits.check(

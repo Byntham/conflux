@@ -3,7 +3,8 @@ import AppKit
 let arguments = CommandLine.arguments
 guard arguments.count == 3,
       let svg = try? String(contentsOfFile: arguments[1], encoding: .utf8),
-      let logo = Logo.path(svg: svg)
+      let logo = Logo.path(svg: svg),
+      let small = Logo.path(svg: svg, grow: Logo.smallGrowth)
 else {
     FileHandle.standardError.write("usage: make-icon <icon.svg> <out.iconset>\n".data(using: .utf8)!)
     exit(1)
@@ -50,7 +51,7 @@ func render(pixels: Int) -> Data {
     context.restoreGState()
 
     context.setFillColor(NSColor.white.cgColor)
-    Logo.draw(logo, in: body.insetBy(dx: 140, dy: 140), context: context)
+    Logo.draw(pixels <= 64 ? small : logo, in: body.insetBy(dx: 140, dy: 140), context: context)
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
