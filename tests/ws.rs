@@ -2,6 +2,7 @@ mod common;
 
 use std::time::Duration;
 
+use chrono::Utc;
 use common::{Harness, Reply, WsScript};
 use conflux::accounts::Provider;
 use conflux::requests::Speed;
@@ -192,13 +193,42 @@ async fn handshake_quota_rejection_fails_over() {
     } else {
         ("at-b", &b, "at-a")
     };
-    h.ws_script(first, WsScript::RejectHandshake429);
+    h.ws_script(first, WsScript::RejectHandshake429(600));
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     next_json(&mut ws).await.unwrap();
     next_json(&mut ws).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
     assert_eq!(h.app.router.cooldowns(first_id).len(), 1);
+
+    for (secs_a, secs_b) in [(600, 3600), (3600, 600)] {
+        let h = Harness::new().await;
+        h.add(Provider::Codex, "a").await;
+        h.add(Provider::Codex, "b").await;
+        h.ws_script("at-a", WsScript::RejectHandshake429(secs_a));
+        h.ws_script("at-b", WsScript::RejectHandshake429(secs_b));
+        let mut ws = open(&h, &[]).await.unwrap();
+        ws.send(create("m")).await.unwrap();
+        let err = next_json(&mut ws).await.unwrap();
+        assert_eq!(err["status"], 429);
+        let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+        assert!((1190..=1201).contains(&resets_in), "{err}");
+        assert_eq!(h.fake.ws_headers.lock().unwrap().len(), 2, "both accounts were tried");
+    }
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "a").await;
+    h.add(Provider::Codex, "b").await;
+    let billing = 8 * 86400;
+    h.ws_script("at-a", WsScript::RejectHandshake429(billing));
+    h.ws_script("at-b", WsScript::RejectHandshake429(billing));
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["error"]["resets_in_seconds"], billing,
+        "with no known pool reset the upstream frame passes through"
+    );
 }
 
 #[tokio::test]
@@ -216,6 +246,31 @@ async fn handshake_401_with_a_failed_refresh_reports_the_401() {
     let frame = next_json(&mut ws).await.unwrap();
     assert_eq!(frame["status"], 401);
     assert_eq!(frame["error"]["message"], "token revoked");
+}
+
+#[tokio::test]
+async fn a_handshake_401_does_not_hide_the_pool_reset_in_either_order() {
+    for quota_first in [true, false] {
+        let h = Harness::new().await;
+        let a = h.add(Provider::Codex, "a").await;
+        let b = h.add(Provider::Codex, "b").await;
+        let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+        let (quota, revoked) = if quota_first { (first, second) } else { (second, first) };
+        h.ws_script(quota, WsScript::RejectHandshake429(600));
+        h.ws_script(revoked, WsScript::RejectHandshake401);
+        h.fake
+            .refresh_replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Json(503, vec![], "busy".into()));
+        let mut ws = open(&h, &[]).await.unwrap();
+        ws.send(create("m")).await.unwrap();
+        let frame = next_json(&mut ws).await.unwrap();
+        assert_eq!(frame["status"], 429, "{frame}");
+        let resets_in = frame["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+        assert!((1190..=1201).contains(&resets_in), "{frame}");
+        assert_eq!(h.fake.ws_headers.lock().unwrap().len(), 2, "both accounts were tried");
+    }
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::response::Response;
 use bytes::Bytes;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use futures_util::{Stream, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use serde_json::{Value, json};
@@ -418,6 +418,30 @@ pub fn provider_error(provider: Provider, status: StatusCode, kind: &str, messag
     json_response(status, body, None)
 }
 
+pub fn whole_second_after(t: DateTime<Utc>) -> DateTime<Utc> {
+    let up = i64::from(t.timestamp_subsec_nanos() > 0);
+    DateTime::from_timestamp(t.timestamp() + up, 0).unwrap_or(t)
+}
+
+pub fn pool_reset(soonest: DateTime<Utc>) -> (DateTime<Utc>, i64) {
+    let at = whole_second_after(soonest);
+    (at, (at.timestamp() - Utc::now().timestamp()).max(1))
+}
+
+pub fn all_limited_message(provider: Provider, reset: Option<(DateTime<Utc>, i64)>) -> String {
+    let head = format!("conflux: every {provider} account is out of quota or rate limited.");
+    match reset {
+        Some((at, secs)) => format!(
+            "{head} The soonest resets at {} (reset after {}h {}m {}s).",
+            at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            secs / 3600,
+            secs % 3600 / 60,
+            secs % 60
+        ),
+        None => head,
+    }
+}
+
 fn no_account_response(provider: Provider, why: NoAccount) -> Response {
     match why {
         NoAccount::NoneConfigured => provider_error(
@@ -427,18 +451,16 @@ fn no_account_response(provider: Provider, why: NoAccount) -> Response {
             &format!("conflux: no {provider} account is logged in on the hub. Run `conflux login {provider}` there."),
         ),
         NoAccount::AllLimited(soonest) => {
-            let now = Utc::now();
-            let secs = soonest.map(|t| (t - now).num_seconds().max(1));
-            let message = match soonest {
-                Some(t) => format!("conflux: every {provider} account is rate limited. The soonest frees up at {t}."),
-                None => format!("conflux: every {provider} account is rate limited."),
-            };
+            let reset = soonest.map(pool_reset);
+            let secs = reset.map(|(_, s)| s);
+            let message = all_limited_message(provider, reset);
             let body = match provider {
                 Provider::Claude => json!({"type": "error", "error": {"type": "rate_limit_error", "message": message}}),
                 Provider::Codex | Provider::Grok | Provider::Muse => json!({"error": {
                     "type": "usage_limit_reached",
                     "message": message,
                     "resets_in_seconds": secs,
+                    "resets_at": reset.map(|(t, _)| t.timestamp()),
                 }}),
             };
             json_response(
@@ -607,7 +629,12 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     loop {
         let account = match app.router.pick(&route, &tried) {
             Ok(a) => a,
-            Err(why) => return last_rejection.unwrap_or_else(|| no_account_response(provider, why)),
+            Err(why) => {
+                return match last_rejection {
+                    Some(r) if !matches!(why, NoAccount::AllLimited(Some(_))) => r,
+                    _ => no_account_response(provider, why),
+                };
+            }
         };
         if !app.accepting_requests() {
             return provider_error(provider, StatusCode::SERVICE_UNAVAILABLE, "api_error", HUB_NOT_ACTIVE);
@@ -663,7 +690,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                     &account.id,
                     router::ACCOUNT,
                     Utc::now() + chrono::Duration::seconds(60),
-                    "upstream 401",
+                    router::UNAUTHORIZED,
                 );
                 log(&account, 401);
                 last_rejection = Some(buffered_response(StatusCode::UNAUTHORIZED, &headers, bytes));

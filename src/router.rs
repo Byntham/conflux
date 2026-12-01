@@ -15,6 +15,7 @@ pub const SHORT_COOLDOWN: chrono::Duration = chrono::Duration::seconds(30);
 const ACCOUNT_SCOPE: &str = "account";
 const MODEL_SCOPE: &str = "model:";
 pub const SHORT_THROTTLE: &str = "short rate limit";
+pub const UNAUTHORIZED: &str = "upstream 401";
 
 pub fn model_scope(model: &str) -> String {
     format!("{MODEL_SCOPE}{model}")
@@ -99,16 +100,18 @@ impl Router {
         })
     }
 
-    fn cooling(st: &State, id: &str, model: Option<&str>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let cds = st.cooldowns.get(id)?;
-        let mut until = None;
-        for c in cds.values() {
-            let applies = c.scope == ACCOUNT_SCOPE || model.is_some_and(|m| c.scope == model_scope(m));
-            if applies && c.until > now {
-                until = Some(until.map_or(c.until, |u: DateTime<Utc>| u.max(c.until)));
-            }
-        }
-        until
+    fn cooling<'a>(
+        st: &'a State,
+        id: &str,
+        model: Option<&'a str>,
+        now: DateTime<Utc>,
+    ) -> impl Iterator<Item = &'a Cooldown> {
+        st.cooldowns.get(id).into_iter().flat_map(move |cds| {
+            cds.values().filter(move |c| {
+                let applies = c.scope == ACCOUNT_SCOPE || model.is_some_and(|m| c.scope == model_scope(m));
+                applies && c.until > now
+            })
+        })
     }
 
     pub fn pick(&self, req: &RouteRequest, tried: &HashSet<String>) -> Result<Arc<AccountEntry>, NoAccount> {
@@ -130,9 +133,6 @@ impl Router {
                 continue;
             }
             any_configured = true;
-            if tried.contains(&e.id) {
-                continue;
-            }
             let snap = self.usage.get(&e.id);
             if let Some(block) = st.billing_blocked.get(&e.id) {
                 if !block.cleared_by(&snap, now) {
@@ -149,17 +149,27 @@ impl Router {
                     !lifted
                 });
             }
-            if let Some(until) = Self::cooling(&st, &e.id, model, now) {
-                soonest = Some(soonest.map_or(until, |s| s.min(until)));
-                continue;
-            }
             let fresh = snap.is_fresh(now);
             let exhausted = fresh && snap.exhausted(now);
-            if exhausted {
-                let full = snap.shared_windows().filter(|w| w.used_pct >= 100.0);
-                if let Some(r) = full.filter_map(|w| w.resets_at).max() {
-                    soonest = Some(soonest.map_or(r, |s| s.min(r)));
-                }
+            let windows = if exhausted && !e.settings().allow_overage {
+                snap.shared_windows()
+                    .filter(|w| w.used_pct >= 100.0)
+                    .map(|w| w.resets_at)
+                    .collect::<Option<Vec<_>>>()
+            } else {
+                Some(Vec::new())
+            };
+            let cooldowns: Vec<_> = Self::cooling(&st, &e.id, model, now).collect();
+            let unauthorized = cooldowns.iter().any(|c| c.reason == UNAUTHORIZED);
+            let cooled_until = cooldowns.iter().map(|c| c.until).max();
+            let reset = windows
+                .filter(|_| !unauthorized)
+                .and_then(|w| w.into_iter().chain(cooled_until).max());
+            if let Some(r) = reset {
+                soonest = Some(soonest.map_or(r, |s| s.min(r)));
+            }
+            if !cooldowns.is_empty() || tried.contains(&e.id) {
+                continue;
             }
             if exhausted || (fresh && snap.overage_in_use) {
                 if e.settings().allow_overage {
@@ -375,6 +385,49 @@ mod tests {
         let req = route(Provider::Claude);
         let account = router.pick(&req, &HashSet::new()).unwrap();
         assert_eq!(account.id, id(Provider::Claude, "b"));
+    }
+
+    #[test]
+    fn soonest_reset_is_the_latest_known_block_of_each_account() {
+        let (_d, store, usage, router) = setup(&[
+            ("a", Provider::Claude),
+            ("b", Provider::Claude),
+            ("c", Provider::Claude),
+            ("d", Provider::Claude),
+        ]);
+        let now = Utc::now();
+        let minute = chrono::Duration::minutes(1);
+        usage.set(&id(Provider::Claude, "a"), snap(1, 10.0, 100.0));
+        router.cool(&id(Provider::Claude, "a"), ACCOUNT, now + minute, UNAUTHORIZED);
+        usage.set(&id(Provider::Claude, "b"), snap(-1, 100.0, 100.0));
+        router.cool(
+            &id(Provider::Claude, "b"),
+            ACCOUNT,
+            now + minute * 5,
+            "Claude subscription limit",
+        );
+        let mut unknown = snap(100, 100.0, 10.0);
+        unknown.windows[0].resets_at = None;
+        usage.set(&id(Provider::Claude, "c"), unknown);
+        router.cool(
+            &id(Provider::Claude, "c"),
+            ACCOUNT,
+            now + minute,
+            "Claude subscription limit",
+        );
+        let d = id(Provider::Claude, "d");
+        store
+            .get(&d)
+            .unwrap()
+            .update_settings(|s| s.allow_overage = true)
+            .unwrap();
+        usage.set(&d, snap(100, 10.0, 100.0));
+        router.cool(&d, ACCOUNT, now + minute * 90, "Claude subscription limit");
+        let Err(NoAccount::AllLimited(Some(soonest))) = router.pick(&route(Provider::Claude), &HashSet::new()) else {
+            panic!("every account is blocked");
+        };
+        let wait = soonest - now;
+        assert!(wait > minute * 89 && wait < minute * 91, "{soonest}");
     }
 
     #[test]

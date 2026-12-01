@@ -34,7 +34,7 @@ pub enum WsScript {
     ErroredTurn,
     RestartedTurn,
     CutTurn,
-    RejectHandshake429,
+    RejectHandshake429(i64),
     RejectHandshake401,
 }
 
@@ -128,9 +128,14 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
         .get_mut(&token)
         .and_then(|q| q.pop_front())
         .unwrap_or(WsScript::Normal);
-    if let WsScript::RejectHandshake429 = script {
-        let body = json!({"error": {"type": "usage_limit_reached", "resets_in_seconds": 3600}}).to_string();
-        return Response::builder().status(429).body(Body::from(body)).unwrap();
+    if let WsScript::RejectHandshake429(secs) = script {
+        let body = json!({"error": {"type": "usage_limit_reached", "resets_in_seconds": secs}}).to_string();
+        return Response::builder()
+            .status(429)
+            .header("x-codex-primary-used-percent", "100")
+            .header("x-codex-primary-reset-after-seconds", (secs * 2).to_string())
+            .body(Body::from(body))
+            .unwrap();
     }
     if let WsScript::RejectHandshake401 = script {
         return Response::builder()
