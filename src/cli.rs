@@ -382,6 +382,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Tray => bail!("the tray app runs only on Windows"),
         Command::Update { machines } => update(&daemon, machines).await,
         Command::Worker => {
+            #[cfg(windows)]
+            service::keep_std_handles_private();
             if cfg.role == Role::Hub
                 && let Some((dir, _)) = hubmove::find_pending(&paths)?
             {

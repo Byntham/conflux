@@ -271,11 +271,12 @@ pub fn install() -> Result<String> {
         if !windows_write_start_menu_shortcut(&exe) {
             eprintln!("Warning: could not add conflux to the Start menu. Run `conflux tray` to open the tray app.");
         }
+        let log = crate::config::Paths::from_env()?.log_file();
         windows_stop_service();
         windows_start(&exe)?;
         Ok(format!(
             "a startup entry that runs conflux and its tray app when you sign in (logs in {})",
-            crate::config::Paths::from_env()?.log_file().display()
+            log.display()
         ))
     } else if cfg!(target_os = "macos") {
         let log = home()?.join("Library/Logs/conflux.log");

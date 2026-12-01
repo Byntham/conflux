@@ -22,6 +22,7 @@ const DRAIN_POLL: Duration = Duration::from_millis(100);
 const PROBE_EVERY: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const MISSES_BEFORE_RESTART: u32 = 3;
+const LOG_BEFORE_EXIT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize)]
 struct Invitation {
@@ -90,7 +91,12 @@ impl Lifecycle {
         let lifecycle = self.clone();
         let watching = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
             if lifecycle.hung(addr, PROBE_EVERY, PROBE_TIMEOUT) {
-                tracing::error!(%addr, "this conflux stopped answering requests; restarting it");
+                let (logged, written) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    tracing::error!(%addr, "this conflux stopped answering requests; restarting it");
+                    let _ = logged.send(());
+                });
+                let _ = written.recv_timeout(LOG_BEFORE_EXIT);
                 std::process::exit(1);
             }
         });

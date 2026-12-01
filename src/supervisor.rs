@@ -43,6 +43,7 @@ pub fn log_to_file() -> Result<()> {
         .append(true)
         .open(&log)
         .with_context(|| format!("open {}", log.display()))?;
+    eprintln!("conflux logs to {}", log.display());
     let handle = file.into_raw_handle();
     for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         if unsafe { SetStdHandle(id, handle) } == 0 {
