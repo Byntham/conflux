@@ -320,6 +320,14 @@ pub struct Usage {
     ep: Endpoints,
 }
 
+pub enum ResetOutcome {
+    Reset,
+    Busy,
+    NoCredit,
+    NothingToReset,
+    AlreadyRedeemed,
+}
+
 #[derive(Clone)]
 struct UnansweredReset {
     credit_id: String,
@@ -560,20 +568,40 @@ impl Usage {
         r
     }
 
-    pub async fn redeem_codex_reset(&self, e: &AccountEntry) -> anyhow::Result<String> {
+    pub async fn redeem_codex_reset(&self, e: &AccountEntry) -> anyhow::Result<ResetOutcome> {
         let slot = self.resets.lock().unwrap().entry(e.id.clone()).or_default().clone();
         let Ok(mut unanswered) = slot.try_lock_owned() else {
-            return Ok("busy".into());
+            return Ok(ResetOutcome::Busy);
         };
-        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
-        let credits = listed["credits"].as_array().cloned().unwrap_or_default();
+        let outcome = self.consume_reset(e, &mut unanswered).await?;
+        self.invalidate(&e.id);
+        if let Err(err) = self.poll(e).await {
+            tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
+        }
+        Ok(outcome)
+    }
+
+    async fn consume_reset(
+        &self,
+        e: &AccountEntry,
+        unanswered: &mut Option<UnansweredReset>,
+    ) -> anyhow::Result<ResetOutcome> {
+        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await;
+        let credits = match listed {
+            Ok(v) => v["credits"].as_array().cloned().unwrap_or_default(),
+            Err(err) if unanswered.is_some() => {
+                tracing::warn!(account = %e.id, "could not list Codex resets, so the unanswered one is sent again: {err}");
+                Vec::new()
+            }
+            Err(err) => return Err(err),
+        };
         if let Some(u) = unanswered.as_ref()
             && credits
                 .iter()
                 .any(|c| c["id"] == u.credit_id.as_str() && c["status"] == "redeemed")
         {
             *unanswered = None;
-            return Ok("reset".into());
+            return Ok(ResetOutcome::Reset);
         }
         let now = Utc::now();
         let soonest = || {
@@ -596,22 +624,37 @@ impl Usage {
         };
         let retrying = unanswered.is_some();
         let Some(attempt) = unanswered.clone().or_else(soonest) else {
-            return Ok("no_credit".into());
+            return Ok(ResetOutcome::NoCredit);
         };
+        if retrying {
+            tracing::info!(account = %e.id, credit = %attempt.credit_id, "sending a reset that got no answer again");
+        }
         *unanswered = Some(attempt.clone());
-        let done = codex_answer(
-            self.codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
-                .json(&json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.credit_id })),
-        )
-        .await?;
-        let code = done["code"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Codex answered the reset without a result code"))?;
+        let resp = self
+            .codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
+            .json(&json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.credit_id }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let still_pending = [http::StatusCode::CONFLICT, http::StatusCode::TOO_MANY_REQUESTS];
+        if status.is_client_error() && !still_pending.contains(&status) {
+            *unanswered = None;
+            anyhow::bail!("Codex refused the reset with HTTP {status}");
+        }
+        if !status.is_success() {
+            anyhow::bail!("Codex answered the reset with HTTP {status}");
+        }
+        let done: Value = resp.json().await?;
+        let outcome = match done["code"].as_str() {
+            Some("reset") => ResetOutcome::Reset,
+            Some("nothing_to_reset") => ResetOutcome::NothingToReset,
+            Some("no_credit") => ResetOutcome::NoCredit,
+            Some("already_redeemed") if retrying => ResetOutcome::Reset,
+            Some("already_redeemed") => ResetOutcome::AlreadyRedeemed,
+            other => anyhow::bail!("Codex answered the reset with {other:?}"),
+        };
         *unanswered = None;
-        Ok(match code {
-            "already_redeemed" if retrying => "reset".into(),
-            other => other.into(),
-        })
+        Ok(outcome)
     }
 
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {

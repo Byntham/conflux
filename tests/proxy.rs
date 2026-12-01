@@ -685,13 +685,16 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     assert!(h.app.router.cooldowns(&id).is_empty());
 
     h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("reset"));
     h.reply(
         "at-c",
-        Reply::Delayed(Duration::from_millis(300), Box::new(answer("reset"))),
+        Reply::Delayed(Duration::from_millis(300), Box::new(usage(0.0, 0))),
     );
-    h.reply("at-c", usage(0.0, 0));
+    let consumes_so_far = consumed(&h).len();
     let (first, second) = tokio::join!(redeem(&h), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        while consumed(&h).len() == consumes_so_far {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         redeem(&h).await
     });
     assert_eq!(first.unwrap().status(), 200);
@@ -700,9 +703,19 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     assert_eq!(
         second.json::<serde_json::Value>().await.unwrap()["error"],
         "a reset is already running on this account",
-        "a second reset on the same account is turned away, not queued behind the first"
+        "a second reset is turned away until the first has polled usage and answered"
     );
 
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    h.reply("at-c", Reply::Json(503, vec![], "{}".into()));
+    h.reply("at-c", Reply::Json(404, vec![], "{}".into()));
+    assert_eq!(
+        redeem(&h).await.unwrap().status(),
+        StatusCode::BAD_GATEWAY,
+        "a failed list still resends the unanswered reset, and Codex refuses it"
+    );
     h.reply("at-c", credits("available"));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
@@ -713,7 +726,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     let asked = consumed(&h);
     assert_eq!(
         asked.len(),
-        5,
+        7,
         "a credit Codex already shows as redeemed is not asked for again"
     );
     assert!(
@@ -722,8 +735,12 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
     let keys: Vec<_> = asked.iter().map(|b| b["redeem_request_id"].clone()).collect();
     assert_eq!(keys[1], keys[2]);
-    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4]];
-    assert!(fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)));
+    assert_eq!(keys[4], keys[5]);
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[6]];
+    assert!(
+        fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)),
+        "a refused reset is forgotten, so the next one gets a new key"
+    );
 
     let claude = h.add(Provider::Claude, "a").await;
     let r = h

@@ -17,7 +17,7 @@ use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
 use crate::machines;
 use crate::oauth::{self, DevicePoll, DeviceToken, Pkce};
-use crate::usage::Snapshot;
+use crate::usage::{ResetOutcome, Snapshot};
 use crate::{dashboard, setup, update};
 
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
@@ -516,27 +516,13 @@ pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -
             "only Codex accounts have banked resets".into(),
         ));
     }
-    let code = app.usage.redeem_codex_reset(&e).await?;
-    if code == "busy" {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "a reset is already running on this account".into(),
-        ));
-    }
-    app.usage.invalidate(&id);
-    if let Err(err) = app.usage.poll(&e).await {
-        tracing::warn!(account = %id, "usage poll after a banked reset failed: {err}");
-    }
     let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
-    match code.as_str() {
-        "reset" => Ok(Json(account_view(&app, &e))),
-        "no_credit" => refused("this account has no banked resets"),
-        "nothing_to_reset" => refused("Codex found nothing to reset on this account and kept its reset"),
-        "already_redeemed" => refused("Codex says this reset was already used"),
-        other => Err(ApiError(
-            StatusCode::BAD_GATEWAY,
-            format!("Codex answered the reset with {other}"),
-        )),
+    match app.usage.redeem_codex_reset(&e).await? {
+        ResetOutcome::Reset => Ok(Json(account_view(&app, &e))),
+        ResetOutcome::Busy => refused("a reset is already running on this account"),
+        ResetOutcome::NoCredit => refused("this account has no banked resets"),
+        ResetOutcome::NothingToReset => refused("Codex found nothing to reset on this account and kept its reset"),
+        ResetOutcome::AlreadyRedeemed => refused("Codex says this reset was already used"),
     }
 }
 
