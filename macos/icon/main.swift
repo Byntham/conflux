@@ -41,16 +41,16 @@ func render(pixels: Int) -> Data {
     let gradient = CGGradient(
         colorsSpace: CGColorSpaceCreateDeviceRGB(),
         colors: [
-            NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.89, green: 0.95, blue: 0.96, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.082, green: 0.592, blue: 0.659, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.192, green: 0.208, blue: 0.659, alpha: 1).cgColor,
         ] as CFArray,
         locations: [0, 1]
     )!
-    context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 100), end: CGPoint(x: 0, y: 924), options: [])
+    context.drawLinearGradient(gradient, start: CGPoint(x: 100, y: 100), end: CGPoint(x: 924, y: 924), options: [])
     context.restoreGState()
 
-    context.setFillColor(NSColor(srgbRed: 0.055, green: 0.373, blue: 0.447, alpha: 1).cgColor)
-    Logo.draw(logo, in: body.insetBy(dx: 190, dy: 170), context: context)
+    context.setFillColor(NSColor.white.cgColor)
+    Logo.draw(logo, in: body.insetBy(dx: 140, dy: 140), context: context)
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

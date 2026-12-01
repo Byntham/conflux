@@ -17,6 +17,7 @@ use crate::update;
 
 const PAGE: &str = include_str!("dashboard.html");
 const FONT: &[u8] = include_bytes!("dashboard.woff2");
+const ICON: &str = include_str!("../assets/icon.svg");
 const INSTALL_BASE: &str = "https://raw.githubusercontent.com/Byntham/conflux/main";
 
 type Asks = Query<BTreeMap<String, String>>;
@@ -52,6 +53,14 @@ pub async fn font() -> Response {
         (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
     ];
     (named, FONT).into_response()
+}
+
+pub async fn icon() -> Response {
+    let named = [
+        (header::CONTENT_TYPE, "image/svg+xml"),
+        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+    ];
+    (named, ICON).into_response()
 }
 
 pub fn hub_name(app: &App, request_host: Option<&str>) -> String {

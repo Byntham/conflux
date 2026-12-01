@@ -45,6 +45,7 @@ use crate::config::{Config, Paths};
 
 const PAGE: &str = include_str!("tray.html");
 const LOGO: &str = include_str!("../assets/icon.svg");
+const SMALL_LOGO_DOT_GROWTH: f32 = 8.0;
 const WIDTH: f64 = 360.0;
 const MARGIN: f64 = 12.0;
 const TICK: Duration = Duration::from_secs(3);
@@ -172,7 +173,7 @@ fn serve(paths: Paths, exe: PathBuf, reopened: Signal, mut open: bool) -> Result
         (0x2c, 0x2c, 0x2c, 0xff)
     };
     let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_html(PAGE.replace("__LOGO__", logo_data().unwrap_or_default()))
+        .with_html(PAGE.replace("__LOGO__", logo_circles()))
         .with_background_color(background)
         .with_ipc_handler(move |request| {
             let _ = page_proxy.send_event(Message::Page(request.into_body()));
@@ -893,60 +894,23 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn logo_data() -> Option<&'static str> {
-    let start = LOGO.find(" d=\"")? + 4;
-    let end = start + LOGO[start..].find('"')?;
-    Some(&LOGO[start..end])
+fn logo_circles() -> &'static str {
+    let start = LOGO.find("<circle").unwrap_or(0);
+    let end = LOGO.rfind("/>").map_or(start, |end| end + 2);
+    &LOGO[start..end]
 }
 
 fn logo() -> Option<tiny_skia::Path> {
     let mut builder = PathBuilder::new();
-    let mut numbers: Vec<f32> = Vec::new();
-    let mut command = 'M';
-    let mut token = String::new();
-    let finish = |command: char, numbers: &mut Vec<f32>, builder: &mut PathBuilder| {
-        match command {
-            'M' => {
-                for (i, [x, y]) in numbers.as_chunks::<2>().0.iter().enumerate() {
-                    if i == 0 {
-                        builder.move_to(*x, *y);
-                    } else {
-                        builder.line_to(*x, *y);
-                    }
-                }
-            }
-            'L' => numbers
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .for_each(|[x, y]| builder.line_to(*x, *y)),
-            'C' => numbers
-                .as_chunks::<6>()
-                .0
-                .iter()
-                .for_each(|[a, b, c, d, x, y]| builder.cubic_to(*a, *b, *c, *d, *x, *y)),
-            'Z' | 'z' => builder.close(),
-            _ => {}
-        }
-        numbers.clear();
-    };
-    for c in logo_data()?.chars().chain(std::iter::once(' ')) {
-        if c.is_ascii_digit() || c == '.' {
-            token.push(c);
-            continue;
-        }
-        if let Ok(n) = token.parse() {
-            numbers.push(n);
-        }
-        token.clear();
-        if c == '-' {
-            token.push('-');
-        } else if c.is_ascii_alphabetic() {
-            finish(command, &mut numbers, &mut builder);
-            command = c;
+    for tag in LOGO.split("<circle").skip(1) {
+        let number = |name: &str| {
+            let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+            tag[start..].split('"').next()?.parse::<f32>().ok()
+        };
+        if let (Some(x), Some(y), Some(r)) = (number("cx"), number("cy"), number("r")) {
+            builder.push_circle(x, y, r + SMALL_LOGO_DOT_GROWTH);
         }
     }
-    finish(command, &mut numbers, &mut builder);
     builder.finish()
 }
 

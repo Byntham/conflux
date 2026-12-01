@@ -3,58 +3,21 @@ import AppKit
 enum Logo {
     static let box: CGFloat = 1024
 
-    static func path(svg: String) -> CGPath? {
-        guard let start = svg.range(of: " d=\""),
-              let end = svg[start.upperBound...].firstIndex(of: "\"")
-        else { return nil }
-        return parse(String(svg[start.upperBound..<end]))
+    static func path(svg: String, grow: CGFloat = 0) -> CGPath? {
+        let path = CGMutablePath()
+        for tag in svg.components(separatedBy: "<circle").dropFirst() {
+            guard let x = number(tag, "cx"), let y = number(tag, "cy"), let dot = number(tag, "r") else { continue }
+            let r = dot + grow
+            path.addEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+        }
+        return path.isEmpty ? nil : path
     }
 
-    static func parse(_ d: String) -> CGPath {
-        let path = CGMutablePath()
-        var command: Character = "M"
-        var numbers: [CGFloat] = []
-        var token = ""
-
-        func endNumber() {
-            if let n = Double(token) { numbers.append(CGFloat(n)) }
-            token = ""
-        }
-        func point(_ i: Int) -> CGPoint { CGPoint(x: numbers[i], y: numbers[i + 1]) }
-        func endCommand() {
-            endNumber()
-            switch command {
-            case "M", "L":
-                for i in stride(from: 0, to: numbers.count - 1, by: 2) {
-                    if command == "M" && i == 0 { path.move(to: point(i)) } else { path.addLine(to: point(i)) }
-                }
-            case "C":
-                for i in stride(from: 0, to: numbers.count - 5, by: 6) {
-                    path.addCurve(to: point(i + 4), control1: point(i), control2: point(i + 2))
-                }
-            case "Z", "z":
-                path.closeSubpath()
-            default:
-                break
-            }
-            numbers = []
-        }
-
-        for c in d {
-            if c.isLetter {
-                endCommand()
-                command = c
-            } else if c == "-" {
-                endNumber()
-                token = "-"
-            } else if c.isNumber || c == "." {
-                token.append(c)
-            } else {
-                endNumber()
-            }
-        }
-        endCommand()
-        return path
+    private static func number(_ tag: String, _ name: String) -> CGFloat? {
+        guard let start = tag.range(of: " \(name)=\""),
+              let end = tag[start.upperBound...].firstIndex(of: "\"")
+        else { return nil }
+        return Double(tag[start.upperBound..<end]).map { CGFloat($0) }
     }
 
     static func draw(_ path: CGPath, in rect: CGRect, context: CGContext) {

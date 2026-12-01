@@ -834,6 +834,15 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert_eq!(served.status(), StatusCode::OK, "{font}");
     assert_eq!(served.headers()["content-type"], "font/woff2", "{font}");
     assert!(served.bytes().await.unwrap().starts_with(b"wOF2"));
+    let icon = page
+        .split("rel=\"icon\" href=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap();
+    let served = hub.http.get(format!("{}{icon}", hub.base)).send().await.unwrap();
+    assert_eq!(served.status(), StatusCode::OK, "{icon}");
+    assert_eq!(served.headers()["content-type"], "image/svg+xml", "{icon}");
+    assert!(served.text().await.unwrap().contains("<circle"), "{icon}");
     let approved = conflux::guests::Guest {
         approved: true,
         ..Default::default()
