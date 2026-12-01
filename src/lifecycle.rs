@@ -88,12 +88,15 @@ impl Lifecycle {
 
     pub fn restart_if_hung(self: &Arc<Self>, addr: SocketAddr) {
         let lifecycle = self.clone();
-        std::thread::spawn(move || {
+        let watching = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
             if lifecycle.hung(addr, PROBE_EVERY, PROBE_TIMEOUT) {
                 tracing::error!(%addr, "this conflux stopped answering requests; restarting it");
                 std::process::exit(1);
             }
         });
+        if let Err(e) = watching {
+            tracing::warn!("could not start the watchdog: {e}");
+        }
     }
 
     fn hung(&self, addr: SocketAddr, every: Duration, timeout: Duration) -> bool {
