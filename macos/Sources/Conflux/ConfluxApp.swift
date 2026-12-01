@@ -219,7 +219,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         }
         let size = icon.image?.size ?? .zero
         let glyph = CGRect(
-            x: bounds.midX - frame.minX - size.width / 2,
+            x: bounds.midX + 0.5 - frame.minX - size.width / 2,
             y: bounds.midY - frame.minY - size.height / 2,
             width: size.width,
             height: size.height
