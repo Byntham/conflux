@@ -185,7 +185,6 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         NSApp.activate(ignoringOtherApps: true)
         isOpen = true
         cover()
-        updateIcon()
         CATransaction.flush()
         panel.makeKeyAndOrderFront(nil)
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -211,8 +210,11 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     @objc private func hoverChanged() {
-        guard #available(macOS 26, *), let rect = highlightRect else { return uncover() }
-        let hovering = rect.contains(NSEvent.mouseLocation)
+        guard #available(macOS 26, *), let rect = highlightRect else {
+            watchCommand(false)
+            return uncover()
+        }
+        let hovering = NSMouseInRect(NSEvent.mouseLocation, rect, false)
         if isOpen || hovering && !NSEvent.modifierFlags.contains(.command) {
             cover()
         } else {
@@ -236,6 +238,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 
     private func cover() {
         if !highlight.isVisible || highlight.frame != highlightRect?.integral { showHighlight() }
+        updateIcon()
         guard #available(macOS 26, *), highlight.isVisible, !covered, coverLink == nil else { return }
         let link = highlightView.displayLink(target: self, selector: #selector(highlightShown))
         link.add(to: .main, forMode: .common)
