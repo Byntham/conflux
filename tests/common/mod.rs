@@ -29,6 +29,7 @@ pub enum Reply {
 pub enum WsScript {
     Normal,
     QuotaMidStream,
+    QuotaAfterCreated,
     SlowTurn,
     FailedTurn,
     ErroredTurn,
@@ -167,6 +168,13 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                     "type": "error", "status": 429,
                     "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
                 })],
+                WsScript::QuotaAfterCreated => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
+                    json!({
+                        "type": "error", "status": 429,
+                        "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
+                    }),
+                ],
                 WsScript::CutTurn => vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}})],
                 WsScript::ErroredTurn if n == 1 => vec![
                     json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),

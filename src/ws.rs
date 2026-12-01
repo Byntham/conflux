@@ -391,6 +391,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     let _ = client.send(ClientMsg::Close(None)).await;
                     break;
                 };
+                let responding = turn.responding();
                 let mut quota_hit = false;
                 if let UpstreamMsg::Text(t) = &msg {
                     quota_hit = inspect_event(&app, &account, &route, &turn, t.as_str());
@@ -398,9 +399,9 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 }
                 if quota_hit {
                     let out = match app.router.pick(&route, &HashSet::from([account.id.clone()])) {
-                        Ok(_) => None,
+                        Ok(_) if !responding => None,
                         Err(why @ NoAccount::AllLimited(Some(_))) => Some(ClientMsg::Text(no_account_frame(why).into())),
-                        Err(_) => to_client(msg),
+                        _ => to_client(msg),
                     };
                     if let Some(out) = out {
                         let _ = client.send(out).await;
@@ -465,6 +466,15 @@ struct Turn {
     machine: String,
     started: Cell<Instant>,
     record: Cell<Option<RequestRecord>>,
+}
+
+impl Turn {
+    fn responding(&self) -> bool {
+        let record = self.record.take();
+        let responding = record.is_some();
+        self.record.set(record);
+        responding
+    }
 }
 
 fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: &Turn, text: &str) -> bool {

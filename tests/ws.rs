@@ -359,15 +359,50 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     h.ws_script(first, WsScript::QuotaMidStream);
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
     assert!(
-        next_json(&mut ws).await.is_none(),
-        "another account has room, so the socket closes and Codex retries"
+        matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)),
+        "another account has room, so the socket closes and Codex retries: {closed:?}"
     );
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     next_json(&mut ws).await.unwrap();
     next_json(&mut ws).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
+
+    let h = Harness::new().await;
+    let a = h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let (first, sooner) = if a < b { ("at-a", b) } else { ("at-b", a) };
+    h.app.router.cool(
+        &sooner,
+        conflux::router::ACCOUNT,
+        Utc::now() + chrono::Duration::seconds(300),
+        "Codex usage limit",
+    );
+    h.ws_script(first, WsScript::QuotaMidStream);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    let err = next_json(&mut ws).await.unwrap();
+    let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+    assert!(
+        (290..=301).contains(&resets_in),
+        "the other account frees up first: {err}"
+    );
+
+    let h = Harness::new().await;
+    let a = h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let first = if a < b { "at-a" } else { "at-b" };
+    h.ws_script(first, WsScript::QuotaAfterCreated);
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(
+        err["error"]["message"], "limit",
+        "a turn that already started is not replayed on another account"
+    );
 }
 
 #[tokio::test]
