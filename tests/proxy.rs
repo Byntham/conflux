@@ -567,6 +567,249 @@ async fn dot_segments_cannot_leave_the_provider_path() {
 }
 
 #[tokio::test]
+async fn codex_banked_resets_show_in_status_and_refill_on_request() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    let usage = |used: f64, banked: u64| {
+        let reset = (Utc::now() + chrono::Duration::days(3)).timestamp();
+        Reply::Json(
+            200,
+            vec![],
+            json!({
+                "rate_limit": {
+                    "primary_window": {"used_percent": used, "reset_at": reset, "limit_window_seconds": 18000},
+                    "secondary_window": {"used_percent": used, "reset_at": reset, "limit_window_seconds": 604800}
+                },
+                "rate_limit_reset_credits": {"available_count": banked}
+            })
+            .to_string(),
+        )
+    };
+    let redeem = |h: &Harness| {
+        h.http
+            .post(format!("{}/conflux/api/accounts/{id}/reset", h.base))
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+    };
+    h.reply("at-c", usage(100.0, 2));
+    conflux::usage::Usage::poll(&h.app.usage, &h.app.store.get(&id).unwrap())
+        .await
+        .unwrap();
+    h.app.router.cool(
+        &id,
+        conflux::router::ACCOUNT,
+        Utc::now() + chrono::Duration::hours(2),
+        "Codex usage limit",
+    );
+    let status: serde_json::Value = h
+        .http
+        .get(format!("{}/conflux/api/status", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["accounts"][0]["usage"]["reset_credits"], 2);
+    h.reply("at-c", Reply::Json(200, vec![], json!({"rate_limit": {}}).to_string()));
+    conflux::usage::Usage::poll(&h.app.usage, &h.app.store.get(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        h.app.usage.get(&id).reset_credits,
+        2,
+        "a usage reply without the reset count keeps the last one"
+    );
+
+    let credits = |soon: &str| {
+        let expires = |hours: i64| (Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
+        let list = json!([
+            {"id": "later", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(480)},
+            {"id": "soon", "status": soon, "reset_type": "codex_rate_limits", "expires_at": expires(24)},
+            {"id": "other", "status": "available", "reset_type": "something_else", "expires_at": expires(12)},
+            {"id": "lapsed", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(-24)},
+            {"id": "unsupported", "status": "available", "reset_type": "codex_rate_limits", "is_supported_by_plan": false, "expires_at": expires(6)},
+        ]);
+        let listed: Vec<_> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["status"] != "gone")
+            .collect();
+        Reply::Json(200, vec![], json!({ "credits": listed }).to_string())
+    };
+    let answer = |code: &str| Reply::Json(200, vec![], json!({ "code": code }).to_string());
+    let consumed = |h: &Harness| -> Vec<serde_json::Value> {
+        let headers = h.fake.http_headers.lock().unwrap().clone();
+        let hits = h.fake.hits.lock().unwrap().clone();
+        assert!(
+            hits.iter()
+                .zip(&headers)
+                .filter(|((path, _), _)| path.ends_with("/consume"))
+                .all(|((_, token), headers)| token == "at-c" && headers["chatgpt-account-id"] == "acct-c")
+        );
+        h.fake
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.ends_with("/consume"))
+            .map(|(_, body)| serde_json::from_slice(body).unwrap())
+            .collect()
+    };
+
+    h.reply("at-c", Reply::Json(200, vec![], json!({"credits": []}).to_string()));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
+    assert!(
+        consumed(&h).is_empty(),
+        "an account with no reset left sends no consume call"
+    );
+    assert!(
+        h.app.usage.get(&id).is_fresh(Utc::now()),
+        "a refused reset whose usage check fails keeps the last reading, so a full account stays skipped"
+    );
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("nothing_to_reset"));
+    h.reply("at-c", usage(100.0, 2));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
+    assert_eq!(
+        h.app.router.cooldowns(&id).len(),
+        1,
+        "a refused reset leaves the cooldown"
+    );
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    h.reply("at-c", usage(0.0, 1));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        h.app.usage.get(&id).windows[0].used_pct,
+        0.0,
+        "a reset with no answer may still have landed, so usage is checked again at once"
+    );
+    h.reply("at-c", credits("gone"));
+    h.reply("at-c", answer("already_redeemed"));
+    h.reply("at-c", usage(0.0, 1));
+    let r = redeem(&h).await.unwrap();
+    assert_eq!(
+        r.status(),
+        200,
+        "a retry after no answer resends the same credit and key, and Codex already applied it"
+    );
+    let view: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(view["usage"]["reset_credits"], 1);
+    assert_eq!(view["usage"]["windows"][0]["used_pct"], 0.0);
+    assert!(h.app.router.cooldowns(&id).is_empty());
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("reset"));
+    h.reply(
+        "at-c",
+        Reply::Delayed(Duration::from_millis(300), Box::new(usage(0.0, 0))),
+    );
+    let consumes_so_far = consumed(&h).len();
+    let (first, second) = tokio::join!(redeem(&h), async {
+        for _ in 0..1000 {
+            if consumed(&h).len() > consumes_so_far {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            consumed(&h).len() > consumes_so_far,
+            "the first reset never reached Codex"
+        );
+        redeem(&h).await
+    });
+    assert_eq!(first.unwrap().status(), 200);
+    let second = second.unwrap();
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        second.json::<serde_json::Value>().await.unwrap()["error"],
+        "a reset is already running on this account",
+        "a second reset is turned away until the first has polled usage and answered"
+    );
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    for kept in [401, 403, 409, 429] {
+        h.reply("at-c", credits("available"));
+        h.reply("at-c", Reply::Json(kept, vec![], "{}".into()));
+        assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    }
+    h.reply("at-c", Reply::Json(503, vec![], "{}".into()));
+    h.reply("at-c", Reply::Json(404, vec![], "{}".into()));
+    assert_eq!(
+        redeem(&h).await.unwrap().status(),
+        StatusCode::BAD_GATEWAY,
+        "a failed list still resends the unanswered reset, and Codex refuses it"
+    );
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    h.reply("at-c", credits("redeemed"));
+    h.reply("at-c", usage(0.0, 2));
+    assert_eq!(redeem(&h).await.unwrap().status(), 200);
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("reset"));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    assert_eq!(redeem(&h).await.unwrap().status(), 200);
+    assert_eq!(
+        h.app.usage.get(&id).reset_credits,
+        0,
+        "after a reset the old count is not offered again, even when the next usage check fails"
+    );
+
+    h.reply("at-c", credits("available"));
+    h.reply("at-c", answer("already_redeemed"));
+    h.reply("at-c", usage(0.0, 1));
+    assert_eq!(
+        redeem(&h).await.unwrap().status(),
+        200,
+        "Codex says already_redeemed when this key's reset went through"
+    );
+
+    let asked = consumed(&h);
+    assert_eq!(
+        asked.len(),
+        13,
+        "a credit Codex already shows as redeemed is not asked for again"
+    );
+    assert!(
+        asked.iter().all(|b| b["credit_id"] == "soon"),
+        "the live reset that expires first goes first"
+    );
+    let keys: Vec<_> = asked.iter().map(|b| b["redeem_request_id"].clone()).collect();
+    assert_eq!(keys[1], keys[2]);
+    assert!(
+        keys[4..10].iter().all(|k| *k == keys[4]),
+        "a 401, 403, 409, or 429 is no answer about the reset, so the key is kept"
+    );
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[10], &keys[11], &keys[12]];
+    assert!(
+        fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)),
+        "a refused reset is forgotten, so the next one gets a new key"
+    );
+
+    let claude = h.add(Provider::Claude, "a").await;
+    let r = h
+        .http
+        .post(format!("{}/conflux/api/accounts/{claude}/reset", h.base))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(h.hits_for("at-a"), 0);
+}
+
+#[tokio::test]
 async fn grok_usage_polls_and_refreshes_against_xai() {
     let h = Harness::new().await;
     let id = h.add(Provider::Grok, "g").await;
@@ -1595,7 +1838,7 @@ async fn requests_over_two_megabytes_pass_through() {
     let r = h.claude(body.clone()).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(
-        h.fake.body_lengths.lock().unwrap()[0],
+        h.fake.bodies.lock().unwrap()[0].1.len(),
         body.to_string().len(),
         "the hub forwards the body byte for byte"
     );

@@ -11,13 +11,13 @@ use chrono::{DurationRound, TimeDelta};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountEntry, RefreshState};
+use crate::accounts::{AccountEntry, Provider, RefreshState};
 use crate::app::App;
 use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
 use crate::machines;
 use crate::oauth::{self, DevicePoll, DeviceToken, Pkce};
-use crate::usage::Snapshot;
+use crate::usage::{ResetOutcome, Snapshot};
 use crate::{dashboard, setup, update};
 
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
@@ -506,6 +506,27 @@ pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
     let e = account(&app, &id)?;
     app.usage.poll(&e).await?;
     Ok(Json(account_view(&app, &e)))
+}
+
+pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<AccountView>> {
+    let e = account(&app, &id)?;
+    if e.provider != Provider::Codex {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only Codex accounts have banked resets".into(),
+        ));
+    }
+    let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
+    let (usage, owned) = (app.usage.clone(), e.clone());
+    let redeemed = tokio::spawn(async move { usage.redeem_codex_reset(&owned).await })
+        .await
+        .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    match redeemed? {
+        ResetOutcome::Reset => Ok(Json(account_view(&app, &e))),
+        ResetOutcome::Busy => refused("a reset is already running on this account"),
+        ResetOutcome::NoCredit => refused("this account has no banked resets"),
+        ResetOutcome::NothingToReset => refused("Codex found nothing to reset on this account and kept its reset"),
+    }
 }
 
 fn find_guest(app: &App, name: &str) -> ApiResult<(String, Guest)> {

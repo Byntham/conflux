@@ -360,6 +360,7 @@ mod tests {
                 },
             ],
             overage_in_use: false,
+            reset_credits: 0,
             updated_at: Some(now),
             polled_at: Some(now),
         }

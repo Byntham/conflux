@@ -46,7 +46,7 @@ pub struct Fake {
     pub hits: Mutex<Vec<(String, String)>>,
     pub ws_headers: Mutex<Vec<http::HeaderMap>>,
     pub http_headers: Mutex<Vec<http::HeaderMap>>,
-    pub body_lengths: Mutex<Vec<usize>>,
+    pub bodies: Mutex<Vec<(String, Vec<u8>)>>,
     pub stream_dropped: Arc<AtomicBool>,
     pub release: Mutex<Option<(String, std::path::PathBuf)>>,
     pub prices: Mutex<Option<Value>>,
@@ -258,7 +258,7 @@ async fn fake_handler(State(fake): State<Arc<Fake>>, req: Request) -> Response {
     let body = axum::body::to_bytes(req.into_body(), usize::MAX)
         .await
         .unwrap_or_default();
-    fake.body_lengths.lock().unwrap().push(body.len());
+    fake.bodies.lock().unwrap().push((path.clone(), body.to_vec()));
     let reply = if path == "/v1/oauth/token" || path == "/oauth/token" || path == "/xai/oauth2/token" {
         fake.refresh_replies.lock().unwrap().pop_front()
     } else {

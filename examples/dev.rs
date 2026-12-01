@@ -85,6 +85,7 @@ struct Quota {
     short_resets: DateTime<Utc>,
     long_resets: DateTime<Utc>,
     exhausted: bool,
+    banked_resets: u64,
 }
 
 impl Quota {
@@ -115,6 +116,7 @@ impl Pretend {
                     short_resets: now + chrono::Duration::hours(3),
                     long_resets: now + chrono::Duration::days(s.days_to_long_reset),
                     exhausted: false,
+                    banked_resets: u64::from(s.provider == Provider::Codex),
                 };
                 (s.name.to_string(), quota)
             })
@@ -287,8 +289,36 @@ async fn codex_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) ->
                 "reset_at": quota.long_resets.timestamp(),
                 "limit_window_seconds": LONG_WINDOW_SECS
             }
-        }}),
+        }, "rate_limit_reset_credits": {"available_count": quota.banked_resets}}),
     )
+}
+
+async fn codex_reset_credits(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -> Response {
+    let Some((name, quota)) = pretend.caller(&headers) else {
+        return unknown_account();
+    };
+    let expires = (Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+    let credits: Vec<_> = (0..quota.banked_resets)
+        .map(|n| json!({"id": format!("{name}-reset-{n}"), "status": "available", "expires_at": expires}))
+        .collect();
+    json_reply(StatusCode::OK, vec![], json!({"credits": credits}))
+}
+
+async fn codex_consume_reset(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -> Response {
+    let Some((name, _)) = pretend.caller(&headers) else {
+        return unknown_account();
+    };
+    let mut quotas = pretend.quotas.lock().unwrap();
+    let quota = quotas.get_mut(&name).unwrap();
+    if quota.banked_resets == 0 {
+        return json_reply(StatusCode::OK, vec![], json!({"code": "no_credit", "windows_reset": 0}));
+    }
+    println!("provider: {name} used a banked Codex reset");
+    quota.banked_resets -= 1;
+    quota.exhausted = false;
+    quota.short_pct = 0.0;
+    quota.long_pct = 0.0;
+    json_reply(StatusCode::OK, vec![], json!({"code": "reset", "windows_reset": 2}))
 }
 
 fn codex_events(name: &str, turn: u64, q: &Quota) -> Vec<Value> {
@@ -587,6 +617,11 @@ async fn start_provider() -> Result<String> {
         .route("/v1/messages", post(claude_messages))
         .route("/api/oauth/usage", get(claude_usage))
         .route("/backend-api/wham/usage", get(codex_usage))
+        .route("/backend-api/wham/rate-limit-reset-credits", get(codex_reset_credits))
+        .route(
+            "/backend-api/wham/rate-limit-reset-credits/consume",
+            post(codex_consume_reset),
+        )
         .route("/backend-api/codex/responses", any(codex_responses))
         .route("/grok-api/responses", post(grok_responses))
         .route("/grok-api/billing", get(grok_usage))

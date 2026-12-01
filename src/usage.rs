@@ -17,6 +17,7 @@ pub const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(30);
 const HISTORY_KEPT: chrono::Duration = chrono::Duration::days(7);
 const HISTORY_STEP: chrono::Duration = chrono::Duration::minutes(15);
 const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
+const CODEX_APPLIES_A_RESET_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Sample {
@@ -37,9 +38,15 @@ pub struct Window {
 pub struct Snapshot {
     pub windows: Vec<Window>,
     pub overage_in_use: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reset_credits: u64,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Snapshot {
@@ -225,6 +232,7 @@ pub fn parse_codex_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
             });
         }
     }
+    s.reset_credits = v["rate_limit_reset_credits"]["available_count"].as_u64().unwrap_or(0);
     s.updated_at = Some(now);
     s.polled_at = Some(now);
     s
@@ -287,6 +295,15 @@ pub fn parse_muse_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
     s
 }
 
+async fn codex_answer(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        anyhow::bail!("Codex answered with HTTP {status}");
+    }
+    Ok(resp.json().await?)
+}
+
 type History = HashMap<String, Vec<Sample>>;
 
 struct HistoryFile {
@@ -299,8 +316,22 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
+    resets: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<UnansweredReset>>>>>,
     http: reqwest::Client,
     ep: Endpoints,
+}
+
+pub enum ResetOutcome {
+    Reset,
+    Busy,
+    NoCredit,
+    NothingToReset,
+}
+
+#[derive(Clone)]
+struct UnansweredReset {
+    credit_id: String,
+    request_id: String,
 }
 
 impl Usage {
@@ -324,6 +355,7 @@ impl Usage {
                 })
             }),
             paused: AtomicBool::new(false),
+            resets: Mutex::default(),
             http,
             ep,
         }
@@ -459,18 +491,7 @@ impl Usage {
                 .header("anthropic-beta", "oauth-2025-04-20")
                 .header("User-Agent", "claude-code/2.1.273")
                 .bearer_auth(token),
-            Provider::Codex => {
-                let mut r = self
-                    .http
-                    .get(format!("{}/wham/usage", self.ep.chatgpt_backend))
-                    .header("OpenAI-Beta", "codex-1")
-                    .header("Originator", "codex_cli_rs")
-                    .bearer_auth(token);
-                if let Some(acct) = &creds.chatgpt_account_id {
-                    r = r.header("Chatgpt-Account-Id", acct);
-                }
-                r
-            }
+            Provider::Codex => self.codex_request(reqwest::Method::GET, "wham/usage", e),
             Provider::Grok => self
                 .http
                 .get(format!("{}/billing?format=credits", self.ep.grok_api))
@@ -527,10 +548,135 @@ impl Usage {
         }
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
+            if body["rate_limit_reset_credits"]["available_count"].is_null() {
+                snap.reset_credits = old.reset_credits;
+            }
         }
         self.record(&e.id, snap.windows.iter(), now);
         self.snaps.write().unwrap().insert(e.id.clone(), snap);
         Ok(())
+    }
+
+    fn codex_request(&self, method: reqwest::Method, path: &str, e: &AccountEntry) -> reqwest::RequestBuilder {
+        let creds = e.credentials();
+        let mut r = self
+            .http
+            .request(method, format!("{}/{path}", self.ep.chatgpt_backend))
+            .header("OpenAI-Beta", "codex-1")
+            .header("Originator", "codex_cli_rs")
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(&creds.grant.access_token);
+        if let Some(acct) = &creds.chatgpt_account_id {
+            r = r.header("Chatgpt-Account-Id", acct);
+        }
+        r
+    }
+
+    pub async fn redeem_codex_reset(self: &Arc<Self>, e: &Arc<AccountEntry>) -> anyhow::Result<ResetOutcome> {
+        let slot = self.resets.lock().unwrap().entry(e.id.clone()).or_default().clone();
+        let Ok(mut unanswered) = slot.try_lock_owned() else {
+            return Ok(ResetOutcome::Busy);
+        };
+        let outcome = self.consume_reset(e, &mut unanswered).await;
+        if matches!(outcome, Ok(ResetOutcome::Reset))
+            && let Some(s) = self.snaps.write().unwrap().get_mut(&e.id)
+        {
+            s.reset_credits = 0;
+        }
+        if matches!(outcome, Ok(ResetOutcome::Reset)) || unanswered.is_some() {
+            let (usage, e) = (self.clone(), e.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(CODEX_APPLIES_A_RESET_WITHIN).await;
+                if let Err(err) = usage.poll(&e).await {
+                    tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
+                }
+            });
+        }
+        if let Err(err) = self.poll(e).await {
+            tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
+        }
+        outcome
+    }
+
+    async fn consume_reset(
+        &self,
+        e: &AccountEntry,
+        unanswered: &mut Option<UnansweredReset>,
+    ) -> anyhow::Result<ResetOutcome> {
+        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await;
+        let credits = match listed {
+            Ok(v) => v["credits"].as_array().cloned().unwrap_or_default(),
+            Err(err) if unanswered.is_some() => {
+                tracing::warn!(account = %e.id, "could not list Codex resets, so the unanswered one is sent again: {err}");
+                Vec::new()
+            }
+            Err(err) => return Err(err),
+        };
+        if let Some(u) = unanswered.as_ref()
+            && credits
+                .iter()
+                .any(|c| c["id"] == u.credit_id.as_str() && c["status"] == "redeemed")
+        {
+            *unanswered = None;
+            return Ok(ResetOutcome::Reset);
+        }
+        let now = Utc::now();
+        let soonest = || {
+            credits
+                .iter()
+                .filter(|c| c["status"] == "available")
+                .filter(|c| c["reset_type"].as_str().is_none_or(|t| t == "codex_rate_limits"))
+                .filter(|c| c["is_supported_by_plan"] != false)
+                .filter_map(|c| {
+                    let expires = c["expires_at"].as_str().and_then(parse_reset);
+                    let id = c["id"].as_str()?;
+                    expires
+                        .is_none_or(|t| t > now)
+                        .then(|| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), id))
+                })
+                .min()
+                .map(|(_, id)| UnansweredReset {
+                    credit_id: id.to_string(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                })
+        };
+        let retrying = unanswered.is_some();
+        let Some(attempt) = unanswered.clone().or_else(soonest) else {
+            return Ok(ResetOutcome::NoCredit);
+        };
+        if retrying {
+            tracing::info!(account = %e.id, credit = %attempt.credit_id, "sending a reset that got no answer again");
+        }
+        *unanswered = Some(attempt.clone());
+        let resp = self
+            .codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
+            .json(&json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.credit_id }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let still_pending = [
+            http::StatusCode::UNAUTHORIZED,
+            http::StatusCode::FORBIDDEN,
+            http::StatusCode::CONFLICT,
+            http::StatusCode::TOO_MANY_REQUESTS,
+        ];
+        if status.is_client_error() && !still_pending.contains(&status) {
+            *unanswered = None;
+            anyhow::bail!("Codex refused the reset with HTTP {status}");
+        }
+        if !status.is_success() {
+            anyhow::bail!("Codex answered the reset with HTTP {status}");
+        }
+        let done: Value = resp.json().await?;
+        let outcome = match done["code"].as_str() {
+            Some("reset") => ResetOutcome::Reset,
+            Some("nothing_to_reset") => ResetOutcome::NothingToReset,
+            Some("no_credit") => ResetOutcome::NoCredit,
+            Some("already_redeemed") => ResetOutcome::Reset,
+            other => anyhow::bail!("Codex answered the reset with {other:?}"),
+        };
+        *unanswered = None;
+        Ok(outcome)
     }
 
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {
