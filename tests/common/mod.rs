@@ -30,6 +30,8 @@ pub enum WsScript {
     Normal,
     QuotaMidStream,
     QuotaAfterCreated,
+    QuotaFailedAfterCreated,
+    QuotaAfterError,
     SlowTurn,
     FailedTurn,
     ErroredTurn,
@@ -165,6 +167,20 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
             }
             let frames = match script {
                 WsScript::QuotaMidStream => vec![json!({
+                    "type": "error", "status": 429,
+                    "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
+                })],
+                WsScript::QuotaFailedAfterCreated => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
+                    json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {
+                        "code": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600
+                    }}}),
+                ],
+                WsScript::QuotaAfterError if n == 1 => vec![
+                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),
+                    json!({"type": "error", "status": 500, "error": {"type": "server_error", "message": "boom"}}),
+                ],
+                WsScript::QuotaAfterError => vec![json!({
                     "type": "error", "status": 429,
                     "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
                 })],

@@ -356,8 +356,11 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     let a = h.add(Provider::Codex, "a").await;
     let b = h.add(Provider::Codex, "b").await;
     let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
-    h.ws_script(first, WsScript::QuotaMidStream);
+    h.ws_script(first, WsScript::QuotaAfterError);
     let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert_eq!(next_json(&mut ws).await.unwrap()["status"], 500);
     ws.send(create("m")).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
     assert!(
@@ -390,19 +393,24 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
         "the other account frees up first: {err}"
     );
 
-    let h = Harness::new().await;
-    let a = h.add(Provider::Codex, "a").await;
-    let b = h.add(Provider::Codex, "b").await;
-    let first = if a < b { "at-a" } else { "at-b" };
-    h.ws_script(first, WsScript::QuotaAfterCreated);
-    let mut ws = open(&h, &[]).await.unwrap();
-    ws.send(create("m")).await.unwrap();
-    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
-    let err = next_json(&mut ws).await.unwrap();
-    assert_eq!(
-        err["error"]["message"], "limit",
-        "a turn that already started is not replayed on another account"
-    );
+    for script in [WsScript::QuotaAfterCreated, WsScript::QuotaFailedAfterCreated] {
+        let h = Harness::new().await;
+        let a = h.add(Provider::Codex, "a").await;
+        let b = h.add(Provider::Codex, "b").await;
+        let first = if a < b { "at-a" } else { "at-b" };
+        h.ws_script(first, script);
+        let mut ws = open(&h, &[]).await.unwrap();
+        ws.send(create("m")).await.unwrap();
+        assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+        let err = next_json(&mut ws).await.unwrap();
+        assert_eq!(err["status"], 429, "a started turn ends instead of replaying: {err}");
+        let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
+        assert!(
+            (0..=2).contains(&resets_in),
+            "another account has room, so try again now: {err}"
+        );
+        assert!(next_json(&mut ws).await.is_none());
+    }
 }
 
 #[tokio::test]

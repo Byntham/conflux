@@ -322,6 +322,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         machine: proxy::machine_name(&app, &headers),
         started: Cell::new(started),
         record: Cell::new(None),
+        streamed: Cell::new(false),
     };
     let (mut up_tx, mut up_rx) = upstream.split();
     if up_tx.send(UpstreamMsg::Text(first.into())).await.is_err() {
@@ -372,6 +373,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 };
                 if let Some(frame) = frame {
                     turn.started.set(Instant::now());
+                    turn.streamed.set(false);
                     let next = frame_route(frame);
                     if let Some(model) = next.model {
                         route.model = Some(model);
@@ -391,17 +393,28 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     let _ = client.send(ClientMsg::Close(None)).await;
                     break;
                 };
-                let responding = turn.responding();
                 let mut quota_hit = false;
                 if let UpstreamMsg::Text(t) = &msg {
                     quota_hit = inspect_event(&app, &account, &route, &turn, t.as_str());
                     turns.upstream_sent(t.as_str());
                 }
                 if quota_hit {
+                    let streamed = turn.streamed.get();
                     let out = match app.router.pick(&route, &HashSet::from([account.id.clone()])) {
-                        Ok(_) if !responding => None,
-                        Err(why @ NoAccount::AllLimited(Some(_))) => Some(ClientMsg::Text(no_account_frame(why).into())),
-                        _ => to_client(msg),
+                        Ok(_) if !streamed => None,
+                        Ok(_) => Some(ClientMsg::Text(
+                            error_frame(
+                                429,
+                                "usage_limit_reached",
+                                "conflux: this codex account ran out of quota. Another account has room, so try again now.",
+                                Some(proxy::pool_reset(Utc::now())),
+                            )
+                            .into(),
+                        )),
+                        Err(why) if streamed || matches!(why, NoAccount::AllLimited(Some(_))) => {
+                            Some(ClientMsg::Text(no_account_frame(why).into()))
+                        }
+                        Err(_) => to_client(msg),
                     };
                     if let Some(out) = out {
                         let _ = client.send(out).await;
@@ -466,15 +479,7 @@ struct Turn {
     machine: String,
     started: Cell<Instant>,
     record: Cell<Option<RequestRecord>>,
-}
-
-impl Turn {
-    fn responding(&self) -> bool {
-        let record = self.record.take();
-        let responding = record.is_some();
-        self.record.set(record);
-        responding
-    }
+    streamed: Cell<bool>,
 }
 
 fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: &Turn, text: &str) -> bool {
@@ -496,6 +501,7 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
     }
     match kind {
         Some("response.created") => {
+            turn.streamed.set(true);
             let record = proxy::log_attempt(
                 app,
                 Provider::Codex,
