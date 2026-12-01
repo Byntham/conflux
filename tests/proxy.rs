@@ -131,25 +131,47 @@ async fn all_accounts_limited_reports_the_soonest_reset() {
         assert_eq!(h.hits_for("at-a"), 1);
         assert_eq!(h.hits_for("at-b"), 1);
     }
+
+    let h = Harness::new().await;
+    h.add(Provider::Claude, "a").await;
+    h.add(Provider::Claude, "b").await;
+    h.reply("at-a", quota_429_5h_resetting_in(chrono::Duration::days(30)));
+    h.reply("at-b", quota_429_5h_resetting_in(chrono::Duration::days(30)));
+    let r = h.claude(json!({})).send().await.unwrap();
+    assert_eq!(r.status(), 429);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(
+        v["error"]["message"], "limit",
+        "with no known pool reset the upstream 429 passes through"
+    );
 }
 
 #[tokio::test]
-async fn a_401_after_a_quota_429_reaches_the_client() {
-    let h = Harness::new().await;
-    let a = h.add(Provider::Claude, "a").await;
-    let b = h.add(Provider::Claude, "b").await;
-    let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
-    h.reply(first, quota_429_5h_resetting_in(chrono::Duration::minutes(30)));
-    h.reply(second, Reply::Json(401, vec![], "{}".into()));
-    h.fake
-        .refresh_replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Json(503, vec![], "busy".into()));
-    let r = h.claude(json!({})).send().await.unwrap();
-    assert_eq!(r.status(), 401);
-    assert_eq!(h.hits_for(first), 1);
-    assert_eq!(h.hits_for(second), 1);
+async fn a_401_does_not_hide_the_pool_reset_in_either_order() {
+    for quota_first in [true, false] {
+        let h = Harness::new().await;
+        let a = h.add(Provider::Claude, "a").await;
+        let b = h.add(Provider::Claude, "b").await;
+        let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+        let (quota, revoked) = if quota_first { (first, second) } else { (second, first) };
+        h.reply(quota, quota_429_5h_resetting_in(chrono::Duration::minutes(30)));
+        h.reply(revoked, Reply::Json(401, vec![], "{}".into()));
+        h.fake
+            .refresh_replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Json(503, vec![], "busy".into()));
+        let r = h.claude(json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 429);
+        let v: serde_json::Value = r.json().await.unwrap();
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("(reset after 0h 29m") || message.contains("(reset after 0h 30m"),
+            "{message}"
+        );
+        assert_eq!(h.hits_for(first), 1);
+        assert_eq!(h.hits_for(second), 1);
+    }
 }
 
 #[tokio::test]

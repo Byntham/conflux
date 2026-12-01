@@ -249,20 +249,19 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     let mut tried = HashSet::new();
     let mut refreshed = HashSet::new();
     let mut last_rejection: Option<String> = None;
-    let mut out_of_quota = false;
+    let mut hit_quota = false;
     let (upstream, account) = loop {
         let account = match app.router.pick(&route, &tried) {
             Ok(a) => a,
             Err(why) => {
                 let soonest_known = matches!(why, NoAccount::AllLimited(Some(_)));
                 let frame = match last_rejection {
-                    Some(f) if !(out_of_quota && soonest_known) => f,
+                    Some(f) if !(hit_quota && soonest_known) => f,
                     _ => no_account_frame(why),
                 };
                 return close_with(&mut client, frame).await;
             }
         };
-        out_of_quota = false;
         if !app.accepting_requests() {
             let frame = error_frame(503, "server_error", proxy::HUB_NOT_ACTIVE, None);
             return close_with(&mut client, frame).await;
@@ -292,7 +291,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 app.usage.observe_headers(&account.id, Provider::Codex, &h);
                 let rejection = proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now());
                 apply_rejection(&app, &account, &rejection);
-                out_of_quota = matches!(rejection, Rejection::Quota { .. });
+                hit_quota |= matches!(rejection, Rejection::Quota { .. });
                 tried.insert(account.id.clone());
                 last_rejection = Some(String::from_utf8_lossy(&body).to_string()).filter(|s| !s.is_empty());
             }
