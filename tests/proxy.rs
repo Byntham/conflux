@@ -669,7 +669,13 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
 
     h.reply("at-c", credits("available"));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    h.reply("at-c", usage(0.0, 1));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        h.app.usage.get(&id).windows[0].used_pct,
+        0.0,
+        "a reset with no answer may still have landed, so usage is checked again at once"
+    );
     h.reply("at-c", credits("gone"));
     h.reply("at-c", answer("already_redeemed"));
     h.reply("at-c", usage(0.0, 1));
@@ -692,9 +698,16 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
     let consumes_so_far = consumed(&h).len();
     let (first, second) = tokio::join!(redeem(&h), async {
-        while consumed(&h).len() == consumes_so_far {
+        for _ in 0..1000 {
+            if consumed(&h).len() > consumes_so_far {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        assert!(
+            consumed(&h).len() > consumes_so_far,
+            "the first reset never reached Codex"
+        );
         redeem(&h).await
     });
     assert_eq!(first.unwrap().status(), 200);
@@ -709,6 +722,11 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     h.reply("at-c", credits("available"));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
     assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    for kept in [409, 401] {
+        h.reply("at-c", credits("available"));
+        h.reply("at-c", Reply::Json(kept, vec![], "{}".into()));
+        assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    }
     h.reply("at-c", Reply::Json(503, vec![], "{}".into()));
     h.reply("at-c", Reply::Json(404, vec![], "{}".into()));
     assert_eq!(
@@ -726,7 +744,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     let asked = consumed(&h);
     assert_eq!(
         asked.len(),
-        7,
+        9,
         "a credit Codex already shows as redeemed is not asked for again"
     );
     assert!(
@@ -735,8 +753,11 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
     let keys: Vec<_> = asked.iter().map(|b| b["redeem_request_id"].clone()).collect();
     assert_eq!(keys[1], keys[2]);
-    assert_eq!(keys[4], keys[5]);
-    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[6]];
+    assert!(
+        keys[4..8].iter().all(|k| *k == keys[4]),
+        "a 409 or 401 is no answer about the reset, so the key is kept"
+    );
+    let fresh = [&keys[0], &keys[1], &keys[3], &keys[4], &keys[8]];
     assert!(
         fresh.iter().enumerate().all(|(i, k)| !fresh[..i].contains(k)),
         "a refused reset is forgotten, so the next one gets a new key"

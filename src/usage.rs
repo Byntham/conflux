@@ -573,12 +573,12 @@ impl Usage {
         let Ok(mut unanswered) = slot.try_lock_owned() else {
             return Ok(ResetOutcome::Busy);
         };
-        let outcome = self.consume_reset(e, &mut unanswered).await?;
+        let outcome = self.consume_reset(e, &mut unanswered).await;
         self.invalidate(&e.id);
         if let Err(err) = self.poll(e).await {
             tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
         }
-        Ok(outcome)
+        outcome
     }
 
     async fn consume_reset(
@@ -636,7 +636,12 @@ impl Usage {
             .send()
             .await?;
         let status = resp.status();
-        let still_pending = [http::StatusCode::CONFLICT, http::StatusCode::TOO_MANY_REQUESTS];
+        let still_pending = [
+            http::StatusCode::UNAUTHORIZED,
+            http::StatusCode::FORBIDDEN,
+            http::StatusCode::CONFLICT,
+            http::StatusCode::TOO_MANY_REQUESTS,
+        ];
         if status.is_client_error() && !still_pending.contains(&status) {
             *unanswered = None;
             anyhow::bail!("Codex refused the reset with HTTP {status}");
