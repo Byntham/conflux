@@ -86,6 +86,8 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private var coverLink: AnyObject?
     private var panelDrawn = false
     private var isOpen = false
+    private var buttonPressUp: Any?
+    private var glassHeld = false
 
     init(model: Model) {
         self.model = model
@@ -172,7 +174,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         let highlightDrawsIcon = highlightIconFrame != nil && highlight.occlusionState.contains(.visible)
         let buttonBlank = highlightDrawsIcon && covered
         icon.image = image
-        glass.alphaValue = buttonBlank && isOpen ? 1 : 0
+        glass.alphaValue = buttonBlank && isOpen && !glassHeld ? 1 : 0
         capsule.alphaValue = glass.alphaValue
         icon.isHidden = !highlightDrawsIcon
         item.button?.image = buttonBlank ? NSImage(size: image.size) : image
@@ -195,15 +197,22 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
-            open()
+            open(buttonHeld: NSApp.currentEvent?.window === item.button?.window && NSEvent.pressedMouseButtons & 1 != 0)
         }
     }
 
-    private func open() {
+    private func open(buttonHeld: Bool = false) {
         model.menuOpened()
         place()
         NSApp.activate(ignoringOtherApps: true)
         isOpen = true
+        if buttonHeld {
+            glassHeld = true
+            buttonPressUp = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                self?.buttonReleased()
+                return event
+            }
+        }
         cover()
         CATransaction.flush()
         panel.makeKeyAndOrderFront(nil)
@@ -216,6 +225,8 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         guard panel.isVisible else { return }
         isOpen = false
         panelDrawn = false
+        stopWaitingForButtonUp()
+        glassHeld = false
         hoverChanged()
         panel.orderOut(nil)
         closedAt = Date()
@@ -227,6 +238,29 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             NSEvent.removeMonitor(outsideClicks)
             self.outsideClicks = nil
         }
+    }
+
+    private func stopWaitingForButtonUp() {
+        guard let buttonPressUp else { return }
+        NSEvent.removeMonitor(buttonPressUp)
+        self.buttonPressUp = nil
+    }
+
+    private func buttonReleased() {
+        stopWaitingForButtonUp()
+        guard #available(macOS 14, *) else { return showGlass() }
+        highlightView.displayLink(target: self, selector: #selector(buttonReleaseDrawn(_:))).add(to: .main, forMode: .common)
+    }
+
+    @available(macOS 14, *)
+    @objc private func buttonReleaseDrawn(_ link: CADisplayLink) {
+        link.invalidate()
+        showGlass()
+    }
+
+    private func showGlass() {
+        glassHeld = false
+        updateIcon()
     }
 
     @objc private func hoverChanged() {
