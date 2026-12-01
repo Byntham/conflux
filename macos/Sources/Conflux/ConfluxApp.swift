@@ -87,6 +87,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private var panelDrawn = false
     private var isOpen = false
     private var buttonPressUp: Any?
+    private var releaseLink: AnyObject?
     private var glassHeld = false
     private var statusSlideEnds = CFTimeInterval(0)
 
@@ -170,7 +171,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if highlight.isVisible { showHighlight() }
     }
 
-    @objc private func updateIcon() {
+    private func updateIcon() {
         let image = MenuBarIcon.image(badge: model.attention, dimmed: model.isDown)
         let highlightDrawsIcon = highlightIconFrame != nil && highlight.occlusionState.contains(.visible)
         let buttonBlank = highlightDrawsIcon && covered
@@ -207,7 +208,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         place()
         NSApp.activate(ignoringOtherApps: true)
         isOpen = true
-        if buttonHeld {
+        if #available(macOS 26, *), buttonHeld {
             glassHeld = true
             buttonPressUp = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
                 self?.buttonReleased()
@@ -242,24 +243,22 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     private func stopWaitingForButtonUp() {
-        guard let buttonPressUp else { return }
-        NSEvent.removeMonitor(buttonPressUp)
-        self.buttonPressUp = nil
-    }
-
-    private func buttonReleased() {
-        stopWaitingForButtonUp()
-        guard #available(macOS 14, *) else { return showGlass() }
-        highlightView.displayLink(target: self, selector: #selector(buttonReleaseDrawn(_:))).add(to: .main, forMode: .common)
+        if let buttonPressUp { NSEvent.removeMonitor(buttonPressUp) }
+        buttonPressUp = nil
+        if #available(macOS 14, *) { (releaseLink as? CADisplayLink)?.invalidate() }
+        releaseLink = nil
     }
 
     @available(macOS 14, *)
-    @objc private func buttonReleaseDrawn(_ link: CADisplayLink) {
-        link.invalidate()
-        showGlass()
+    private func buttonReleased() {
+        stopWaitingForButtonUp()
+        let link = highlightView.displayLink(target: self, selector: #selector(buttonReleaseDrawn))
+        link.add(to: .main, forMode: .common)
+        releaseLink = link
     }
 
-    private func showGlass() {
+    @objc private func buttonReleaseDrawn() {
+        stopWaitingForButtonUp()
         glassHeld = false
         updateIcon()
     }
