@@ -57,6 +57,16 @@ pub enum Command {
         #[arg(help = "Account ID, as shown by `conflux status`")]
         account: String,
     },
+    #[command(
+        about = "Use one of a Codex account's banked resets now",
+        long_about = "Use one of a Codex account's banked resets now.\n\n\
+                      It refills the account's 5-hour and weekly windows. A used reset cannot be \
+                      given back. `conflux status` shows how many each account has banked."
+    )]
+    Reset {
+        #[arg(help = "Account ID, as shown by `conflux status`")]
+        account: String,
+    },
     #[command(about = "Let conflux send requests to an account again")]
     Enable {
         #[arg(help = "Account ID, as shown by `conflux status`")]
@@ -518,6 +528,13 @@ pub async fn run(cli: Cli) -> Result<()> {
                 .await?;
             println!("Removed {account}.");
             Ok(())
+        }
+        Command::Reset { account } => {
+            let v = daemon
+                .post(&format!("/conflux/api/accounts/{account}/reset"), json!({}))
+                .await?;
+            println!("Used a banked reset on {account}.\n");
+            print_status(&json!({ "accounts": [v] }))
         }
         Command::Usage { account } => {
             let v = daemon
@@ -986,6 +1003,11 @@ fn print_status(v: &Value) -> Result<()> {
         }
         if status.is_empty() {
             status.push("ok".into());
+        }
+        match a["usage"]["reset_credits"].as_u64() {
+            Some(1) => status.push("1 reset banked".into()),
+            Some(n) => status.push(format!("{n} resets banked")),
+            None => {}
         }
         println!(
             "{:<20} {:<7} {:<32} {:<6} {:<6} {}",

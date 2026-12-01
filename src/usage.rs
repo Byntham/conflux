@@ -37,9 +37,15 @@ pub struct Window {
 pub struct Snapshot {
     pub windows: Vec<Window>,
     pub overage_in_use: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reset_credits: u64,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Snapshot {
@@ -225,6 +231,7 @@ pub fn parse_codex_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
             });
         }
     }
+    s.reset_credits = v["rate_limit_reset_credits"]["available_count"].as_u64().unwrap_or(0);
     s.updated_at = Some(now);
     s.polled_at = Some(now);
     s
@@ -285,6 +292,15 @@ pub fn parse_muse_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
     s.updated_at = Some(now);
     s.polled_at = Some(now);
     s
+}
+
+async fn codex_answer(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        anyhow::bail!("Codex answered the reset request with HTTP {status}");
+    }
+    Ok(resp.json().await?)
 }
 
 type History = HashMap<String, Vec<Sample>>;
@@ -459,18 +475,7 @@ impl Usage {
                 .header("anthropic-beta", "oauth-2025-04-20")
                 .header("User-Agent", "claude-code/2.1.273")
                 .bearer_auth(token),
-            Provider::Codex => {
-                let mut r = self
-                    .http
-                    .get(format!("{}/wham/usage", self.ep.chatgpt_backend))
-                    .header("OpenAI-Beta", "codex-1")
-                    .header("Originator", "codex_cli_rs")
-                    .bearer_auth(token);
-                if let Some(acct) = &creds.chatgpt_account_id {
-                    r = r.header("Chatgpt-Account-Id", acct);
-                }
-                r
-            }
+            Provider::Codex => self.codex_request(reqwest::Method::GET, "wham/usage", e),
             Provider::Grok => self
                 .http
                 .get(format!("{}/billing?format=credits", self.ep.grok_api))
@@ -531,6 +536,48 @@ impl Usage {
         self.record(&e.id, snap.windows.iter(), now);
         self.snaps.write().unwrap().insert(e.id.clone(), snap);
         Ok(())
+    }
+
+    fn codex_request(&self, method: reqwest::Method, path: &str, e: &AccountEntry) -> reqwest::RequestBuilder {
+        let creds = e.credentials();
+        let mut r = self
+            .http
+            .request(method, format!("{}/{path}", self.ep.chatgpt_backend))
+            .header("OpenAI-Beta", "codex-1")
+            .header("Originator", "codex_cli_rs")
+            .bearer_auth(&creds.grant.access_token);
+        if let Some(acct) = &creds.chatgpt_account_id {
+            r = r.header("Chatgpt-Account-Id", acct);
+        }
+        r
+    }
+
+    pub async fn redeem_codex_reset(&self, e: &AccountEntry) -> anyhow::Result<String> {
+        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
+        let soonest = listed["credits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["status"] == "available")
+            .min_by_key(|c| {
+                c["expires_at"]
+                    .as_str()
+                    .and_then(parse_reset)
+                    .unwrap_or(DateTime::<Utc>::MAX_UTC)
+            })
+            .and_then(|c| c["id"].as_str());
+        let Some(credit_id) = soonest else {
+            return Ok("no_credit".into());
+        };
+        let done = codex_answer(
+            self.codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
+                .json(&json!({ "redeem_request_id": uuid::Uuid::new_v4().to_string(), "credit_id": credit_id })),
+        )
+        .await?;
+        done["code"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("Codex answered the reset without a result code"))
     }
 
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {

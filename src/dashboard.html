@@ -982,9 +982,14 @@ function renderNotes(a) {
   for (const c of a.cooldowns) {
     if (c.scope !== "account") notes.push(`<span class="note" title="${masked(c.reason)}">${esc(c.scope.replace("model:", ""))} cooling ${esc(until(c.until))}</span>`);
   }
+  if (a.usage.reset_credits) notes.push(`<span class="note quiet">${resetsBanked(a)}</span>`);
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
   return notes;
+}
+
+function resetsBanked(a) {
+  return a.usage.reset_credits === 1 ? "1 reset banked" : `${a.usage.reset_credits} resets banked`;
 }
 
 function accountMeta(a) {
@@ -2465,7 +2470,10 @@ function accountMenu(a) {
   const usage = a.needs_login
     ? `<button role="menuitem" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button><hr>`
     : `<button role="menuitem" data-act="usage" data-id="${id}">Check usage now${a.usage.updated_at ? `<span class="menu-sub">Checked ${esc(minutesAgo(a.usage.updated_at))}</span>` : ""}</button><hr>`;
-  return `${usage}${overage}<button role="menuitem" data-act="toggle" data-id="${id}" data-on="${!a.enabled}">${a.enabled ? "Disable account" : "Enable account"}</button><hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" data-name="${esc(a.email || a.id)}" data-kind="${esc(accountKind(a))}">Remove account</button>`;
+  const reset = a.usage.reset_credits && !a.needs_login
+    ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${resetsBanked(a)}</span></button><hr>`
+    : "";
+  return `${usage}${reset}${overage}<button role="menuitem" data-act="toggle" data-id="${id}" data-on="${!a.enabled}">${a.enabled ? "Disable account" : "Enable account"}</button><hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" data-name="${esc(a.email || a.id)}" data-kind="${esc(accountKind(a))}">Remove account</button>`;
 }
 
 function machineMenu(m) {
@@ -2538,6 +2546,19 @@ function confirmRemove(id, name, kind) {
   $("confirm-remove").onclick = async () => {
     closeModal();
     try { await api("DELETE", `/conflux/api/accounts/${encodeURIComponent(id)}`); refresh(); } catch (e) { showError(e); }
+  };
+}
+
+function confirmReset(id, name) {
+  openModal(`<h2>Use a banked reset?</h2><p>Codex refills the 5-hour and weekly windows of ${masked(name)} now. A used reset cannot be given back.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
+  $("confirm-reset").onclick = async (ev) => {
+    ev.currentTarget.disabled = true;
+    try {
+      await api("POST", `/conflux/api/accounts/${encodeURIComponent(id)}/reset`, {});
+      closeModal();
+      toast("Reset used");
+      await refresh();
+    } catch (e) { closeModal(); showError(e); }
   };
 }
 
@@ -2657,6 +2678,7 @@ async function accountAction(button) {
   const path = `/conflux/api/accounts/${encodeURIComponent(id)}`;
   closeMenu();
   if (act === "remove") return confirmRemove(id, name, kind);
+  if (act === "reset") return confirmReset(id, name);
   button.classList.add("spin");
   try {
     if (act === "toggle") await api("PATCH", path, { enabled: on === "true" });

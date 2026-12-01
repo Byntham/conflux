@@ -11,7 +11,7 @@ use chrono::{DurationRound, TimeDelta};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountEntry, RefreshState};
+use crate::accounts::{AccountEntry, Provider, RefreshState};
 use crate::app::App;
 use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
@@ -505,6 +505,35 @@ pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>)
 pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
     app.usage.poll(&e).await?;
+    Ok(Json(account_view(&app, &e)))
+}
+
+pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<AccountView>> {
+    let e = account(&app, &id)?;
+    if e.provider != Provider::Codex {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only Codex accounts have banked resets".into(),
+        ));
+    }
+    let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
+    match app.usage.redeem_codex_reset(&e).await?.as_str() {
+        "reset" => {}
+        "no_credit" => return refused("this account has no banked resets"),
+        "nothing_to_reset" => return refused("Codex found nothing to reset on this account and kept its reset"),
+        "already_redeemed" => return refused("Codex says this reset was already used"),
+        other => {
+            return Err(ApiError(
+                StatusCode::BAD_GATEWAY,
+                format!("Codex answered the reset with {other}"),
+            ));
+        }
+    }
+    app.router.clear(&id);
+    app.usage.invalidate(&id);
+    if let Err(err) = app.usage.poll(&e).await {
+        tracing::warn!(account = %id, "usage poll after a banked reset failed: {err}");
+    }
     Ok(Json(account_view(&app, &e)))
 }
 

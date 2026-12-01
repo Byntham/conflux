@@ -567,6 +567,129 @@ async fn dot_segments_cannot_leave_the_provider_path() {
 }
 
 #[tokio::test]
+async fn codex_banked_resets_show_in_status_and_refill_on_request() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    let usage = |used: f64, banked: u64| {
+        let reset = (Utc::now() + chrono::Duration::days(3)).timestamp();
+        Reply::Json(
+            200,
+            vec![],
+            json!({
+                "rate_limit": {
+                    "primary_window": {"used_percent": used, "reset_at": reset, "limit_window_seconds": 18000},
+                    "secondary_window": {"used_percent": used, "reset_at": reset, "limit_window_seconds": 604800}
+                },
+                "rate_limit_reset_credits": {"available_count": banked}
+            })
+            .to_string(),
+        )
+    };
+    let redeem = |h: &Harness| {
+        h.http
+            .post(format!("{}/conflux/api/accounts/{id}/reset", h.base))
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+    };
+    h.reply("at-c", usage(100.0, 2));
+    conflux::usage::Usage::poll(&h.app.usage, &h.app.store.get(&id).unwrap())
+        .await
+        .unwrap();
+    h.app.router.cool(
+        &id,
+        conflux::router::ACCOUNT,
+        Utc::now() + chrono::Duration::hours(2),
+        "Codex usage limit",
+    );
+    let status: serde_json::Value = h
+        .http
+        .get(format!("{}/conflux/api/status", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["accounts"][0]["usage"]["reset_credits"], 2);
+
+    let credits = |available: &[(&str, i64)]| {
+        let mut list: Vec<_> = available
+            .iter()
+            .map(|(id, days)| {
+                let expires = (Utc::now() + chrono::Duration::days(*days)).to_rfc3339();
+                json!({"id": id, "status": "available", "expires_at": expires})
+            })
+            .collect();
+        list.push(json!({"id": "spent", "status": "redeemed", "expires_at": Utc::now().to_rfc3339()}));
+        Reply::Json(200, vec![], json!({"credits": list}).to_string())
+    };
+    let answer = |code: &str| Reply::Json(200, vec![], json!({"code": code}).to_string());
+
+    h.reply("at-c", credits(&[]));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
+    h.reply("at-c", credits(&[("later", 20), ("soon", 1)]));
+    h.reply("at-c", answer("nothing_to_reset"));
+    assert_eq!(redeem(&h).await.unwrap().status(), StatusCode::CONFLICT);
+    assert_eq!(
+        h.app.router.cooldowns(&id).len(),
+        1,
+        "a refused reset leaves the cooldown"
+    );
+
+    h.reply("at-c", credits(&[("later", 20), ("soon", 1)]));
+    h.reply("at-c", answer("reset"));
+    h.reply("at-c", usage(0.0, 1));
+    let r = redeem(&h).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let view: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(view["usage"]["reset_credits"], 1);
+    assert_eq!(view["usage"]["windows"][0]["used_pct"], 0.0);
+    assert!(h.app.router.cooldowns(&id).is_empty());
+    let consumed: Vec<_> = h
+        .fake
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .zip(h.fake.http_headers.lock().unwrap().iter())
+        .filter(|((path, _), _)| path == "/backend-api/wham/rate-limit-reset-credits/consume")
+        .map(|((_, token), headers)| (token.clone(), headers["chatgpt-account-id"].clone()))
+        .collect();
+    assert_eq!(
+        consumed,
+        vec![("at-c".to_string(), "acct-c".parse().unwrap()); 2],
+        "an account with no reset left sends no consume call"
+    );
+    let asked: Vec<serde_json::Value> = h
+        .fake
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path == "/backend-api/wham/rate-limit-reset-credits/consume")
+        .map(|(_, body)| serde_json::from_slice(body).unwrap())
+        .collect();
+    assert!(
+        asked.iter().all(|b| b["credit_id"] == "soon"),
+        "the reset that expires first goes first"
+    );
+    assert_ne!(asked[0]["redeem_request_id"], asked[1]["redeem_request_id"]);
+
+    let claude = h.add(Provider::Claude, "a").await;
+    let r = h
+        .http
+        .post(format!("{}/conflux/api/accounts/{claude}/reset", h.base))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(h.hits_for("at-a"), 0);
+}
+
+#[tokio::test]
 async fn grok_usage_polls_and_refreshes_against_xai() {
     let h = Harness::new().await;
     let id = h.add(Provider::Grok, "g").await;
@@ -1595,7 +1718,7 @@ async fn requests_over_two_megabytes_pass_through() {
     let r = h.claude(body.clone()).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(
-        h.fake.body_lengths.lock().unwrap()[0],
+        h.fake.bodies.lock().unwrap()[0].1.len(),
         body.to_string().len(),
         "the hub forwards the body byte for byte"
     );
