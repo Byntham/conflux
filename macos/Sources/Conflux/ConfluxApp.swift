@@ -25,6 +25,16 @@ enum Main {
 final class HighlightView: NSView {
     var hoverChanged: (() -> Void)?
     var pressed: (() -> Void)?
+    weak var button: NSView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point).map { _ in self }
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let frame = button?.accessibilityFrame() else { return nil }
+        return button?.accessibilityHitTest(NSPoint(x: frame.midX, y: frame.midY))
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -127,6 +137,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         highlightView.addSubview(capsule)
         highlightView.addSubview(icon)
         highlightView.pressed = { [weak self] in self?.toggle() }
+        highlightView.button = item.button
         highlightView.hoverChanged = { [weak self] in self?.hoverChanged() }
         if #unavailable(macOS 26) {
             item.button?.wantsLayer = true
