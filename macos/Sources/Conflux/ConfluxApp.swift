@@ -88,6 +88,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private var isOpen = false
     private var buttonPressUp: Any?
     private var glassHeld = false
+    private var statusSlideEnds = CFTimeInterval(0)
 
     init(model: Model) {
         self.model = model
@@ -142,7 +143,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
                 NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { moved(); return $0 },
             ].compactMap { $0 }
             NotificationCenter.default.addObserver(
-                self, selector: #selector(hoverChanged), name: NSWindow.didMoveNotification, object: item.button?.window
+                self, selector: #selector(statusMoved), name: NSWindow.didMoveNotification, object: item.button?.window
             )
         }
         updateIcon()
@@ -269,12 +270,21 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             return uncover()
         }
         let hovering = NSMouseInRect(NSEvent.mouseLocation, rect, false)
-        if isOpen || hovering && !NSEvent.modifierFlags.contains(.command) {
+        let sliding = CACurrentMediaTime() < statusSlideEnds
+        if isOpen || hovering && !sliding && !NSEvent.modifierFlags.contains(.command) {
             cover()
         } else {
             uncover()
         }
         watchCommand(hovering)
+    }
+
+    @objc private func statusMoved() {
+        if !isOpen {
+            statusSlideEnds = CACurrentMediaTime() + 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.hoverChanged() }
+        }
+        hoverChanged()
     }
 
     private func pointerMoved() {
