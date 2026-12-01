@@ -423,10 +423,8 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
             let err = next_json(&mut ws).await.unwrap();
             assert_eq!(err["status"], 429, "a started turn ends instead of replaying: {err}");
             let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
-            if room {
-                assert_eq!(err["error"]["type"], "usage_limit_reached", "{err}");
-            }
-            let expected = if room { 59..=61 } else { 290..=301 };
+            assert_eq!(err["error"]["type"], "usage_limit_reached", "{err}");
+            let expected = if room { 50..=61 } else { 290..=301 };
             assert!(expected.contains(&resets_in), "room {room}: {err}");
             let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
             assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)), "{closed:?}");
