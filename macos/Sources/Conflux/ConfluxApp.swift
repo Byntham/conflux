@@ -133,7 +133,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
             item.button?.addTrackingArea(NSTrackingArea(
                 rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: highlightView
             ))
-            let moved: () -> Void = { [weak self] in Task { @MainActor in self?.pointerMoved() } }
+            let moved: () -> Void = { [weak self] in MainActor.assumeIsolated { self?.pointerMoved() } }
             pointerWatch = [
                 NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { _ in moved() },
                 NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { moved(); return $0 },
@@ -230,7 +230,10 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     private func pointerMoved() {
-        guard !highlight.isVisible, let rect = clickRect, NSMouseInRect(NSEvent.mouseLocation, rect, false) else { return }
+        let pointer = NSEvent.mouseLocation
+        guard let anchor = item.button?.window, pointer.y >= anchor.frame.minY, !highlight.isVisible,
+              !NSEvent.modifierFlags.contains(.command), let rect = clickRect, NSMouseInRect(pointer, rect, false)
+        else { return }
         hoverChanged()
     }
 
