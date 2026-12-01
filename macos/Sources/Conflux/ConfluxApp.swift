@@ -81,6 +81,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     private var commandWatch: [Any] = []
     private var appearanceChange: NSKeyValueObservation?
     private var closedAt = Date.distantPast
+    private var highlightIconFrame: CFTimeInterval?
     private var covered = false
     private var coverLink: AnyObject?
     private var panelDrawn = false
@@ -167,12 +168,13 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
 
     @objc private func updateIcon() {
         let image = MenuBarIcon.image(badge: model.attention, dimmed: model.isDown)
-        let highlightDrawsIcon = covered && highlight.occlusionState.contains(.visible)
+        let highlightDrawsIcon = highlightIconFrame != nil && highlight.occlusionState.contains(.visible)
+        let buttonBlank = highlightDrawsIcon && covered
         icon.image = image
-        glass.alphaValue = highlightDrawsIcon && isOpen ? 1 : 0
+        glass.alphaValue = buttonBlank && isOpen ? 1 : 0
         capsule.alphaValue = glass.alphaValue
         icon.isHidden = !highlightDrawsIcon
-        item.button?.image = highlightDrawsIcon ? NSImage(size: image.size) : image
+        item.button?.image = buttonBlank ? NSImage(size: image.size) : image
         item.button?.setAccessibilityLabel(model.needsAttention ? "conflux needs attention" : "conflux")
     }
 
@@ -253,19 +255,24 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         if !highlight.isVisible || highlight.frame != clickRect?.integral { showHighlight() }
         updateIcon()
         guard #available(macOS 26, *), highlight.isVisible, !covered, coverLink == nil else { return }
-        let link = highlightView.displayLink(target: self, selector: #selector(highlightShown))
+        let link = highlightView.displayLink(target: self, selector: #selector(highlightShown(_:)))
         link.add(to: .main, forMode: .common)
         coverLink = link
     }
 
-    @objc private func highlightShown() {
+    @available(macOS 14, *)
+    @objc private func highlightShown(_ link: CADisplayLink) {
         guard highlight.occlusionState.contains(.visible) else { return }
         if isOpen && !panelDrawn {
             panelDrawn = panel.occlusionState.contains(.visible)
-            return
+            if panelDrawn, highlightIconFrame == nil { highlightIconFrame = link.targetTimestamp }
+        } else if let highlightIconFrame {
+            guard link.timestamp > highlightIconFrame - link.duration / 2 else { return }
+            stopCoverLink()
+            covered = true
+        } else {
+            highlightIconFrame = link.targetTimestamp
         }
-        stopCoverLink()
-        covered = true
         updateIcon()
     }
 
@@ -275,6 +282,7 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     private func uncover() {
+        highlightIconFrame = nil
         covered = false
         stopCoverLink()
         updateIcon()
