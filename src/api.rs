@@ -517,7 +517,11 @@ pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -
         ));
     }
     let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
-    match app.usage.redeem_codex_reset(&e).await? {
+    let (usage, owned) = (app.usage.clone(), e.clone());
+    let redeemed = tokio::spawn(async move { usage.redeem_codex_reset(&owned).await })
+        .await
+        .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    match redeemed? {
         ResetOutcome::Reset => Ok(Json(account_view(&app, &e))),
         ResetOutcome::Busy => refused("a reset is already running on this account"),
         ResetOutcome::NoCredit => refused("this account has no banked resets"),

@@ -583,7 +583,7 @@ impl Usage {
         {
             s.reset_credits = 0;
         }
-        if matches!(outcome, Ok(ResetOutcome::Reset) | Err(_)) {
+        if matches!(outcome, Ok(ResetOutcome::Reset)) || unanswered.is_some() {
             let (usage, e) = (self.clone(), e.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(CODEX_APPLIES_A_RESET_WITHIN).await;
