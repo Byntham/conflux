@@ -31,6 +31,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let content = NSMenuItem()
     private let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     private var changes: AnyCancellable?
+    private var menuOpen = false
 
     init(model: Model) {
         self.model = model
@@ -74,6 +75,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
         model.menuOpened()
         fit()
         RunLoop.main.perform(inModes: [.eventTracking]) { [weak self] in
@@ -82,10 +84,12 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        menuOpen = false
         model.menuClosed()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !menuOpen else { return false }
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
             MainActor.assumeIsolated { self?.item.button?.performClick(nil) }
         }
