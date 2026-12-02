@@ -31,6 +31,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let content = NSMenuItem()
     private let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     private var changes: AnyCancellable?
+    private var menuClosed = Date.distantPast
 
     init(model: Model) {
         self.model = model
@@ -82,11 +83,12 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        menuClosed = Date()
         model.menuClosed()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !model.menuOpen else { return false }
+        guard !model.menuOpen, menuClosed.timeIntervalSinceNow < -0.5 else { return false }
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
             MainActor.assumeIsolated { self?.item.button?.performClick(nil) }
         }
