@@ -1,31 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct MenuMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .menu
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
-}
-
 extension View {
-    @ViewBuilder func panelBackground(cornerRadius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26, *) {
-            background(shape.fill(Palette.glassTint))
-                .glassEffect(.regular, in: shape)
-                .overlay(shape.strokeBorder(Palette.rim, lineWidth: 0.5))
-        } else {
-            background(MenuMaterial().clipShape(shape))
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-        }
-    }
-
     func glassButton(prominent: Bool = false) -> some View {
         buttonStyle(CapsuleButton(prominent: prominent))
     }
@@ -59,16 +35,6 @@ enum Palette {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor.white.withAlphaComponent(0.22)
             : NSColor.black.withAlphaComponent(0.18)
-    })
-    static let rim = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.14)
-            : NSColor.clear
-    })
-    static let glassTint = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.04)
-            : NSColor.white.withAlphaComponent(0.18)
     })
 
     private static func dynamic(light: Int, dark: Int) -> Color {
