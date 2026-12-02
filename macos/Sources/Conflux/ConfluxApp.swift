@@ -28,6 +28,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let host: NSHostingView<AnyView>
+    private let content = NSMenuItem()
     private let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     private var changes: AnyCancellable?
 
@@ -35,9 +36,9 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.model = model
         host = NSHostingView(rootView: AnyView(MenuView().environmentObject(model)))
         super.init()
-        let content = NSMenuItem()
         content.view = host
         menu.addItem(content)
+        quit.target = NSApp
         quit.isHidden = true
         quit.allowsKeyEquivalentWhenHidden = true
         menu.addItem(quit)
@@ -63,7 +64,6 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func redrawControlsInOpenMenuWindow() {
-        let content = menu.items[0]
         content.view = nil
         content.view = host
     }
@@ -86,7 +86,9 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        DispatchQueue.main.async { [weak self] in self?.item.button?.performClick(nil) }
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated { self?.item.button?.performClick(nil) }
+        }
         return false
     }
 }
