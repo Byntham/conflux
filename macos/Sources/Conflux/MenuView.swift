@@ -553,7 +553,6 @@ struct Actions: View {
             MenuRow(title: "Quit menu bar app", action: { NSApp.terminate(nil) }) {
                 Text("⌘Q").font(.system(size: 13)).opacity(0.62)
             }
-            .keyboardShortcut("q")
             .help("conflux keeps running in the background.")
         }
         .disabled(model.busy != nil)
