@@ -377,21 +377,22 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
         guard let anchor = item.button?.window,
               let display = anchor.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         else { return false }
-        let top = CGDisplayBounds(display).minY
+        let bounds = CGDisplayBounds(display)
+        let top = bounds.minY
         func menuBars(_ option: CGWindowListOption) -> [CGRect] {
             let windows = CGWindowListCopyWindowInfo(option, kCGNullWindowID) as? [[String: Any]] ?? []
             return windows.compactMap { window in
                 guard window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)),
-                      let bounds = (window[kCGWindowBounds as String] as? NSDictionary)
+                      let bar = (window[kCGWindowBounds as String] as? NSDictionary)
                           .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
-                      bounds.minX <= anchor.frame.midX, anchor.frame.midX <= bounds.maxX,
-                      abs(bounds.minY - top) < 3 * bounds.height
+                      bar.minX <= anchor.frame.midX, anchor.frame.midX <= bar.maxX,
+                      abs(bar.minY - top) < bounds.height / 2
                 else { return nil }
-                return bounds
+                return bar
             }
         }
-        return !menuBars(.optionOnScreenOnly).contains { $0.minY == top }
-            && menuBars(.optionAll).contains { $0.minY != top }
+        return !menuBars(.optionOnScreenOnly).contains { abs($0.minY - top) < 1 }
+            && menuBars(.optionAll).contains { abs($0.minY - top) >= 1 }
     }
 
     private var highlightRect: CGRect? {
