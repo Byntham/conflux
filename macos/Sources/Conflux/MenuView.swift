@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 
 struct MenuView: View {
-    static let shadowMargin: CGFloat = 40
     @EnvironmentObject var model: Model
 
     var body: some View {
@@ -25,13 +24,10 @@ struct MenuView: View {
             }
             Actions()
         }
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.top, 5)
+        .padding(.bottom, 3)
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
-        .panelBackground(cornerRadius: 16)
-        .shadow(color: .black.opacity(0.22), radius: 14, y: 8)
-        .padding(Self.shadowMargin)
     }
 
     @ViewBuilder private var content: some View {
@@ -557,7 +553,6 @@ struct Actions: View {
             MenuRow(title: "Quit menu bar app", action: { NSApp.terminate(nil) }) {
                 Text("⌘Q").font(.system(size: 13)).opacity(0.62)
             }
-            .keyboardShortcut("q")
             .help("conflux keeps running in the background.")
         }
         .disabled(model.busy != nil)

@@ -150,6 +150,7 @@ final class Model: ObservableObject {
     let runningVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     private let session: URLSession
     private var menuOpen = false
+    var closeMenu: () -> Void = {}
     private var seen: [URL: (tag: String, body: Data)] = [:]
 
     init() {
@@ -553,10 +554,12 @@ final class Model: ObservableObject {
     }
 
     func openDashboard() {
+        closeMenu()
         NSWorkspace.shared.open(dashboardURL)
     }
 
     func revealInFinder() {
+        closeMenu()
         NSWorkspace.shared.activateFileViewerSelecting([bundle])
     }
 }
