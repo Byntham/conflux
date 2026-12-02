@@ -39,7 +39,7 @@ final class HighlightView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        pressed?()
+        if event.modifierFlags.isDisjoint(with: [.command, .control]) { pressed?() }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -206,7 +206,6 @@ final class StatusController: NSObject, NSWindowDelegate, NSApplicationDelegate 
     }
 
     @objc private func toggle() {
-        guard NSApp.currentEvent?.modifierFlags.isDisjoint(with: [.command, .control]) != false else { return }
         if panel.isVisible {
             close()
         } else if Date().timeIntervalSince(closedAt) > 0.3 {
