@@ -24,8 +24,8 @@ struct MenuView: View {
             }
             Actions()
         }
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.top, 5)
+        .padding(.bottom, 3)
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
     }

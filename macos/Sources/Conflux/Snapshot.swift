@@ -25,6 +25,7 @@ enum Snapshot {
         let sides = [NSAppearance.Name.aqua, .darkAqua].map { name in
             let menu = MenuView()
                 .environmentObject(model)
+                .padding(.vertical, 5)
                 .background(Color(nsColor: .windowBackgroundColor))
             let side = NSHostingView(rootView: menu)
             side.appearance = NSAppearance(named: name)

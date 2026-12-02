@@ -29,7 +29,6 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private let host: NSHostingView<AnyView>
     private var changes: AnyCancellable?
-    private var otherAppActivated: Any?
 
     init(model: Model) {
         self.model = model
@@ -41,6 +40,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         updateIcon()
+        model.closeMenu = { [weak self] in self?.menu.cancelTracking() }
         changes = model.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.modelChanged() }
         }
@@ -56,6 +56,12 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.setAccessibilityLabel(model.needsAttention ? "conflux needs attention" : "conflux")
     }
 
+    private func redrawControlsInOpenMenuWindow() {
+        let content = menu.items[0]
+        content.view = nil
+        content.view = host
+    }
+
     private func fit() {
         let size = host.fittingSize
         if host.frame.size != size { host.setFrameSize(size) }
@@ -64,17 +70,13 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         model.menuOpened()
         fit()
-        otherAppActivated = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.menu.cancelTracking() }
+        RunLoop.main.perform(inModes: [.eventTracking]) { [weak self] in
+            MainActor.assumeIsolated { self?.redrawControlsInOpenMenuWindow() }
         }
     }
 
     func menuDidClose(_ menu: NSMenu) {
         model.menuClosed()
-        if let otherAppActivated { NSWorkspace.shared.notificationCenter.removeObserver(otherAppActivated) }
-        otherAppActivated = nil
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
