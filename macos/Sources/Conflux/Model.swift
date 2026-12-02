@@ -149,7 +149,7 @@ final class Model: ObservableObject {
     let local: Local
     let runningVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     private let session: URLSession
-    private var menuOpen = false
+    private(set) var menuOpen = false
     var closeMenu: () -> Void = {}
     private var seen: [URL: (tag: String, body: Data)] = [:]
 
