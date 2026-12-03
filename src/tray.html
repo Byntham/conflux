@@ -84,6 +84,7 @@ body { height: 100vh; overflow: hidden auto; }
 .divider.tight { margin: 4px 0; }
 
 footer { position: sticky; bottom: 0; background: var(--bg); padding-bottom: 16px; }
+#panel > :not(footer) [data-action] { scroll-margin-bottom: var(--footer-height, 0px); }
 footer .route { display: flex; align-items: center; gap: 12px; padding: 8px 16px 0; }
 footer .names { flex: 1; min-width: 0; }
 footer .title { font-weight: 600; }
@@ -900,6 +901,10 @@ function sameTarget(element) {
     .filter(e => e.dataset.action === action && e.dataset.arg === arg);
 }
 
+function reserveFooter(panel) {
+  const pinned = panel.querySelector("footer");
+  panel.style.setProperty("--footer-height", pinned ? `${pinned.offsetHeight + 4}px` : "0px");
+}
 function render() {
   state.now = Date.now();
   const kind = state.phase.kind;
@@ -918,8 +923,6 @@ function render() {
       ? document.activeElement : null;
     const target = focused && { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
     panel.innerHTML = html;
-    const pinned = panel.querySelector("footer");
-    document.body.style.scrollPaddingBottom = pinned ? `${pinned.offsetHeight}px` : "";
     if (target) {
       const again = [...panel.querySelectorAll("[data-action]")]
         .filter(e => e.dataset.action === target.action && e.dataset.arg === target.arg)[target.index];
@@ -933,6 +936,7 @@ function render() {
     lastIcon = key;
     call("icon", icon);
   }
+  reserveFooter(panel);
   const height = Math.ceil(panel.getBoundingClientRect().height);
   if (height !== lastHeight) {
     lastHeight = height;
