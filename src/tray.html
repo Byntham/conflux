@@ -923,11 +923,14 @@ function render() {
       ? document.activeElement : null;
     const target = focused && { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
     panel.innerHTML = html;
+    reserveFooter(panel);
     if (target) {
       const again = [...panel.querySelectorAll("[data-action]")]
         .filter(e => e.dataset.action === target.action && e.dataset.arg === target.arg)[target.index];
       if (again) again.focus();
     }
+  } else {
+    reserveFooter(panel);
   }
   const s = summary();
   const icon = { badge: attention(), dimmed: isDown(), tooltip: s && s.text ? `conflux · ${s.text}` : "conflux" };
@@ -936,7 +939,6 @@ function render() {
     lastIcon = key;
     call("icon", icon);
   }
-  reserveFooter(panel);
   const height = Math.ceil(panel.getBoundingClientRect().height);
   if (height !== lastHeight) {
     lastHeight = height;
