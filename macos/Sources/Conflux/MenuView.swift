@@ -76,7 +76,9 @@ struct MenuView: View {
         case .hubUnreachable:
             Notice(
                 title: "Can't reach the hub",
-                detail: "The hub isn't answering. To keep working, turn off routing above, then restart your coding tools."
+                detail: model.routing == true
+                    ? "The hub isn't answering. To keep working, turn off routing above, then restart your coding tools."
+                    : "The hub isn't answering."
             )
         case .notApproved:
             if model.node?.access?.state == "pending" {
@@ -119,24 +121,27 @@ struct Header: View {
     var body: some View {
         HStack(spacing: 10) {
             if let routing = model.routing, model.showsRouting {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Route this Mac through conflux")
-                        .font(.system(size: 13, weight: .semibold))
-                        .accessibilityHidden(true)
-                    if let busy = model.busy {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.mini)
-                            Text(busy).font(.system(size: 11)).foregroundStyle(Palette.muted)
+                Group {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Route this Mac through conflux")
+                            .font(.system(size: 13, weight: .semibold))
+                            .accessibilityHidden(true)
+                        if let busy = model.busy {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini)
+                                Text(busy).font(.system(size: 11)).foregroundStyle(Palette.muted)
+                            }
+                        } else {
+                            Status()
                         }
-                    } else {
-                        Status()
                     }
+                    Spacer(minLength: 8)
+                    Toggle("Route this Mac through conflux", isOn: Binding(get: { routing }, set: { model.setRouting($0) }))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .disabled(model.busy != nil)
                 }
-                Spacer(minLength: 8)
-                Toggle("Route this Mac through conflux", isOn: Binding(get: { routing }, set: { model.setRouting($0) }))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .disabled(model.busy != nil)
+                .help("Off makes the coding tools on this Mac use their own logins.")
             } else if let busy = model.busy {
                 Text(busy).font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 8)
@@ -147,7 +152,6 @@ struct Header: View {
             }
         }
         .padding(.horizontal, 14)
-        .help(model.routing != nil && model.showsRouting ? "Off makes the coding tools on this Mac use their own logins." : "")
     }
 }
 

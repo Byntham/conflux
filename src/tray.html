@@ -549,6 +549,7 @@ function roleLine() {
       return "";
   }
 }
+
 function perform(label, work) {
   if (state.busy) return;
   state.busy = label;
@@ -716,7 +717,12 @@ function content() {
     case "problem":
       return notice("conflux reported a problem", phase.message);
     case "hubUnreachable":
-      return notice("Can't reach the hub", "The hub isn't answering. To keep working, turn off routing below, then restart your coding tools.");
+      return notice(
+        "Can't reach the hub",
+        state.local && state.local.routing === true
+          ? "The hub isn't answering. To keep working, turn off routing below, then restart your coding tools."
+          : "The hub isn't answering.",
+      );
     case "notApproved": {
       const owner = state.node && state.node.access && state.node.access.owner;
       if (state.node.access.state === "pending") {
@@ -912,6 +918,8 @@ function render() {
       ? document.activeElement : null;
     const target = focused && { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
     panel.innerHTML = html;
+    const pinned = panel.querySelector("footer");
+    document.body.style.scrollPaddingBottom = pinned ? `${pinned.offsetHeight}px` : "";
     if (target) {
       const again = [...panel.querySelectorAll("[data-action]")]
         .filter(e => e.dataset.action === target.action && e.dataset.arg === target.arg)[target.index];
