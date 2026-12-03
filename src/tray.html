@@ -76,17 +76,20 @@ body { height: 100vh; overflow: hidden auto; }
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-thumb { background: var(--track); border-radius: 3px; }
 #panel { padding: 16px 0 4px; }
-#panel.footed { padding-bottom: 16px; }
+#panel.footed { padding-bottom: 0; }
 .pad { padding: 0 16px; }
 .muted { color: var(--muted); }
 .caption { font-size: 12px; line-height: 16px; }
 .divider { height: 1px; background: var(--divider); margin: 12px 0; }
 .divider.tight { margin: 4px 0; }
 
-footer { display: flex; align-items: center; gap: 12px; padding: 8px 16px 0; }
+footer { position: sticky; bottom: 0; background: var(--bg); padding-bottom: 16px; }
+footer .route { display: flex; align-items: center; gap: 12px; padding: 8px 16px 0; }
 footer .names { flex: 1; min-width: 0; }
 footer .title { font-weight: 600; }
-.summary { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.summary span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.summary .spinner { width: 12px; height: 12px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 
 .notice h2 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 0 0 4px; }
@@ -185,7 +188,6 @@ button.link:active:not(:disabled) { color: var(--accent); }
 <div id="panel"></div>
 <script>
 "use strict";
-
 
 const pending = new Map();
 let nextId = 1;
@@ -525,6 +527,7 @@ function summary() {
     }
     case "notRunning": return { color: "var(--bad)", text: "Stopped" };
     case "hubUnreachable": return { color: "var(--bad)", text: "Offline" };
+    case "waiting": return { color: "var(--warn-fill)", text: "Waiting" };
     default: return null;
   }
 }
@@ -861,23 +864,24 @@ function statusLine() {
   const s = summary();
   const line = [s && s.text, roleLine()].filter(Boolean).join(" · ");
   if (!line) return "";
-  return `<div class="summary caption muted">${s ? `<span class="dot" style="background:${s.color}"></span>` : ""}${esc(line)}</div>`;
+  return `<div class="summary caption muted">${s ? `<span class="dot" style="background:${s.color}"></span>` : ""}<span>${esc(line)}</span></div>`;
 }
 function footer() {
   const routing = state.local ? state.local.routing : null;
   if (routing != null && showsRouting()) {
-    const right = state.busy
-      ? `<div class="spinner"></div>`
-      : `<button class="switch${routing ? " on" : ""}" role="switch" aria-checked="${routing}" aria-label="Route this PC through conflux"
-        data-action="toggleRouting" title="Off makes the coding tools on this PC use their own logins.">
-        <span class="caption muted">${routing ? "On" : "Off"}</span><span class="track"></span></button>`;
-    const below = state.busy ? `<div class="summary caption muted">${esc(state.busy)}</div>` : statusLine();
-    return `<footer><div class="names"><div class="title">Route this PC through conflux</div>${below}</div>${right}</footer>`;
+    const below = state.busy
+      ? `<div class="summary caption muted"><div class="spinner"></div><span>${esc(state.busy)}</span></div>`
+      : statusLine();
+    return `<div class="route" title="Off makes the coding tools on this PC use their own logins.">
+      <div class="names"><div class="title" id="route-title">Route this PC through conflux</div>${below}</div>
+      <button class="switch${routing ? " on" : ""}" role="switch" aria-checked="${routing}" aria-labelledby="route-title"
+        data-action="toggleRouting"${state.busy ? " disabled" : ""}>
+        <span class="caption muted" aria-hidden="true">${routing ? "On" : "Off"}</span><span class="track"></span></button></div>`;
   }
-  if (state.busy) return `<footer><div class="names title">${esc(state.busy)}</div><div class="spinner"></div></footer>`;
+  if (state.busy) return `<div class="route"><div class="names title">${esc(state.busy)}</div><div class="spinner"></div></div>`;
   if (state.phase.kind === "problem" || !showsRouting()) return "";
   const line = statusLine();
-  return line ? `<footer><div class="names">${line}</div></footer>` : "";
+  return line ? `<div class="route"><div class="names">${line}</div></div>` : "";
 }
 let lastIcon = "";
 let lastHeight = 0;
@@ -900,7 +904,7 @@ function render() {
     + (state.failure ? `<div class="failure caption pad">${esc(state.failure)}</div>` : "")
     + (tight ? `<div style="height:12px"></div>` : `<div class="divider"></div>`)
     + actionsView()
-    + (bottom ? `<div class="divider tight"></div>${bottom}` : "");
+    + (bottom ? `<footer><div class="divider tight"></div>${bottom}</footer>` : "");
   if (html !== lastHtml) {
     lastHtml = html;
     panel.classList.toggle("footed", !!bottom);

@@ -421,8 +421,8 @@ final class Model: ObservableObject {
     }
 
     var showsHeader: Bool {
-        if busy != nil || (showsRouting && routing != nil) { return true }
-        if case .problem = phase { return false }
+        if busy != nil { return true }
+        if case .problem = phase { return routing != nil }
         return showsRouting
     }
 
