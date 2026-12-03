@@ -173,7 +173,7 @@ fn serve(paths: Paths, exe: PathBuf, reopened: Signal, mut open: bool) -> Result
         (0x2c, 0x2c, 0x2c, 0xff)
     };
     let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_html(PAGE.replace("__LOGO__", &logo_circles()))
+        .with_html(PAGE)
         .with_background_color(background)
         .with_ipc_handler(move |request| {
             let _ = page_proxy.send_event(Message::Page(request.into_body()));
@@ -894,13 +894,6 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn logo_circles() -> String {
-    LOGO.split("<circle")
-        .skip(1)
-        .filter_map(|tag| tag.find("/>").map(|end| format!("<circle{}/>", &tag[..end])))
-        .collect()
-}
-
 fn logo(growth: f32) -> Option<tiny_skia::Path> {
     let mut builder = PathBuilder::new();
     for tag in LOGO.split("<circle").skip(1) {
@@ -985,8 +978,6 @@ mod tests {
     fn the_tray_draws_every_dot_in_the_logo() {
         let dots = LOGO.matches("<circle").count();
         assert!(dots > 100, "{dots}");
-        assert_eq!(logo_circles().matches("<circle").count(), dots);
-        assert_eq!(logo_circles().matches("/>").count(), dots);
         let path = logo(SMALL_LOGO_DOT_GROWTH).expect("the logo parses");
         let contours = path
             .segments()

@@ -5,7 +5,6 @@ enum Logo {
     static let smallGrowth: CGFloat = 8
     private static let bundledSVG: String? = Bundle.main.url(forResource: "icon", withExtension: "svg")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-    static let bundled: CGPath? = bundledSVG.flatMap { path(svg: $0) }
     static let bundledSmall: CGPath? = bundledSVG.flatMap { path(svg: $0, grow: smallGrowth) }
 
     static func path(svg: String, grow: CGFloat = 0) -> CGPath? {

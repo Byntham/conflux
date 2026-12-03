@@ -22,8 +22,6 @@
   --track: rgba(0, 0, 0, 0.12);
   --meter: rgba(0, 0, 0, 0.5);
   --accent: var(--accent-light, #005fb8);
-  --logo-from: #22b8c8;
-  --logo-to: #3b3fc4;
   --info: #005fb8;
   --on-accent: #fff;
   --ok: #0f7b0f;
@@ -52,8 +50,6 @@
     --track: rgba(255, 255, 255, 0.16);
     --meter: rgba(255, 255, 255, 0.62);
     --accent: var(--accent-dark, #60cdff);
-    --logo-from: #4fd6e2;
-    --logo-to: #8b8ef5;
     --info: #60cdff;
     --on-accent: #000;
     --ok: #6ccb5f;
@@ -80,19 +76,21 @@ body { height: 100vh; overflow: hidden auto; }
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-thumb { background: var(--track); border-radius: 3px; }
 #panel { padding: 16px 0 4px; }
+#panel.footed { padding-bottom: 0; }
 .pad { padding: 0 16px; }
 .muted { color: var(--muted); }
 .caption { font-size: 12px; line-height: 16px; }
 .divider { height: 1px; background: var(--divider); margin: 12px 0; }
 .divider.tight { margin: 4px 0; }
 
-header { display: flex; align-items: center; gap: 12px; padding: 0 16px; }
-header svg { width: 32px; height: 32px; flex: none; }
-@media (min-resolution: 1.6dppx) { header svg g { stroke-width: 0; } }
-header .names { flex: 1; min-width: 0; }
-header .title { font-weight: 600; }
-header .role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+footer { position: sticky; bottom: 0; background: var(--bg); padding-bottom: 16px; }
+#panel > :not(footer) [data-action] { scroll-margin-bottom: var(--footer-height, 0px); }
+footer .route { display: flex; align-items: center; gap: 12px; padding: 8px 16px 0; }
+footer .names { flex: 1; min-width: 0; }
+footer .title { font-weight: 600; }
 .summary { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.summary span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.summary .spinner { width: 12px; height: 12px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 
 .notice h2 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 0 0 4px; }
@@ -191,8 +189,6 @@ button.link:active:not(:disabled) { color: var(--accent); }
 <div id="panel"></div>
 <script>
 "use strict";
-
-const LOGO = `__LOGO__`;
 
 const pending = new Map();
 let nextId = 1;
@@ -538,30 +534,20 @@ function summary() {
 }
 
 function roleLine() {
-  const version = v => (v ? `v${v}` : null);
-  const running = state.local ? version(state.local.version) : null;
   switch (state.phase.kind) {
-    case "ready": {
-      const hub = latestVersion() == null && state.dashboard ? version(state.dashboard.hub.version) : null;
-      if (state.node) return hub || "";
-      return ["This PC is the hub", hub].filter(Boolean).join(" · ");
-    }
+    case "ready":
+      return state.node ? "" : "This PC is the hub";
     case "hubUnreachable":
     case "notApproved":
       return "Linked to a hub";
-    case "waiting":
-      return "Waiting to be linked";
     case "notRunning":
       switch (state.local && state.local.role) {
         case "hub": return "This PC is the hub";
         case "node": return "Linked to a hub";
-        case "waiting": return "Waiting to be linked";
-        default: return running || "";
+        default: return "";
       }
-    case "loading":
-      return "Connecting…";
     default:
-      return running || "";
+      return "";
   }
 }
 
@@ -682,10 +668,6 @@ function esc(text) {
   return String(text ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-function logo() {
-  return `<svg viewBox="100 100 824 824" aria-hidden="true"><linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="112" y1="112" x2="912" y2="912"><stop offset="0" style="stop-color:var(--logo-from)"/><stop offset="1" style="stop-color:var(--logo-to)"/></linearGradient><g fill="url(#flow)" stroke="url(#flow)" stroke-width="16">${LOGO}</g></svg>`;
-}
-
 function notice(title, detail, buttons = "") {
   return `<div class="notice pad"><h2>${esc(title)}</h2>${detail ? `<p class="caption muted">${esc(detail)}</p>` : ""}${buttons ? `<div class="buttons">${buttons}</div>` : ""}</div>`;
 }
@@ -736,7 +718,12 @@ function content() {
     case "problem":
       return notice("conflux reported a problem", phase.message);
     case "hubUnreachable":
-      return notice("Can't reach the hub", "The hub isn't answering. To keep working, turn off routing below, then restart your coding tools.");
+      return notice(
+        "Can't reach the hub",
+        state.local && state.local.routing === true
+          ? "The hub isn't answering. To keep working, turn off routing below, then restart your coding tools."
+          : "The hub isn't answering.",
+      );
     case "notApproved": {
       const owner = state.node && state.node.access && state.node.access.owner;
       if (state.node.access.state === "pending") {
@@ -860,15 +847,6 @@ function row(title, action, { trailing = "", help = "" } = {}) {
 
 function actionsView() {
   const parts = [];
-  const routing = state.local ? state.local.routing : null;
-  if (routing != null && showsRouting()) {
-    parts.push(`<div class="pad" style="display:flex;align-items:center;min-height:40px" title="Off makes the coding tools on this PC use their own logins.">
-      <span style="flex:1">Route this PC through conflux</span>
-      <button class="switch${routing ? " on" : ""}" role="switch" aria-checked="${routing}" aria-label="Route this PC through conflux"
-        data-action="toggleRouting"${state.busy ? " disabled" : ""}>
-        <span class="caption muted">${routing ? "On" : "Off"}</span><span class="track"></span></button></div>`);
-    parts.push(`<div class="divider tight"></div>`);
-  }
   const kind = state.phase.kind;
   const guest = !!(state.node && state.node.guest);
   const showsDashboard = kind === "ready" || kind === "hubUnreachable";
@@ -880,7 +858,8 @@ function actionsView() {
     if (!guest) rows.push(row("Add account…", "openDashboard"));
   }
   if (showsUpdateCheck) {
-    rows.push(row("Check for updates", "checkForUpdates", { trailing: upToDate() ? `<span class="caption muted">Up to date</span>` : "" }));
+    const version = upToDate() ? "Up to date" : state.local && state.local.version ? `v${state.local.version}` : "";
+    rows.push(row("Check for updates", "checkForUpdates", { trailing: version ? `<span class="caption muted">${esc(version)}</span>` : "" }));
   }
   if (showsRestart) rows.push(row("Restart conflux", "restart", { help: "Active coding tool requests through this PC are cut off." }));
   if (rows.length) parts.push(`<div class="menu">${rows.join("")}</div><div class="divider tight"></div>`);
@@ -888,15 +867,29 @@ function actionsView() {
   return parts.join("");
 }
 
-function header() {
+function statusLine() {
   const s = summary();
-  const role = roleLine();
-  const right = state.busy
-    ? `<div class="summary caption muted"><div class="spinner"></div>${esc(state.busy)}</div>`
-    : s ? `<div class="summary caption muted"><span class="dot" style="background:${s.color}"></span>${esc(s.text)}</div>` : "";
-  return `<header>${logo()}<div class="names"><div class="title">conflux</div>${role ? `<div class="role caption muted">${esc(role)}</div>` : ""}</div>${right}</header>`;
+  const line = [s && s.text, roleLine()].filter(Boolean).join(" · ");
+  if (!line) return "";
+  return `<div class="summary caption muted">${s ? `<span class="dot" style="background:${s.color}"></span>` : ""}<span>${esc(line)}</span></div>`;
 }
-
+function footer() {
+  const routing = state.local ? state.local.routing : null;
+  if (routing != null && showsRouting()) {
+    const below = state.busy
+      ? `<div class="summary caption muted"><div class="spinner"></div><span>${esc(state.busy)}</span></div>`
+      : statusLine();
+    return `<div class="route" title="Off makes the coding tools on this PC use their own logins.">
+      <div class="names"><div class="title" id="route-title">Route this PC through conflux</div>${below}</div>
+      <button class="switch${routing ? " on" : ""}" role="switch" aria-checked="${routing}" aria-labelledby="route-title"
+        data-action="toggleRouting"${state.busy ? " disabled" : ""}>
+        <span class="caption muted" aria-hidden="true">${routing ? "On" : "Off"}</span><span class="track"></span></button></div>`;
+  }
+  if (state.busy) return `<div class="route"><div class="names title">${esc(state.busy)}</div><div class="spinner"></div></div>`;
+  if (state.phase.kind === "problem" || !showsRouting()) return "";
+  const line = statusLine();
+  return line ? `<div class="route"><div class="names">${line}</div></div>` : "";
+}
 let lastIcon = "";
 let lastHeight = 0;
 let lastHtml = "";
@@ -908,28 +901,36 @@ function sameTarget(element) {
     .filter(e => e.dataset.action === action && e.dataset.arg === arg);
 }
 
+function reserveFooter(panel) {
+  const pinned = panel.querySelector("footer");
+  panel.style.setProperty("--footer-height", pinned ? `${pinned.offsetHeight + 4}px` : "0px");
+}
 function render() {
   state.now = Date.now();
   const kind = state.phase.kind;
   const tight = (kind === "ready" || kind === "waiting") && (updateBanner() || guestBanner());
   const panel = document.getElementById("panel");
-  const html = header()
-    + `<div class="divider"></div>`
-    + content()
+  const bottom = footer();
+  const html = content()
     + (state.failure ? `<div class="failure caption pad">${esc(state.failure)}</div>` : "")
     + (tight ? `<div style="height:12px"></div>` : `<div class="divider"></div>`)
-    + actionsView();
+    + actionsView()
+    + (bottom ? `<footer><div class="divider tight"></div>${bottom}</footer>` : "");
   if (html !== lastHtml) {
     lastHtml = html;
+    panel.classList.toggle("footed", !!bottom);
     const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.action
       ? document.activeElement : null;
     const target = focused && { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
     panel.innerHTML = html;
+    reserveFooter(panel);
     if (target) {
       const again = [...panel.querySelectorAll("[data-action]")]
         .filter(e => e.dataset.action === target.action && e.dataset.arg === target.arg)[target.index];
       if (again) again.focus();
     }
+  } else {
+    reserveFooter(panel);
   }
   const s = summary();
   const icon = { badge: attention(), dimmed: isDown(), tooltip: s && s.text ? `conflux · ${s.text}` : "conflux" };
