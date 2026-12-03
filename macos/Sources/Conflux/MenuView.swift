@@ -6,8 +6,10 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Header()
-            Separator()
+            if model.showsHeader {
+                Header()
+                Separator()
+            }
             content
             if let failure = model.failure {
                 Text(failure)
@@ -116,55 +118,53 @@ struct Header: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let logo = Logo.bundled {
-                LogoShape(logo: Path(logo))
-                    .fill(LinearGradient(colors: [Palette.logoFrom, Palette.logoTo], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 30, height: 30)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("conflux").font(.system(size: 13, weight: .semibold))
-                if !model.roleLine.isEmpty {
-                    Text(model.roleLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+            if let routing = model.routing, model.showsRouting {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Route this Mac through conflux").font(.system(size: 13, weight: .semibold))
+                    if let busy = model.busy {
+                        Text(busy).font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    } else {
+                        Status()
+                    }
                 }
-            }
-            Spacer(minLength: 8)
-            if let busy = model.busy {
+                Spacer(minLength: 8)
+                if model.busy != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Toggle("Route this Mac through conflux", isOn: Binding(get: { routing }, set: { model.setRouting($0) }))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .help("Off makes the coding tools on this Mac use their own logins.")
+                }
+            } else if let busy = model.busy {
+                Text(busy).font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
                 ProgressView().controlSize(.small)
-                Text(busy).font(.system(size: 11)).foregroundStyle(Palette.muted)
             } else {
-                StatusDot()
+                Status()
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 14)
     }
 }
 
-struct LogoShape: Shape {
-    let logo: Path
-
-    func path(in rect: CGRect) -> Path {
-        let bounds = logo.boundingRect
-        let scale = min(rect.width / bounds.width, rect.height / bounds.height)
-        return logo.applying(
-            CGAffineTransform(translationX: rect.midX - bounds.midX * scale, y: rect.midY - bounds.midY * scale)
-                .scaledBy(x: scale, y: scale)
-        )
-    }
-}
-
-struct StatusDot: View {
+struct Status: View {
     @EnvironmentObject var model: Model
 
     var body: some View {
         let (color, label) = summary
-        if !label.isEmpty {
+        let line = [label, model.roleLine].filter { !$0.isEmpty }.joined(separator: " · ")
+        if !line.isEmpty {
             HStack(spacing: 5) {
-                Circle().fill(color).frame(width: 7, height: 7)
-                Text(label).font(.system(size: 11)).foregroundStyle(Palette.muted)
+                if !label.isEmpty {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                }
+                Text(line)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
     }
@@ -180,11 +180,9 @@ struct StatusDot: View {
             case nil: return (Palette.ok, ready)
             }
         case .notRunning:
-            return (Color(nsColor: .systemRed), "")
+            return (Color(nsColor: .systemRed), "Stopped")
         case .hubUnreachable:
             return (Color(nsColor: .systemRed), "Offline")
-        case .waiting:
-            return (Color(nsColor: .systemOrange), "Waiting")
         default:
             return (.clear, "")
         }
@@ -513,20 +511,6 @@ struct Actions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let routing = model.routing, model.showsRouting {
-                HStack {
-                    Text("Route this Mac through conflux").font(.system(size: 13))
-                    Spacer()
-                    Toggle("", isOn: Binding(get: { routing }, set: { model.setRouting($0) }))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .labelsHidden()
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 26)
-                .help("Off makes the coding tools on this Mac use their own logins.")
-                Separator(inset: 9)
-            }
             let showsDashboard = [.ready, .hubUnreachable].contains(model.phase)
             let showsRestart = model.local.serviceInstalled && model.phase != .notRunning
             let showsUpdateCheck = [.ready, .waiting].contains(model.phase) && model.node?.guest != true
@@ -538,8 +522,8 @@ struct Actions: View {
             }
             if showsUpdateCheck {
                 MenuRow(title: "Check for updates", action: model.checkForUpdates) {
-                    if model.upToDate {
-                        Text("Up to date").font(.system(size: 13)).opacity(0.62)
+                    if let trailing = model.upToDate ? "Up to date" : model.runningVersion.map({ "v\($0)" }) {
+                        Text(trailing).font(.system(size: 13)).opacity(0.62)
                     }
                 }
             }

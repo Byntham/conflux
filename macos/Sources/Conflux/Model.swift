@@ -406,27 +406,24 @@ final class Model: ObservableObject {
     var roleLine: String {
         switch phase {
         case .ready:
-            let version = latestVersion == nil ? dashboard.map { "v\($0.hub.version)" } : nil
-            if node != nil { return version ?? "" }
-            return ["This Mac is the hub", version].compactMap { $0 }.joined(separator: " · ")
+            return node == nil ? "This Mac is the hub" : ""
         case .hubUnreachable, .notApproved:
             return "Linked to a hub"
-        case .waiting:
-            return "Waiting to be linked"
         case .notRunning:
             switch local.config("role") {
             case "hub": return "This Mac is the hub"
             case "node": return "Linked to a hub"
-            case "waiting": return "Waiting to be linked"
-            default: return runningVersion.map { "v\($0)" } ?? ""
+            default: return ""
             }
-        case .notSetUp, .outsideApplications:
-            return runningVersion.map { "v\($0)" } ?? ""
-        case .problem:
-            return runningVersion.map { "v\($0)" } ?? ""
-        case .loading:
-            return "Connecting…"
+        default:
+            return ""
         }
+    }
+
+    var showsHeader: Bool {
+        if busy != nil || (showsRouting && routing != nil) { return true }
+        if case .problem = phase { return false }
+        return showsRouting
     }
 
     private func perform(_ label: String, _ work: @escaping () async throws -> Void) {
