@@ -64,7 +64,7 @@ Claude Code / Codex / Grok Build / Muse Code
                                         Anthropic API / ChatGPT Codex API / xAI / Meta
 ```
 
-A node does not route or hold credentials. `src/node.rs` copies each HTTP request and WebSocket session to the hub, minus hop-by-hop headers, and streams the reply back. On proxy paths it also drops the client's own `authorization`, `x-api-key`, and `cookie`, because a Grok Build with its own login sends its real xAI token. It adds an `x-conflux-node` header so the hub can log which machine sent the request. If the hub is unreachable, the node returns an error in the provider's format. `GET /` on a node redirects to the hub's dashboard.
+A node does not route or hold credentials. `src/node.rs` copies each HTTP request and WebSocket session to the hub, minus hop-by-hop headers, and streams the reply back. On proxy paths it also drops the client's own `authorization`, `x-api-key`, and `cookie`, because a Grok Build with its own login sends its real xAI token. It adds an `x-conflux-node` header so the hub can log which machine sent the request. If the hub is unreachable, the node returns an error in the provider's format. `GET /` on a node redirects to the hub's dashboard and keeps the query, so `/?default` works from a node too.
 
 On the hub, `src/proxy.rs` handles `/v1/*`, `/backend-api/*`, `/grok/v1/*`, `/muse/v1/*`, and `/muse-code/*`.
 

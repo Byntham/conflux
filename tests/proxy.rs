@@ -1345,7 +1345,7 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         reload.headers()["content-security-policy"]
             .to_str()
             .unwrap()
-            .contains("script-src 'self' 'unsafe-inline'"),
+            .contains("script-src 'self' 'unsafe-inline';"),
         "the page cannot load scripts from other sites, even after a 304"
     );
     let page_at = |query: &str| h.http.get(format!("{}/{query}", h.base)).send();

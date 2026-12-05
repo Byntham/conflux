@@ -4,7 +4,7 @@ The hub serves the dashboard, so you change it by putting files on the hub. Two 
 
 | File | Effect |
 | --- | --- |
-| `dashboard.css` | The hub adds it to the built-in page, after the built-in styles, so its rules win. |
+| `dashboard.css` | The hub adds it to the built-in page, after the built-in styles, so it wins over a built-in rule with the same selector. |
 | `dashboard.html` | The hub serves it in place of the built-in page. When it exists, the hub ignores `dashboard.css`. |
 
 The hub reads both files on every page load. Save a file and reload the page. There is no restart.
