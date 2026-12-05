@@ -100,6 +100,21 @@ async fn request_flows_through_node_and_hub() {
         "node header stays inside conflux"
     );
 
+    std::fs::create_dir_all(&hub.app.paths.config_dir).unwrap();
+    std::fs::write(hub.app.paths.dashboard_css(), "body { background: rebeccapurple; }").unwrap();
+    let page = |query: &str| n.http.get(format!("{}/{query}", n.base)).send();
+    assert!(page("").await.unwrap().text().await.unwrap().contains("rebeccapurple"));
+    assert!(
+        !page("?default")
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("rebeccapurple"),
+        "?default survives the node's redirect to the hub"
+    );
+
     let unpacked = reqwest::Client::builder().no_gzip().build().unwrap();
     let dashboard = || unpacked.get(format!("{}/conflux/api/dashboard", n.base));
     let packed = dashboard().header("accept-encoding", "gzip").send().await.unwrap();
@@ -822,8 +837,14 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
         assert!(refused["error"].as_str().unwrap().contains("approve"), "{refused}");
     }
+    std::fs::create_dir_all(&hub.app.paths.config_dir).unwrap();
+    std::fs::write(hub.app.paths.dashboard_css(), "body { background: rebeccapurple; }").unwrap();
     let page = hub.http.get(format!("{}/", hub.base)).send().await.unwrap();
     let page = page.text().await.unwrap();
+    assert!(
+        !page.contains("rebeccapurple"),
+        "the owner's dashboard.css is not shown to guests"
+    );
     let font = page
         .split("url(\"")
         .nth(1)
@@ -904,6 +925,8 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert!(hub.app.store.all()[0].settings().enabled);
 
     tailnet.calls_from(&hub, whois(1, &[]));
+    let page = hub.http.get(format!("{}/", hub.base)).send().await.unwrap();
+    assert!(page.text().await.unwrap().contains("rebeccapurple"));
     let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
     assert_eq!(dashboard["guest"], false);
     assert_eq!(dashboard["accounts"][0]["email"], "a@example.com");

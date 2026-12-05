@@ -137,6 +137,7 @@ The [install guide](docs/install.md) covers guests, linking from the hub, the Ma
 - [Install guide](docs/install.md)
 - [Commands](docs/commands.md)
 - [Configuration](docs/configuration.md)
+- [Customize the dashboard](docs/customize.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Architecture](docs/architecture.md), for contributors
 

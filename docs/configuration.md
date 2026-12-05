@@ -11,6 +11,7 @@ conflux uses the same paths on Linux, macOS, and Windows. On Windows, `~` is you
 | `~/.config/conflux/config.toml` | This machine's settings. See below. |
 | `~/.config/conflux/joined.json` | The Claude Code, Codex, Grok Build, and Muse Code settings that `join` replaced, so `off` and `leave` can restore them, and the providers the hub holds accounts for. |
 | `~/.config/conflux/management-key` | The key that `conflux t3-key` prints. Hub only. |
+| `~/.config/conflux/dashboard.css`, `~/.config/conflux/dashboard.html` | Optional changes to the dashboard's look or the whole page. Hub only. See [Customize the dashboard](customize.md). |
 | `~/.local/share/conflux/accounts/` | One set of files per account, with its OAuth tokens in plain text. Hub only. |
 | `~/.local/share/conflux/analytics/` | One file per day of the requests the hub served, with each request's machine, account email, model, and token counts, for the Usage page. Kept for at least 90 days. Hub only. |
 | `~/.local/share/conflux/prices.json` | Public API prices from LiteLLM, refreshed daily, for the Usage page's cost estimate. Hub only. |
