@@ -104,14 +104,9 @@ async fn request_flows_through_node_and_hub() {
     std::fs::write(hub.app.paths.dashboard_css(), "body { background: rebeccapurple; }").unwrap();
     let page = |query: &str| n.http.get(format!("{}/{query}", n.base)).send();
     assert!(page("").await.unwrap().text().await.unwrap().contains("rebeccapurple"));
+    let built_in = page("?default").await.unwrap().text().await.unwrap();
     assert!(
-        !page("?default")
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap()
-            .contains("rebeccapurple"),
+        built_in.contains("<title>conflux</title>") && !built_in.contains("rebeccapurple"),
         "?default survives the node's redirect to the hub"
     );
 
