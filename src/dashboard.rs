@@ -39,12 +39,7 @@ fn unless_tag_seen(asked: &HeaderMap, tag: String, cache: &'static str, body: im
 
 const SCRIPTS_FROM_THIS_HUB_ONLY: &str = "script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'";
 
-pub async fn page(
-    State(app): State<Arc<App>>,
-    ConnectInfo(from): ConnectInfo<SocketAddr>,
-    Query(asks): Asks,
-    headers: HeaderMap,
-) -> Response {
+pub async fn page(State(app): State<Arc<App>>, Query(asks): Asks, headers: HeaderMap) -> Response {
     static SERVED: OnceLock<(String, String)> = OnceLock::new();
     let (built_in, built_in_tag) = SERVED.get_or_init(|| {
         let page = PAGE.replace("__VERSION__", update::CURRENT);
@@ -53,7 +48,7 @@ pub async fn page(
     });
     let custom = match asks.contains_key("default") {
         true => None,
-        false => customized(&app, from, built_in).await,
+        false => customized(&app, built_in).await,
     };
     let served = match custom {
         Some(page) => unless_tag_seen(&headers, content_tag(&page), "no-cache", Html(page)),
@@ -62,15 +57,12 @@ pub async fn page(
     ([(header::CONTENT_SECURITY_POLICY, SCRIPTS_FROM_THIS_HUB_ONLY)], served).into_response()
 }
 
-async fn customized(app: &App, from: SocketAddr, built_in: &str) -> Option<String> {
-    let page = match tokio::fs::read_to_string(app.paths.dashboard_html()).await {
-        Ok(page) => page,
-        Err(_) => {
-            let css = tokio::fs::read_to_string(app.paths.dashboard_css()).await.ok()?;
-            built_in.replacen("</head>", &format!("<style>\n{css}\n</style>\n</head>"), 1)
-        }
-    };
-    app.identify(from.ip()).await.is_owner().then_some(page)
+async fn customized(app: &App, built_in: &str) -> Option<String> {
+    if let Ok(page) = tokio::fs::read_to_string(app.paths.dashboard_html()).await {
+        return Some(page);
+    }
+    let css = tokio::fs::read_to_string(app.paths.dashboard_css()).await.ok()?;
+    Some(built_in.replacen("</head>", &format!("<style>\n{css}\n</style>\n</head>"), 1))
 }
 
 pub async fn font() -> Response {

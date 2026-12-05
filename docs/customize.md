@@ -9,7 +9,7 @@ The hub serves the dashboard, so you change it by putting files on the hub. Two 
 
 The hub reads both files on every page load. Save a file and reload the page. There is no restart.
 
-The easiest way to start is the "Customize this dashboard" panel on the Machines page. It has a prompt with your hub's name filled in. Paste it into Claude Code, Codex, or another coding agent, then tell it what you want.
+The easiest way to start is the "Customize this dashboard" panel on the Machines page. Its button copies a prompt with your hub's name filled in. Paste it into Claude Code, Codex, or another coding agent, then tell it what you want.
 
 ## What the built-in page offers
 
@@ -28,9 +28,9 @@ conflux does not promise a stable layout, class names, or JSON. Any release can 
 
 ## Rules
 
-- Only you see the custom page. Guests, and anyone the hub cannot identify, get the built-in page.
+- Everyone who opens the dashboard gets the custom page, guests too. For a guest, `/conflux/api/dashboard` has `"guest": true` and no account emails, and the owner-only endpoints return 403.
 - Keep scripts inline, and load no code from other sites, because a script on the dashboard can do anything you can, such as remove accounts. The hub sends a content security policy that refuses `<script src>` from other sites. Fonts, styles, and images from other sites still load.
-- The files stay on the hub. A [hub move](commands.md#moving-the-hub) does not copy them, so copy them to the new hub yourself.
+- A [hub move](commands.md#moving-the-hub) takes both files to the new hub.
 
 ## Undo a change
 
