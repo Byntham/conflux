@@ -1553,7 +1553,8 @@ function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
   }
   if (!d.usage_history) return setHtml("pool", "");
   const now = Math.floor(Date.now() / 60000) * 60000;
-  const lanes = shown.map((p) => ({ pool: buildPool(p, d, now) }));
+  const live = shown.filter((p) => d.accounts.some((a) => a.provider === p && a.enabled));
+  const lanes = (live.length ? live : shown).map((p) => ({ pool: buildPool(p, d, now) }));
   const outer = $("pool").clientWidth;
   if (!outer) return;
   const side = outer >= 700 ? 212 : outer >= 600 ? 190 : 0;
