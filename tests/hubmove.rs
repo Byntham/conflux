@@ -519,6 +519,11 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
     }
     .save(&new_paths)
     .unwrap();
+    std::fs::write(
+        new_paths.dashboard_html(),
+        "<p>left from when this machine was the hub</p>",
+    )
+    .unwrap();
     let clients = ClientPaths {
         claude_settings: dir.path().join("claude/settings.json"),
         codex_config: dir.path().join("codex/config.toml"),
@@ -563,7 +568,10 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
         "body { background: rebeccapurple; }",
         "the dashboard's look moves with the hub"
     );
-    assert!(!new_paths.dashboard_html().exists());
+    assert!(
+        !new_paths.dashboard_html().exists(),
+        "a page the old hub no longer has does not come back"
+    );
     assert_eq!(new_app.hub_state.get(), HubState::Active);
 }
 

@@ -28,9 +28,9 @@ conflux does not promise a stable layout, class names, or JSON. Any release can 
 
 ## Rules
 
-- Everyone who opens the dashboard gets the custom page, guests too. For a guest, `/conflux/api/dashboard` has `"guest": true` and no account emails, and the owner-only endpoints return 403.
+- Everyone who opens the dashboard gets the custom page, guests too, so keep private notes out of it. For a guest, `/conflux/api/dashboard` has `"guest": true` and no account emails, and the owner-only endpoints return 403.
 - Keep scripts inline, and load no code from other sites, because a script on the dashboard can do anything you can, such as remove accounts. The hub sends a content security policy that refuses `<script src>` from other sites. Fonts, styles, and images from other sites still load.
-- A [hub move](commands.md#moving-the-hub) takes both files to the new hub.
+- A [hub move](commands.md#moving-the-hub) gives the new hub the same files as the old one.
 
 ## Undo a change
 

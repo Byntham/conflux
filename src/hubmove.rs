@@ -59,7 +59,7 @@ pub struct Dashboard {
 }
 
 impl Dashboard {
-    pub fn read(paths: &Paths) -> Self {
+    fn read(paths: &Paths) -> Self {
         Self {
             css: std::fs::read_to_string(paths.dashboard_css()).ok(),
             html: std::fs::read_to_string(paths.dashboard_html()).ok(),
@@ -68,8 +68,9 @@ impl Dashboard {
 
     fn write(&self, paths: &Paths) -> Result<()> {
         for (file, content) in [(paths.dashboard_css(), &self.css), (paths.dashboard_html(), &self.html)] {
-            if let Some(content) = content {
-                fsutil::write_durable(&file, content.as_bytes())?;
+            match content {
+                Some(content) => fsutil::write_durable(&file, content.as_bytes())?,
+                None => fsutil::remove_durable(&file)?,
             }
         }
         Ok(())
