@@ -1510,7 +1510,8 @@ const REFILL_TIP = "Quota already used that comes back at the next reset. The ch
 
 function poolStats(p) {
   const ready = p.accounts.filter(isReady).length;
-  const stats = [poolStat("Ready", `${ready} of ${p.accounts.length}`, !ready && p.size ? "bad" : p.accounts.some((a) => a.enabled && !isReady(a)) ? "warn" : "")];
+  const enabled = p.accounts.filter((a) => a.enabled).length;
+  const stats = [poolStat("Ready", `${ready} of ${enabled || p.accounts.length}`, !ready && p.size ? "bad" : p.accounts.some((a) => a.enabled && !isReady(a)) ? "warn" : "")];
   const off = p.accounts.every((a) => !a.enabled);
   const guest = document.body.classList.contains("guest");
   if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No enabled account reports quota"}</div>`;
