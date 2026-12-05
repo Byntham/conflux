@@ -1341,6 +1341,46 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         .await
         .unwrap();
     assert_eq!(reload.status(), 304, "a reload of the same build skips the page");
+    assert!(
+        reload.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self' 'unsafe-inline';"),
+        "the page cannot load scripts from other sites, even after a 304"
+    );
+    let page_at = |query: &str| h.http.get(format!("{}/{query}", h.base)).send();
+    std::fs::create_dir_all(&h.app.paths.config_dir).unwrap();
+    std::fs::write(h.app.paths.dashboard_css(), "body { background: rebeccapurple; }").unwrap();
+    let styled = page_at("").await.unwrap();
+    assert_ne!(
+        styled.headers()["etag"],
+        page_tag,
+        "the hub reads dashboard.css on each load"
+    );
+    let styled = styled.text().await.unwrap();
+    let custom_at = styled.find("rebeccapurple").unwrap();
+    assert!(
+        styled.find("</style>").unwrap() < custom_at && custom_at < styled.find("</head>").unwrap(),
+        "dashboard.css comes after the built-in styles, so it wins"
+    );
+    std::fs::write(h.app.paths.dashboard_html(), "<p>my own page</p>").unwrap();
+    let own = page_at("").await.unwrap();
+    assert_eq!(
+        own.headers()["content-security-policy"],
+        reload.headers()["content-security-policy"],
+        "a page of your own gets the same limit on scripts"
+    );
+    assert_eq!(own.text().await.unwrap(), "<p>my own page</p>");
+    let default = page_at("?default").await.unwrap();
+    assert_eq!(default.headers()["etag"], page_tag, "?default skips both files");
+    std::fs::remove_file(h.app.paths.dashboard_css()).unwrap();
+    std::fs::remove_file(h.app.paths.dashboard_html()).unwrap();
+    let restored = page_at("").await.unwrap();
+    assert_eq!(
+        restored.headers()["etag"],
+        page_tag,
+        "deleting the files restores the built-in page"
+    );
 
     let mut record = serde_json::Value::Null;
     for _ in 0..40 {

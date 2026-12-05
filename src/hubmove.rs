@@ -52,6 +52,31 @@ pub struct BundleFile {
     pub content: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Dashboard {
+    pub css: Option<String>,
+    pub html: Option<String>,
+}
+
+impl Dashboard {
+    fn read(paths: &Paths) -> Self {
+        Self {
+            css: std::fs::read_to_string(paths.dashboard_css()).ok(),
+            html: std::fs::read_to_string(paths.dashboard_html()).ok(),
+        }
+    }
+
+    fn write(&self, paths: &Paths) -> Result<()> {
+        for (file, content) in [(paths.dashboard_css(), &self.css), (paths.dashboard_html(), &self.html)] {
+            match content {
+                Some(content) => fsutil::write_durable(&file, content.as_bytes())?,
+                None => fsutil::remove_durable(&file)?,
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Bundle {
     pub id: String,
@@ -59,6 +84,8 @@ pub struct Bundle {
     pub management_key: String,
     #[serde(default)]
     pub guests: GuestList,
+    #[serde(default)]
+    pub dashboard: Dashboard,
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<BundleFile>) -> Result<()> {
@@ -191,6 +218,7 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
             "files": files,
             "management_key": app.management_key,
             "guests": app.guests.export(),
+            "dashboard": Dashboard::read(&app.paths),
         });
         app.machines.send_to_link(target.link, command)
     });
@@ -426,6 +454,8 @@ pub struct Pending {
     pub management_key: String,
     #[serde(default)]
     pub guests: GuestList,
+    #[serde(default)]
+    pub dashboard: Dashboard,
 }
 
 fn incoming_root(paths: &Paths) -> PathBuf {
@@ -484,6 +514,7 @@ fn write_bundle(dir: &Path, bundle: &Bundle, old_hub: &str, port: u16) -> Result
         port,
         management_key: bundle.management_key.clone(),
         guests: bundle.guests.clone(),
+        dashboard: bundle.dashboard.clone(),
     };
     fsutil::write_json_durable(&transfer_file(dir), &pending)?;
     Ok(pending)
@@ -507,7 +538,7 @@ pub fn activate(paths: &Paths, dir: &Path, pending: &Pending) -> Result<()> {
     fsutil::ensure_private_dir(&paths.config_dir)?;
     fsutil::write_durable(&paths.management_key_file(), pending.management_key.as_bytes())?;
     fsutil::write_json_durable(&guests::guests_file(paths), &pending.guests)?;
-    Ok(())
+    pending.dashboard.write(paths)
 }
 
 pub fn discard_incoming(dir: &Path) -> Result<()> {
@@ -570,6 +601,7 @@ mod tests {
             ],
             management_key: "key".into(),
             guests: GuestList::default(),
+            dashboard: Dashboard::default(),
         }
     }
 

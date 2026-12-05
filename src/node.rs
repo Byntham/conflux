@@ -460,8 +460,9 @@ async fn guard(State(node): State<Arc<Node>>, req: Request, next: Next) -> Respo
     }
 }
 
-async fn dashboard_redirect(State(node): State<Arc<Node>>) -> Redirect {
-    Redirect::temporary(&format!("{}/", node.hub_base("http")))
+async fn dashboard_redirect(State(node): State<Arc<Node>>, uri: http::Uri) -> Redirect {
+    let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Redirect::temporary(&format!("{}/{query}", node.hub_base("http")))
 }
 
 async fn node_status(State(node): State<Arc<Node>>) -> Json<Value> {

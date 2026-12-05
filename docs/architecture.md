@@ -64,7 +64,7 @@ Claude Code / Codex / Grok Build / Muse Code
                                         Anthropic API / ChatGPT Codex API / xAI / Meta
 ```
 
-A node does not route or hold credentials. `src/node.rs` copies each HTTP request and WebSocket session to the hub, minus hop-by-hop headers, and streams the reply back. On proxy paths it also drops the client's own `authorization`, `x-api-key`, and `cookie`, because a Grok Build with its own login sends its real xAI token. It adds an `x-conflux-node` header so the hub can log which machine sent the request. If the hub is unreachable, the node returns an error in the provider's format. `GET /` on a node redirects to the hub's dashboard.
+A node does not route or hold credentials. `src/node.rs` copies each HTTP request and WebSocket session to the hub, minus hop-by-hop headers, and streams the reply back. On proxy paths it also drops the client's own `authorization`, `x-api-key`, and `cookie`, because a Grok Build with its own login sends its real xAI token. It adds an `x-conflux-node` header so the hub can log which machine sent the request. If the hub is unreachable, the node returns an error in the provider's format. `GET /` on a node redirects to the hub's dashboard and keeps the query, so `/?default` works from a node too.
 
 On the hub, `src/proxy.rs` handles `/v1/*`, `/backend-api/*`, `/grok/v1/*`, `/muse/v1/*`, and `/muse-code/*`.
 
@@ -113,7 +113,7 @@ Muse sends no quota headers either. Its response stream ends with a `response.su
 
 1. The dashboard's Make hub item and `conflux hub move <machine>` call `POST /conflux/api/hub/move`. Only the owner can call it.
 2. The hub checks the move before it changes anything. The hub must be active and not updating. The target must be an owner machine that is online, not updating, and on the hub's version. It must report no battery, unless the request sets `force`. The node computes `has_battery` once at start and sends it in each report.
-3. The hub enters the moving state. It saves the target's tailnet name and the address of its control connection in `hub-state.json`. It stops refresh and usage polling and closes WebSocket sessions. It sends `become_hub` with its account files, management key, and guest approvals over that exact control connection. If the move does not finish in 2 minutes, the hub goes back into service.
+3. The hub enters the moving state. It saves the target's tailnet name and the address of its control connection in `hub-state.json`. It stops refresh and usage polling and closes WebSocket sessions. It sends `become_hub` with its account files, management key, guest approvals, and dashboard files over that exact control connection. If the move does not finish in 2 minutes, the hub goes back into service.
 4. The node handles `become_hub` before it reads the next command. It refuses, and calls `/conflux/move/abort`, if the hub belongs to another Tailscale user, if the node is updating, if it already holds accounts, or if it cannot store the files. Otherwise it stores them under `incoming/` and calls `/conflux/move/commit`, retrying until it gets an answer.
 5. On commit, the old hub becomes retired. It moves its account store aside and tells every connected node about the new hub.
 6. The node moves the accounts into place, deletes `hub-state.json`, and saves its role as hub. It then hands its listener to a new conflux process, as an update does, and finishes the requests it was running. The new process starts as the hub.

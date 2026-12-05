@@ -741,6 +741,10 @@
             </div>
             <div class="code-block"><span class="code-text" id="install-text"></span><button class="icon-btn" id="install-copy" title="Copy" aria-label="Copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
           </div>
+          <div class="card panel">
+            <div class="panel-head"><h2>Customize this dashboard</h2><button class="btn" id="customize-copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy prompt</button></div>
+            <p>Paste the prompt into your coding agent. It can change the colors, fonts, and layout, or build a new page.</p>
+          </div>
         </div>
       </section>
 
@@ -782,7 +786,6 @@ const VIEWS = ["overview", "usage", "requests", "machines"];
 const HOUR_MS = 3600000;
 const REQUEST_ROWS = 100;
 const STALE_USAGE_MS = 30 * 60000;
-const PAGE_VERSION = "__VERSION__";
 const POLL_MS = 3000;
 const REQUESTS_POLL_MS = 1000;
 const POLL_TIMEOUT_MS = 10000;
@@ -1227,6 +1230,11 @@ function renderMachines(d) {
     `<li class="${m.online ? "" : "offline"}" title="${esc(m.hostname)}${wantsToJoin(m) ? ", wants to join" : m.online && m.routing === false ? ", routing off" : ""}"><span class="dot ${m.online ? "on" : ""} ${wantsToJoin(m) ? "joining" : m.online && m.routing === false ? "routing-off" : ""}"></span><span class="truncate">${esc(m.hostname)}</span>${roleBadge(m)}</li>`
   ).join(""));
   renderInstall();
+}
+
+function customizePrompt(hub) {
+  const url = `http://${hub.name}:${hub.port}/`;
+  return `Customize my conflux dashboard at ${url}. On the hub, ${hub.name}, find the folder that holds conflux's config.toml, usually ~/.config/conflux. Write dashboard.css there to restyle the built-in page, or dashboard.html to replace the whole page. Use ssh if you run on another machine. The hub reads both files on every load, so a reload shows each change. ${url}?default serves the built-in page without either file. Read it to learn the page and the JSON it polls, and open it if a change breaks the page. Guests on my tailnet see the custom page too. For them the JSON has "guest": true, and owner-only endpoints return 403. Keep scripts inline and load no code from other sites, because a script on the dashboard can do anything I can. The hub refuses <script src> from other sites. First ask me what I want to change.`;
 }
 
 function commandHtml(text) {
@@ -2301,7 +2309,7 @@ async function load() {
     return;
   }
   if (document.hidden) return;
-  if (fresh.hub.version !== PAGE_VERSION || (core && core.guest !== fresh.guest)) return location.reload();
+  if (core && (core.hub.version !== fresh.hub.version || core.guest !== fresh.guest)) return location.reload();
   const first = !core;
   core = fresh;
   movingTo = core.hub.state && core.hub.state.state === "moving" ? core.hub.state.hub : null;
@@ -2707,6 +2715,7 @@ function copyText(text) {
 
 $("find-machines").onclick = (ev) => findMachines(ev.currentTarget);
 $("install-copy").onclick = () => copyText(latest.add_machine[installKey]).then(() => toast("Copied"), showError);
+$("customize-copy").onclick = () => copyText(customizePrompt(latest.hub)).then(() => toast("Copied"), showError);
 $("modal").addEventListener("close", () => clearInterval(loginTimer));
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {

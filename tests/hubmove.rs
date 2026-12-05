@@ -508,6 +508,7 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
         ask: "x".into(),
     };
     h.app.guests.set("nGuest", guest).unwrap();
+    std::fs::write(h.app.paths.dashboard_css(), "body { background: rebeccapurple; }").unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let new_paths = Paths::under(dir.path());
@@ -517,6 +518,11 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
         ..Config::default()
     }
     .save(&new_paths)
+    .unwrap();
+    std::fs::write(
+        new_paths.dashboard_html(),
+        "<p>left from when this machine was the hub</p>",
+    )
     .unwrap();
     let clients = ClientPaths {
         claude_settings: dir.path().join("claude/settings.json"),
@@ -557,6 +563,15 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
     ));
     assert_eq!(new_app.management_key, h.app.management_key);
     assert!(new_app.guests.is_approved("nGuest"));
+    assert_eq!(
+        std::fs::read_to_string(new_paths.dashboard_css()).unwrap(),
+        "body { background: rebeccapurple; }",
+        "the dashboard's look moves with the hub"
+    );
+    assert!(
+        !new_paths.dashboard_html().exists(),
+        "a page the old hub no longer has does not come back"
+    );
     assert_eq!(new_app.hub_state.get(), HubState::Active);
 }
 

@@ -204,7 +204,7 @@ The hub keeps its approvals in `guests.json` in its config folder. They move wit
 
 ## Moving the hub
 
-Your logins move with the hub, and your nodes follow on their own. Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
+Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
 
 ```sh
 conflux hub move <machine>

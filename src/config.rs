@@ -68,6 +68,12 @@ impl Paths {
     pub fn management_key_file(&self) -> PathBuf {
         self.config_dir.join("management-key")
     }
+    pub fn dashboard_css(&self) -> PathBuf {
+        self.config_dir.join("dashboard.css")
+    }
+    pub fn dashboard_html(&self) -> PathBuf {
+        self.config_dir.join("dashboard.html")
+    }
     pub fn has_accounts(&self) -> bool {
         std::fs::read_dir(self.accounts_dir()).is_ok_and(|entries| {
             entries.flatten().any(|e| {

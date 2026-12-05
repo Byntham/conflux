@@ -37,14 +37,32 @@ fn unless_tag_seen(asked: &HeaderMap, tag: String, cache: &'static str, body: im
     (named, body).into_response()
 }
 
-pub async fn page(headers: HeaderMap) -> Response {
+const SCRIPTS_FROM_THIS_HUB_ONLY: &str = "script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'";
+
+pub async fn page(State(app): State<Arc<App>>, Query(asks): Asks, headers: HeaderMap) -> Response {
     static SERVED: OnceLock<(String, String)> = OnceLock::new();
-    let (page, tag) = SERVED.get_or_init(|| {
+    let (built_in, built_in_tag) = SERVED.get_or_init(|| {
         let page = PAGE.replace("__VERSION__", update::CURRENT);
         let tag = content_tag(&page);
         (page, tag)
     });
-    unless_tag_seen(&headers, tag.clone(), "no-cache", Html(page.as_str()))
+    let custom = match asks.contains_key("default") {
+        true => None,
+        false => customized(&app, built_in).await,
+    };
+    let served = match custom {
+        Some(page) => unless_tag_seen(&headers, content_tag(&page), "no-cache", Html(page)),
+        None => unless_tag_seen(&headers, built_in_tag.clone(), "no-cache", Html(built_in.as_str())),
+    };
+    ([(header::CONTENT_SECURITY_POLICY, SCRIPTS_FROM_THIS_HUB_ONLY)], served).into_response()
+}
+
+async fn customized(app: &App, built_in: &str) -> Option<String> {
+    if let Ok(page) = tokio::fs::read_to_string(app.paths.dashboard_html()).await {
+        return Some(page);
+    }
+    let css = tokio::fs::read_to_string(app.paths.dashboard_css()).await.ok()?;
+    Some(built_in.replacen("</head>", &format!("<style>\n{css}\n</style>\n</head>"), 1))
 }
 
 pub async fn font() -> Response {
