@@ -871,6 +871,11 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         ..Default::default()
     };
     hub.app.guests.set("n2", approved).unwrap();
+    let page = hub.http.get(format!("{}/", hub.base)).send().await.unwrap();
+    assert!(
+        !page.text().await.unwrap().contains("rebeccapurple"),
+        "nor to approved guests"
+    );
     let (status, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(dashboard["guest"], true);
@@ -937,6 +942,11 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert_eq!(requests().await.0, 200);
     hub.app.forget_identities();
     assert_eq!(requests().await.0, StatusCode::SERVICE_UNAVAILABLE);
+    let page = hub.http.get(format!("{}/", hub.base)).send().await.unwrap();
+    assert!(
+        !page.text().await.unwrap().contains("rebeccapurple"),
+        "nor to a caller the hub cannot identify"
+    );
     tailnet.calls_from(&hub, Value::Null);
     assert_eq!(requests().await.0, 200);
 

@@ -1,6 +1,6 @@
 # Customize the dashboard
 
-The hub serves the dashboard, so you change it by putting files on the hub. Two files are optional. Both go in conflux's config folder on the hub, `~/.config/conflux/`, or `$XDG_CONFIG_HOME/conflux/` when that is set.
+The hub serves the dashboard, so you change it by putting files on the hub. Two files are optional. Both go in the folder on the hub that holds conflux's `config.toml`, which is usually `~/.config/conflux/`.
 
 | File | Effect |
 | --- | --- |
@@ -29,9 +29,9 @@ conflux does not promise a stable layout, class names, or JSON. Any release can 
 ## Rules
 
 - Only you see the custom page. Guests, and anyone the hub cannot identify, get the built-in page.
-- Scripts must come from the hub or sit inline in the page. The hub sends a content security policy that blocks scripts from other sites, because a script on the dashboard can do anything you can, such as remove accounts. Fonts, styles, and images from other sites still load.
+- Keep scripts inline, and load no code from other sites, because a script on the dashboard can do anything you can, such as remove accounts. The hub sends a content security policy that refuses `<script src>` from other sites. Fonts, styles, and images from other sites still load.
 - The files stay on the hub. A [hub move](commands.md#moving-the-hub) does not copy them, so copy them to the new hub yourself.
 
 ## Undo a change
 
-Open `http://<hub>:8317/?default` to get the built-in page without either file. To go back for good, delete `dashboard.css` and `dashboard.html` from the hub's config folder.
+Open `http://<hub>:8317/?default` to get the built-in page without either file. To go back for good, delete `dashboard.css` and `dashboard.html` from the hub.

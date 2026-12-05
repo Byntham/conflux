@@ -1236,7 +1236,7 @@ function renderMachines(d) {
 
 function customizePrompt(hub) {
   const url = `http://${hub.name}:${hub.port}/`;
-  return `Customize my conflux dashboard at ${url}. The conflux hub on ${hub.name} serves it. On that machine, in conflux's config folder (~/.config/conflux, or $XDG_CONFIG_HOME/conflux when that is set), write dashboard.css to restyle the built-in page, or dashboard.html to replace the whole page. Use ssh if you run on another machine. The hub reads both files on every load, so a reload shows each change. ${url}?default serves the built-in page without either file. Read it to learn the page and the JSON it polls, and open it if a change breaks the page. Keep scripts inline, because the hub blocks scripts from other sites. First ask me what I want to change.`;
+  return `Customize my conflux dashboard at ${url}. On the hub, ${hub.name}, find the folder that holds conflux's config.toml, usually ~/.config/conflux. Write dashboard.css there to restyle the built-in page, or dashboard.html to replace the whole page. Use ssh if you run on another machine. The hub reads both files on every load, so a reload shows each change. ${url}?default serves the built-in page without either file. Read it to learn the page and the JSON it polls, and open it if a change breaks the page. Keep scripts inline and load no code from other sites, because a script on the dashboard can do anything I can. The hub refuses <script src> from other sites. First ask me what I want to change.`;
 }
 
 function commandHtml(text) {

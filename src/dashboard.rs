@@ -55,25 +55,22 @@ pub async fn page(
         true => None,
         false => customized(&app, from, built_in).await,
     };
-    let policy = [(header::CONTENT_SECURITY_POLICY, SCRIPTS_FROM_THIS_HUB_ONLY)];
-    match custom {
-        Some(page) => unless_tag_seen(&headers, content_tag(&page), "no-cache", (policy, Html(page))),
-        None => unless_tag_seen(
-            &headers,
-            built_in_tag.clone(),
-            "no-cache",
-            (policy, Html(built_in.as_str())),
-        ),
-    }
+    let served = match custom {
+        Some(page) => unless_tag_seen(&headers, content_tag(&page), "no-cache", Html(page)),
+        None => unless_tag_seen(&headers, built_in_tag.clone(), "no-cache", Html(built_in.as_str())),
+    };
+    ([(header::CONTENT_SECURITY_POLICY, SCRIPTS_FROM_THIS_HUB_ONLY)], served).into_response()
 }
 
 async fn customized(app: &App, from: SocketAddr, built_in: &str) -> Option<String> {
-    let html = tokio::fs::read_to_string(app.paths.dashboard_html()).await.ok();
-    let css = tokio::fs::read_to_string(app.paths.dashboard_css()).await.ok();
-    if html.is_none() && css.is_none() || !app.identify(from.ip()).await.is_owner() {
-        return None;
-    }
-    html.or_else(|| css.map(|css| built_in.replacen("</head>", &format!("<style>\n{css}\n</style>\n</head>"), 1)))
+    let page = match tokio::fs::read_to_string(app.paths.dashboard_html()).await {
+        Ok(page) => page,
+        Err(_) => {
+            let css = tokio::fs::read_to_string(app.paths.dashboard_css()).await.ok()?;
+            built_in.replacen("</head>", &format!("<style>\n{css}\n</style>\n</head>"), 1)
+        }
+    };
+    app.identify(from.ip()).await.is_owner().then_some(page)
 }
 
 pub async fn font() -> Response {
