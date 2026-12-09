@@ -179,11 +179,12 @@ struct Status: View {
         switch model.phase {
         case .ready:
             if model.accounts.isEmpty { return (Palette.meter, "No accounts") }
-            let ready = "\(model.readyCount) of \(model.accounts.count) ready"
+            let enabled = model.accounts.filter(\.enabled).count
+            let ready = enabled == 0 ? "All disabled" : "\(model.readyCount) of \(enabled) ready"
             switch model.attention {
             case .systemRed?: return (Color(nsColor: .systemRed), model.problemSummary ?? ready)
             case let color?: return (Color(nsColor: color), ready)
-            case nil: return (Palette.ok, ready)
+            case nil: return (enabled == 0 ? Palette.meter : Palette.ok, ready)
             }
         case .notRunning:
             return (Color(nsColor: .systemRed), "Stopped")
@@ -234,6 +235,11 @@ struct Accounts: View {
             ) {
                 Button("Add account…") { model.openDashboard() }.glassButton(prominent: true)
             }
+        } else if model.pools.isEmpty {
+            Notice(
+                title: "All accounts are disabled",
+                detail: "Enable an account from the dashboard."
+            )
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -276,21 +282,18 @@ struct PoolRow: View {
                 Button("Log in again in the dashboard", action: openDashboard)
                     .buttonStyle(LinkButton())
                     .font(.system(size: 13))
-            } else if windows.isEmpty && pool.accounts.contains(where: { $0.enabled && $0.billingBlocked == nil }) {
+            } else if windows.isEmpty && pool.accounts.contains(where: { $0.billingBlocked == nil }) {
                 Text("No usage data yet")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.muted)
             }
         }
-        .opacity(pool.accounts.contains(where: \.enabled) ? 1 : 0.55)
     }
 
     @ViewBuilder private var status: some View {
-        let states = pool.accounts.map { $0.state(now: now) }.filter { $0 != .disabled }
+        let states = pool.accounts.map { $0.state(now: now) }
         let cooling = states.compactMap(\.coolingUntil)
-        if states.isEmpty {
-            StatePill(state: .disabled, now: now)
-        } else if states.allSatisfy({ $0 == states[0] }) {
+        if states.allSatisfy({ $0 == states[0] }) {
             StatePill(state: states[0], now: now)
         } else if !cooling.isEmpty && cooling.count == states.count {
             StatePill(state: .cooling(until: cooling.min() ?? now), now: now)
@@ -319,8 +322,6 @@ struct StatePill: View {
                 Circle().fill(Palette.ok).frame(width: 6, height: 6)
                 Text("Ready").font(.system(size: 11)).foregroundStyle(Palette.muted)
             }
-        case .disabled:
-            Text("Disabled").font(.system(size: 11)).foregroundStyle(Palette.muted)
         default:
             let (text, color, tint) = problem
             Pill(text: text, color: color, tint: tint)
