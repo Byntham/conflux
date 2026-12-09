@@ -179,7 +179,9 @@ struct Status: View {
         switch model.phase {
         case .ready:
             if model.accounts.isEmpty { return (Palette.meter, "No accounts") }
-            let ready = "\(model.readyCount) of \(model.accounts.count) ready"
+            let enabled = model.accounts.filter(\.enabled).count
+            if enabled == 0 { return (Palette.meter, "All disabled") }
+            let ready = "\(model.readyCount) of \(enabled) ready"
             switch model.attention {
             case .systemRed?: return (Color(nsColor: .systemRed), model.problemSummary ?? ready)
             case let color?: return (Color(nsColor: color), ready)
@@ -234,6 +236,11 @@ struct Accounts: View {
             ) {
                 Button("Add account…") { model.openDashboard() }.glassButton(prominent: true)
             }
+        } else if model.pools.isEmpty {
+            Notice(
+                title: "All accounts are disabled",
+                detail: "Enable an account from the dashboard."
+            )
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -272,7 +279,7 @@ struct PoolRow: View {
             ForEach(windows) { bar in
                 Meter(window: bar.window, refillPct: bar.refillPct, now: now)
             }
-            if pool.accounts.contains(where: { $0.needsLogin != nil }) {
+            if pool.accounts.contains(where: { $0.enabled && $0.needsLogin != nil }) {
                 Button("Log in again in the dashboard", action: openDashboard)
                     .buttonStyle(LinkButton())
                     .font(.system(size: 13))
@@ -282,15 +289,12 @@ struct PoolRow: View {
                     .foregroundStyle(Palette.muted)
             }
         }
-        .opacity(pool.accounts.contains(where: \.enabled) ? 1 : 0.55)
     }
 
     @ViewBuilder private var status: some View {
         let states = pool.accounts.map { $0.state(now: now) }.filter { $0 != .disabled }
         let cooling = states.compactMap(\.coolingUntil)
-        if states.isEmpty {
-            StatePill(state: .disabled, now: now)
-        } else if states.allSatisfy({ $0 == states[0] }) {
+        if states.allSatisfy({ $0 == states[0] }) {
             StatePill(state: states[0], now: now)
         } else if !cooling.isEmpty && cooling.count == states.count {
             StatePill(state: .cooling(until: cooling.min() ?? now), now: now)

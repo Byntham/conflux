@@ -123,7 +123,6 @@ button.link:active:not(:disabled) { color: var(--accent); }
 .pools-head { display: flex; gap: 8px; margin-bottom: 8px; }
 .pools-head span:first-child { flex: 1; }
 .pool { margin-top: 12px; }
-.pool.off { opacity: 0.55; }
 .pool-name { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .pool-name span:first-child { flex: 1; font-weight: 600; }
 .meter { display: flex; align-items: center; gap: 8px; height: 22px; }
@@ -387,9 +386,9 @@ function updateFailure() {
 const upToDate = () => state.checkedForUpdates && !updating() && !machines().some(m => m.outdated && canUpdate(m));
 
 function accountState(account, now) {
+  if (!account.enabled) return { kind: "disabled" };
   if (account.needs_login != null) return { kind: "needsLogin" };
   if (account.billing_blocked != null) return { kind: "billingBlocked" };
-  if (!account.enabled) return { kind: "disabled" };
   const cooldown = account.cooldowns.find(c => c.scope === "account");
   if (cooldown) return { kind: "cooling", until: time(cooldown.until) };
   if (quotaFull(account, now)) return { kind: "quotaFull" };
@@ -422,7 +421,8 @@ function pools() {
   }
   return [...groups.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([provider, list]) => ({ provider, accounts: list }));
+    .map(([provider, list]) => ({ provider, accounts: list }))
+    .filter(pool => pool.accounts.some(a => a.enabled));
 }
 
 function poolName(provider) {
@@ -519,7 +519,9 @@ function summary() {
   switch (state.phase.kind) {
     case "ready": {
       if (!accounts().length) return { color: "var(--faint)", text: "No accounts" };
-      const ready = `${readyCount()} of ${accounts().length} ready`;
+      const enabled = accounts().filter(a => a.enabled).length;
+      if (!enabled) return { color: "var(--faint)", text: "All disabled" };
+      const ready = `${readyCount()} of ${enabled} ready`;
       const color = attention();
       if (color === "red") return { color: "var(--bad)", text: problemSummary() || ready };
       if (color === "orange") return { color: "var(--warn-fill)", text: ready };
@@ -745,17 +747,19 @@ function poolsView() {
   if (!accounts().length) {
     return notice("No accounts yet", "Add an account from the dashboard.", button("Add account…", "openDashboard", { accent: true }));
   }
+  if (!pools().length) {
+    return notice("All accounts are disabled", "Enable an account from the dashboard.");
+  }
   const now = state.now;
   const rows = pools().map(pool => {
     const windows = poolWindows(pool, now);
-    const enabled = pool.accounts.some(a => a.enabled);
     let extra = "";
-    if (pool.accounts.some(a => a.needs_login != null)) {
+    if (pool.accounts.some(a => a.enabled && a.needs_login != null)) {
       extra = `<button class="link caption" data-action="openDashboard">Log in again in the dashboard</button>`;
     } else if (!windows.length && pool.accounts.some(a => a.enabled && a.billing_blocked == null)) {
       extra = `<div class="caption muted">No usage data yet</div>`;
     }
-    return `<div class="pool${enabled ? "" : " off"}">
+    return `<div class="pool">
       <div class="pool-name"><span>${esc(poolName(pool.provider))}</span>${poolStatus(pool, now)}</div>
       ${windows.map(w => meter(w, now)).join("")}${extra}</div>`;
   }).join("");
@@ -765,7 +769,6 @@ function poolsView() {
 function poolStatus(pool, now) {
   const states = pool.accounts.map(a => accountState(a, now)).filter(s => s.kind !== "disabled");
   const cooling = states.filter(s => s.kind === "cooling").map(s => s.until);
-  if (!states.length) return statePill({ kind: "disabled" }, now);
   if (states.every(s => sameState(s, states[0]))) return statePill(states[0], now);
   if (cooling.length && cooling.length === states.length) return statePill({ kind: "cooling", until: Math.min(...cooling) }, now);
   if (states.every(canServe)) return statePill(states.find(s => s.kind !== "ready") || { kind: "ready" }, now);
@@ -777,7 +780,6 @@ function poolStatus(pool, now) {
 function statePill(s, now) {
   switch (s.kind) {
     case "ready": return `<span class="state"><span class="dot" style="background: var(--ok)"></span>Ready</span>`;
-    case "disabled": return `<span class="state">Disabled</span>`;
     case "needsLogin": return `<span class="pill bad">Needs login</span>`;
     case "billingBlocked": return `<span class="pill bad">Billing blocked</span>`;
     case "cooling": return `<span class="pill warn">Cooling ${countdown(s.until, now)}</span>`;

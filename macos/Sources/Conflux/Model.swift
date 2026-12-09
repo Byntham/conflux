@@ -63,9 +63,9 @@ extension Account {
     }
 
     func state(now: Date) -> AccountState {
+        if !enabled { return .disabled }
         if needsLogin != nil { return .needsLogin }
         if billingBlocked != nil { return .billingBlocked }
-        if !enabled { return .disabled }
         if let cooldown = accountCooldown { return .cooling(until: cooldown.until) }
         if quotaFull(now: now) { return .quotaFull }
         if !cooldowns.isEmpty { return .modelsCooling(cooldowns.count) }
@@ -292,6 +292,7 @@ final class Model: ObservableObject {
     var pools: [Pool] {
         Dictionary(grouping: accounts, by: \.provider)
             .map { Pool(provider: $0.key, accounts: $0.value) }
+            .filter { $0.accounts.contains(where: \.enabled) }
             .sorted { $0.provider < $1.provider }
     }
 
