@@ -13,7 +13,7 @@ The easiest way to start is the "Customize this dashboard" panel on the Machines
 
 ## What the built-in page offers
 
-Read the built-in page at `http://<hub>:8317/?default`. Its `:root` block sets the colors as CSS variables, such as `--bg`, `--fg`, `--accent`, and one per provider, like `--claude`. A second block sets the dark mode values. Overriding these variables is the safest change, because it keeps working as the page changes. Each page lives in a `<section>` with an ID, such as `view-overview` or `view-machines`.
+Read the built-in page at `http://<hub>:8317/?default`. Its `:root` block sets the colors as CSS variables, such as `--bg`, `--fg`, `--accent`, and one per provider, like `--claude`. A second block sets the dark mode values. Cards fade from a lighter top into `--surface` through `--card-bg`, and take their border from `--card-line`. `--r-card` and `--r-ctl` set the corner radius of cards and of buttons. Overriding these variables is the safest change, because it keeps working as the page changes. Each page lives in a `<section>` with an ID, such as `view-overview` or `view-machines`.
 
 A page of your own can read the same JSON the built-in page polls:
 

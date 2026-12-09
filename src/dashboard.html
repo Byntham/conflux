@@ -9,7 +9,7 @@
 <style>
   @font-face { font-family: "Sofia Sans"; src: url("/conflux/api/dashboard/font.woff2?v=__VERSION__") format("woff2"); font-weight: 400 800; font-display: swap; }
   :root {
-    --bg: #ececec; --surface: #ffffff; --raised: #f5f5f5; --hover: #ebebeb; --line: #c2c2c2; --line-strong: #b0b0b0;
+    --bg: #ececec; --surface: #f7f7f7; --raised: #efefef; --hover: #e2e2e2; --line: #c2c2c2; --line-strong: #b0b0b0;
     --fg: #161b22; --fg-2: #3f4651; --muted: #555c68;
     --brand: #0e5f72; --accent: #0b6478; --accent-soft: #dce8ef; --primary: #0e5f72; --primary-fg: #ffffff;
     --track: #e3e3e3; --fill: #4d5562; --popover: #ffffff; --fail-mix: 7%;
@@ -17,13 +17,13 @@
     --claude: #c2602f; --codex: #5a55d0; --grok: #2f7a45; --muse: #a8388f; --pool-area: 16%;
     --shadow-pop: 0 14px 36px rgb(22 27 34 / 18%), 0 2px 6px rgb(22 27 34 / 8%);
     --backdrop: rgb(22 27 34 / 42%);
-    --card-line: #adadad; --card-bg: linear-gradient(180deg, #ffffff, #f7f7f7 240px); --card-edge: inset 0 1px 0 #ffffff, 0 1px 2px rgb(0 0 0 / 8%); --r-card: 14px; --r-ctl: 6px;
+    --card-line: color-mix(in srgb, var(--line), #000000 11%); --card-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface), #ffffff 70%), var(--surface) 240px); --card-edge: inset 0 1px 0 #ffffff, 0 1px 2px rgb(0 0 0 / 8%); --r-card: 14px; --r-ctl: 6px;
     --sans: "Sofia Sans", Bahnschrift, "DIN Alternate", system-ui, sans-serif;
     --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #000000; --surface: #0b0b0b; --raised: #131313; --hover: #1b1b1b; --line: #2c2c2c; --line-strong: #404040;
+      --bg: #000000; --surface: #060606; --raised: #1a1a1a; --hover: #222222; --line: #2c2c2c; --line-strong: #404040;
       --fg: #e8ebef; --fg-2: #bcc2cb; --muted: #9198a4;
       --brand: #5bbcd2; --accent: #6cc6da; --accent-soft: #0f2228; --primary: #3fa2b8; --primary-fg: #04181e;
       --track: #222222; --fill: #a7aeb9; --popover: #141414; --fail-mix: 11%;
@@ -31,12 +31,12 @@
       --claude: #e0835c; --codex: #9a96f7; --grok: #58bf78; --muse: #e585d4; --pool-area: 22%;
       --shadow-pop: 0 18px 44px rgb(4 6 10 / 60%);
       --backdrop: rgb(6 8 12 / 66%);
-      --card-line: var(--line); --card-bg: linear-gradient(180deg, #121212, #060606 240px); --card-edge: inset 0 1px 0 #2a2a2a;
+      --card-line: var(--line); --card-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface), #ffffff 5%), var(--surface) 240px); --card-edge: inset 0 1px 0 #2a2a2a;
     }
   }
   @supports (corner-shape: squircle) {
     :root { --r-card: 32px; --r-ctl: 12px; }
-    .card, .alerts, .btn, .seg, .update-all, input[type=text], select { corner-shape: squircle; }
+    .card, .alerts, .btn, .icon-btn, .seg, .seg button, .update-all, input[type=text], select { corner-shape: squircle; }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -109,7 +109,7 @@
   .link { color: var(--accent); text-decoration: none; font-size: 13.5px; font-weight: 600; }
   .link:hover { text-decoration: underline; }
 
-  .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); box-shadow: var(--card-edge); overflow: clip; }
+  .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); box-shadow: var(--card-edge); }
   button { font: inherit; color: inherit; cursor: pointer; }
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font-size: 15px; font-weight: 600; white-space: nowrap; }
   .btn:hover { background: var(--hover); }
@@ -118,14 +118,14 @@
   .btn:disabled { opacity: .45; cursor: default; }
   .btn.danger { background: var(--bad-fill); border-color: var(--bad-fill); color: #ffffff; }
   .btn.small { height: 26px; padding: 0 9px; font-size: 13.5px; }
-  .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 6px; border: 0; background: transparent; color: var(--fg-2); }
+  .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: var(--r-ctl); border: 0; background: transparent; color: var(--fg-2); }
   .icon-btn:hover { background: var(--hover); color: var(--fg); }
   .spin svg { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .live { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; animation: live 1.6s ease-in-out infinite; }
   @keyframes live { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 
-  .alerts { display: grid; margin-bottom: 18px; border: 1px solid var(--card-line); border-radius: var(--r-card); background: var(--surface); overflow: hidden; }
+  .alerts { display: grid; margin-bottom: 18px; border: 1px solid var(--card-line); border-radius: var(--r-ctl); background: var(--surface); overflow: hidden; }
   .alerts.urgent { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); background: color-mix(in srgb, var(--bad-soft) 55%, var(--surface)); }
   #hub-alert { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); margin-bottom: 12px; }
   .alert-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px 8px 16px; border-top: 1px solid color-mix(in srgb, var(--bad) 18%, var(--line)); }
@@ -314,8 +314,8 @@
 
   .seg { display: inline-flex; overflow: hidden; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); }
   .seg button { height: 30px; padding: 0 12px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--fg-2); font-size: 15px; font-weight: 420; white-space: nowrap; }
-  .seg button:first-child { border-left: 0; border-radius: 5px 0 0 5px; }
-  .seg button:last-child { border-radius: 0 5px 5px 0; }
+  .seg button:first-child { border-left: 0; border-radius: calc(var(--r-ctl) - 1px) 0 0 calc(var(--r-ctl) - 1px); }
+  .seg button:last-child { border-radius: 0 calc(var(--r-ctl) - 1px) calc(var(--r-ctl) - 1px) 0; }
   .seg button:hover { background: var(--hover); color: var(--fg); }
   .seg button:focus-visible { outline-offset: -2px; }
   .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 750; }
