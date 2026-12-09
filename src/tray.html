@@ -415,14 +415,13 @@ const sharedWindows = account => account.usage.windows
 
 function pools() {
   const groups = new Map();
-  for (const account of accounts()) {
+  for (const account of accounts().filter(a => a.enabled)) {
     if (!groups.has(account.provider)) groups.set(account.provider, []);
     groups.get(account.provider).push(account);
   }
   return [...groups.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([provider, list]) => ({ provider, accounts: list }))
-    .filter(pool => pool.accounts.some(a => a.enabled));
+    .map(([provider, list]) => ({ provider, accounts: list }));
 }
 
 function poolName(provider) {
@@ -432,7 +431,7 @@ function poolName(provider) {
 }
 
 function poolWindows(pool, now) {
-  const members = pool.accounts.filter(a => a.enabled && a.needs_login == null && a.billing_blocked == null && sharedWindows(a).length);
+  const members = pool.accounts.filter(a => a.needs_login == null && a.billing_blocked == null && sharedWindows(a).length);
   const shared = members.flatMap(sharedWindows)
     .sort((a, b) => (a.duration_secs ?? Infinity) - (b.duration_secs ?? Infinity));
   const bucket = w => (w.duration_secs != null ? (w.duration_secs >= 2 * 86400 ? "long" : "short") : w.key);
@@ -520,13 +519,12 @@ function summary() {
     case "ready": {
       if (!accounts().length) return { color: "var(--faint)", text: "No accounts" };
       const enabled = accounts().filter(a => a.enabled).length;
-      if (!enabled) return { color: "var(--faint)", text: "All disabled" };
-      const ready = `${readyCount()} of ${enabled} ready`;
+      const ready = enabled ? `${readyCount()} of ${enabled} ready` : "All disabled";
       const color = attention();
       if (color === "red") return { color: "var(--bad)", text: problemSummary() || ready };
       if (color === "orange") return { color: "var(--warn-fill)", text: ready };
       if (color === "blue") return { color: "var(--info)", text: ready };
-      return { color: "var(--ok)", text: ready };
+      return { color: enabled ? "var(--ok)" : "var(--faint)", text: ready };
     }
     case "notRunning": return { color: "var(--bad)", text: "Stopped" };
     case "hubUnreachable": return { color: "var(--bad)", text: "Offline" };
@@ -747,16 +745,17 @@ function poolsView() {
   if (!accounts().length) {
     return notice("No accounts yet", "Add an account from the dashboard.", button("Add account…", "openDashboard", { accent: true }));
   }
-  if (!pools().length) {
+  const list = pools();
+  if (!list.length) {
     return notice("All accounts are disabled", "Enable an account from the dashboard.");
   }
   const now = state.now;
-  const rows = pools().map(pool => {
+  const rows = list.map(pool => {
     const windows = poolWindows(pool, now);
     let extra = "";
-    if (pool.accounts.some(a => a.enabled && a.needs_login != null)) {
+    if (pool.accounts.some(a => a.needs_login != null)) {
       extra = `<button class="link caption" data-action="openDashboard">Log in again in the dashboard</button>`;
-    } else if (!windows.length && pool.accounts.some(a => a.enabled && a.billing_blocked == null)) {
+    } else if (!windows.length && pool.accounts.some(a => a.billing_blocked == null)) {
       extra = `<div class="caption muted">No usage data yet</div>`;
     }
     return `<div class="pool">
@@ -767,7 +766,7 @@ function poolsView() {
 }
 
 function poolStatus(pool, now) {
-  const states = pool.accounts.map(a => accountState(a, now)).filter(s => s.kind !== "disabled");
+  const states = pool.accounts.map(a => accountState(a, now));
   const cooling = states.filter(s => s.kind === "cooling").map(s => s.until);
   if (states.every(s => sameState(s, states[0]))) return statePill(states[0], now);
   if (cooling.length && cooling.length === states.length) return statePill({ kind: "cooling", until: Math.min(...cooling) }, now);

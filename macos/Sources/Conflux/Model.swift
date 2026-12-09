@@ -89,7 +89,7 @@ struct Pool: Identifiable {
 
     func windows(now: Date) -> [PoolWindow] {
         let members = accounts.filter {
-            $0.enabled && $0.needsLogin == nil && $0.billingBlocked == nil && !$0.sharedWindows.isEmpty
+            $0.needsLogin == nil && $0.billingBlocked == nil && !$0.sharedWindows.isEmpty
         }
         let shared = members.flatMap(\.sharedWindows).sorted { ($0.durationSecs ?? .max) < ($1.durationSecs ?? .max) }
         let bucket = { (window: UsageWindow) in
@@ -290,9 +290,8 @@ final class Model: ObservableObject {
     }
 
     var pools: [Pool] {
-        Dictionary(grouping: accounts, by: \.provider)
+        Dictionary(grouping: accounts.filter(\.enabled), by: \.provider)
             .map { Pool(provider: $0.key, accounts: $0.value) }
-            .filter { $0.accounts.contains(where: \.enabled) }
             .sorted { $0.provider < $1.provider }
     }
 
