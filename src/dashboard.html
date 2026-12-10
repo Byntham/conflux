@@ -1242,28 +1242,31 @@ function renderRequestsView(d, hold = true) {
 function requestRowsTop() {
   const table = $("request-log");
   const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar")) || 0;
-  return Math.max(table.querySelector("th")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
+  return Math.max(table.querySelector("th.acct-cell")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
 }
 
 const rowOffset = (row, inBox) => row.getBoundingClientRect().top - (inBox ? $("request-log").parentElement.getBoundingClientRect().top : 0);
+let requestHold = null;
 
 function heldRequestRow() {
   const box = $("request-log").parentElement;
   const rows = [...box.querySelectorAll("tr[data-id]")];
   const top = requestRowsTop();
-  if (!rows.length || rows[0].getBoundingClientRect().top >= top - 1) return null;
-  const row = rows.find((r) => r.getBoundingClientRect().bottom > top) || rows.at(-1);
-  const inBox = box.scrollHeight > box.clientHeight;
-  return { id: row.dataset.id, inBox, at: rowOffset(row, inBox), oldest: Number(rows.at(-1).dataset.id) };
+  if (!rows.length || rows[0].getBoundingClientRect().top >= top - 1) return (requestHold = null);
+  const inBox = box.scrollHeight > box.clientHeight + 1;
+  const last = requestHold && box.querySelector(`tr[data-id="${requestHold.id}"]`);
+  const untouched = last && requestHold.inBox === inBox && Math.abs(rowOffset(last, inBox) - requestHold.landed) < 1;
+  const row = untouched ? last : rows.find((r) => r.getBoundingClientRect().bottom > top) || rows.at(-1);
+  return { id: row.dataset.id, inBox, at: untouched ? requestHold.at : rowOffset(row, inBox), oldest: Number(rows.at(-1).dataset.id) };
 }
 
 function holdRequestRow(held) {
   const row = $("request-log").querySelector(`tr[data-id="${held.id}"]`);
-  if (!row) return;
+  if (!row) return (requestHold = null);
   const shift = rowOffset(row, held.inBox) - held.at;
-  if (!shift) return;
   if (held.inBox) $("request-log").parentElement.scrollTop += shift;
-  else window.scrollBy(0, shift);
+  else if (shift) window.scrollBy(0, shift);
+  requestHold = { id: held.id, inBox: held.inBox, at: held.at, landed: rowOffset(row, held.inBox) };
 }
 
 const UPDATE_REPORT_STALE_MS = 60000;
