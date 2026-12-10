@@ -1232,7 +1232,7 @@ function resizeSteps(from, to) {
 
 function renderRequestsView(d, hold = true) {
   if ($("view-requests").hidden || !d.requests) return;
-  const held = hold && heldRequestRow();
+  const held = hold ? heldRequestRow() : (requestHold = null);
   renderStats(d);
   renderChart(d);
   renderRequests(d, held);
@@ -1264,9 +1264,10 @@ function holdRequestRow(held) {
   const row = $("request-log").querySelector(`tr[data-id="${held.id}"]`);
   if (!row) return (requestHold = null);
   const shift = rowOffset(row, held.inBox) - held.at;
-  if (held.inBox) $("request-log").parentElement.scrollTop += shift;
+  if (shift && held.inBox) $("request-log").parentElement.scrollTop += shift;
   else if (shift) window.scrollBy(0, shift);
-  requestHold = { id: held.id, inBox: held.inBox, at: held.at, landed: rowOffset(row, held.inBox) };
+  const landed = rowOffset(row, held.inBox);
+  requestHold = { id: held.id, inBox: held.inBox, at: Math.abs(landed - held.at) < 1 ? held.at : landed, landed };
 }
 
 const UPDATE_REPORT_STALE_MS = 60000;
