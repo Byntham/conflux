@@ -1159,14 +1159,15 @@ function requestTable(requests) {
     const usage = promptPending ? "Streaming" : [`${tokens(prompt)}\u00a0in`, hit === null ? "" : `${hit}%\u00a0cached`, r.streaming ? "streaming" : `${tokens(u.output)}\u00a0out`].filter(Boolean).join(", ");
     const where = [[r.machine, ""], [r.model, "below-md"], [r.transport, ""]].filter(([v]) => v).map(([v, cls], i, all) => `<span${cls ? ` class="${cls}"` : ""}><span class="whole">${esc(v)}${i < all.length - 1 ? "," : ""}</span> </span>`).join("");
     const account = r.email || r.account;
-    return `<tr class="${r.status < 400 ? "" : "failed"}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${cell("in", prompt.toLocaleString())}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${cell("hit", hit === null ? "–" : `${hit}%`)}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${cell("out", u.output.toLocaleString())}</td></tr>`;
+    return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${cell("in", prompt.toLocaleString())}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${cell("hit", hit === null ? "–" : `${hit}%`)}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${cell("out", u.output.toLocaleString())}</td></tr>`;
   }).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
 
-function renderRequests(d) {
+function renderRequests(d, held) {
   const list = requestFilter === "failed" ? d.requests.filter((r) => r.status >= 400) : d.requests;
-  const shown = list.slice(0, REQUEST_ROWS);
+  const kept = held ? list.filter((r) => r.id >= held.oldest).length : 0;
+  const shown = list.slice(0, Math.max(REQUEST_ROWS, kept));
   $("requests-sub").textContent = list.length > shown.length ? `Latest ${shown.length} of ${list.length} logged` : `${shown.length} logged`;
   setHtml("request-log", requestTable(shown), { isolateLayout: !$("view-requests").hidden });
   scramble();
@@ -1229,11 +1230,46 @@ function resizeSteps(from, to) {
   return Array.from({ length: Math.max(Math.abs(b - a) - 1, 0) }, (_, i) => digitShape(a + Math.sign(b - a) * (i + 1)));
 }
 
-function renderRequestsView(d) {
+function renderRequestsView(d, hold = true) {
   if ($("view-requests").hidden || !d.requests) return;
+  const held = hold ? heldRequestRow() : (requestHold = null);
   renderStats(d);
   renderChart(d);
-  renderRequests(d);
+  renderRequests(d, held);
+  if (held) holdRequestRow(held);
+}
+
+function requestRowsTop() {
+  const table = $("request-log");
+  const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar")) || 0;
+  return Math.max(table.querySelector("th.acct-cell")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
+}
+
+const rowOffset = (row, inBox) => row.getBoundingClientRect().top - (inBox ? $("request-log").parentElement.getBoundingClientRect().top : 0);
+let requestHold = null;
+
+function heldRequestRow() {
+  const box = $("request-log").parentElement;
+  const rows = [...box.querySelectorAll("tr[data-id]")];
+  const top = requestRowsTop();
+  if (!rows.length || rows[0].getBoundingClientRect().top >= top - 1) return (requestHold = null);
+  const inBox = box.scrollHeight > box.clientHeight + 1;
+  const last = requestHold && box.querySelector(`tr[data-id="${requestHold.id}"]`);
+  const untouched = last && requestHold.inBox === inBox && Math.abs(rowOffset(last, inBox) - requestHold.landed) < 1;
+  const row = untouched ? last : rows.find((r) => r.getBoundingClientRect().bottom > top) || rows.at(-1);
+  const before = rowOffset(row, inBox);
+  return { id: row.dataset.id, inBox, before, at: untouched ? requestHold.at : before, oldest: Number(rows.at(-1).dataset.id) };
+}
+
+function holdRequestRow(held) {
+  const row = $("request-log").querySelector(`tr[data-id="${held.id}"]`);
+  if (!row) return (requestHold = null);
+  const offset = rowOffset(row, held.inBox);
+  const shift = offset === held.before ? 0 : offset - held.at;
+  if (shift && held.inBox) $("request-log").parentElement.scrollTop += shift;
+  else if (shift) window.scrollBy(0, shift);
+  const landed = rowOffset(row, held.inBox);
+  requestHold = { id: held.id, inBox: held.inBox, at: Math.abs(landed - held.at) < 1 ? held.at : landed, landed };
 }
 
 const UPDATE_REPORT_STALE_MS = 60000;
@@ -2894,9 +2930,11 @@ document.addEventListener("click", (ev) => {
   if (ev.target.closest("[data-close]")) return closeModal();
   const filter = ev.target.closest("[data-filter]");
   if (filter) {
+    if (filter.dataset.filter === requestFilter) return;
     requestFilter = filter.dataset.filter;
     document.querySelectorAll("[data-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b === filter)));
-    return latest && renderRequestsView(latest);
+    $("request-log").parentElement.scrollTop = 0;
+    return latest && renderRequestsView(latest, false);
   }
   const range = ev.target.closest("[data-usage-range]");
   if (range) {
