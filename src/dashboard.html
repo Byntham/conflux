@@ -1230,9 +1230,9 @@ function resizeSteps(from, to) {
   return Array.from({ length: Math.max(Math.abs(b - a) - 1, 0) }, (_, i) => digitShape(a + Math.sign(b - a) * (i + 1)));
 }
 
-function renderRequestsView(d) {
+function renderRequestsView(d, hold = true) {
   if ($("view-requests").hidden || !d.requests) return;
-  const held = heldRequestRow();
+  const held = hold && heldRequestRow();
   renderStats(d);
   renderChart(d);
   renderRequests(d, held);
@@ -1242,27 +1242,28 @@ function renderRequestsView(d) {
 function requestRowsTop() {
   const table = $("request-log");
   const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar")) || 0;
-  return Math.max(table.tHead?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
+  return Math.max(table.querySelector("th")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
 }
 
+const rowOffset = (row, inBox) => row.getBoundingClientRect().top - (inBox ? $("request-log").parentElement.getBoundingClientRect().top : 0);
+
 function heldRequestRow() {
-  const rows = [...$("request-log").querySelectorAll("tr[data-id]")];
+  const box = $("request-log").parentElement;
+  const rows = [...box.querySelectorAll("tr[data-id]")];
   const top = requestRowsTop();
   if (!rows.length || rows[0].getBoundingClientRect().top >= top - 1) return null;
   const row = rows.find((r) => r.getBoundingClientRect().bottom > top) || rows.at(-1);
-  return { id: row.dataset.id, at: row.getBoundingClientRect().top, oldest: Number(rows.at(-1).dataset.id) };
+  const inBox = box.scrollHeight > box.clientHeight;
+  return { id: row.dataset.id, inBox, at: rowOffset(row, inBox), oldest: Number(rows.at(-1).dataset.id) };
 }
 
 function holdRequestRow(held) {
   const row = $("request-log").querySelector(`tr[data-id="${held.id}"]`);
   if (!row) return;
-  const shift = row.getBoundingClientRect().top - held.at;
+  const shift = rowOffset(row, held.inBox) - held.at;
   if (!shift) return;
-  const box = $("request-log").parentElement;
-  const before = box.scrollTop;
-  box.scrollTop += shift;
-  const left = shift - (box.scrollTop - before);
-  if (left) window.scrollBy(0, left);
+  if (held.inBox) $("request-log").parentElement.scrollTop += shift;
+  else window.scrollBy(0, shift);
 }
 
 const UPDATE_REPORT_STALE_MS = 60000;
@@ -2925,7 +2926,8 @@ document.addEventListener("click", (ev) => {
   if (filter) {
     requestFilter = filter.dataset.filter;
     document.querySelectorAll("[data-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b === filter)));
-    return latest && renderRequestsView(latest);
+    $("request-log").parentElement.scrollTop = 0;
+    return latest && renderRequestsView(latest, false);
   }
   const range = ev.target.closest("[data-usage-range]");
   if (range) {
