@@ -122,8 +122,9 @@
   .icon-btn:hover { background: var(--hover); color: var(--fg); }
   .spin svg { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .live { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; animation: live 1.6s ease-in-out infinite; }
-  @keyframes live { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+  .scramble { -webkit-user-select: none; user-select: none; }
+  .scramble.run { color: transparent; background: linear-gradient(90deg, var(--muted) 30%, var(--fg) 50%, var(--muted) 70%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: sheen 1.4s linear infinite; }
+  @keyframes sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
   .alerts { display: grid; margin-bottom: 18px; border: 1px solid var(--card-line); border-radius: var(--r-ctl); background: var(--surface); overflow: hidden; }
   .alerts.urgent { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); background: color-mix(in srgb, var(--bad-soft) 55%, var(--surface)); }
@@ -1131,9 +1132,15 @@ function renderChart(d) {
 }
 
 function requestTable(requests) {
+  const now = performance.now();
+  const wasPending = requestsCheckedAt - pendingCheckedAt < STALE_CHECK_MS ? pendingCells : new Map();
+  pendingCheckedAt = requestsCheckedAt;
+  pendingCells = new Map();
+  for (const [key, start] of settling) if (now - start > SETTLE_MS) settling.delete(key);
+  const lastDigits = spunDigits;
+  spunDigits = new Map();
   if (!requests.length) return '<tbody><tr><td><div class="empty"><strong>No requests yet</strong>Requests appear here once a machine sends one through the hub.</div></td></tr></tbody>';
   const head = '<thead><tr><th class="when md-up">When</th><th class="machine lg-up">Machine</th><th class="acct-cell">Account</th><th class="model md-up">Model</th><th class="via lg-up">Via</th><th class="num status">Status</th><th class="num lat">Latency</th><th class="num tok sm-up">Input</th><th class="num hit sm-up">Cache hit</th><th class="num tok sm-up">Output</th></tr></thead>';
-  const live = '<span class="live" role="img" aria-label="Still streaming"></span>';
   const pendingTip = ' data-tip="Still streaming"';
   const rows = requests.map((r) => {
     const u = r.usage;
@@ -1141,10 +1148,20 @@ function requestTable(requests) {
     const hit = cachePercent(u.cache_read, prompt);
     const split = [[u.input, "uncached"], [u.cache_read, "cache read"], [u.cache_write, "cache write"]].filter(([n]) => n).map(([n, label]) => `${n.toLocaleString()} ${label}`).join(", ");
     const promptPending = r.streaming && !prompt;
+    const pending = new Set([...(promptPending ? ["in", "hit"] : []), ...(r.streaming ? ["out"] : [])]);
+    pendingCells.set(r.id, pending);
+    const cell = (col, value) => {
+      const key = `${r.id}:${col}`;
+      if (!pending.has(col) && wasPending.get(r.id)?.has(col) && !reducedMotion.matches) settling.set(key, now);
+      if (!pending.has(col) && !settling.has(key)) return value;
+      spunDigits.set(key, lastDigits.get(key) || []);
+      if (pending.has(col)) return `<span class="scramble" data-key="${key}" data-shape="${SCRAMBLE_SHAPES[col]}" role="img" aria-label="Still streaming">···</span>`;
+      return `<span class="sr-only">${esc(value)}</span><span class="scramble" data-key="${key}" data-final="${esc(value)}" aria-hidden="true">${esc(value)}</span>`;
+    };
     const usage = promptPending ? "Streaming" : [`${tokens(prompt)}\u00a0in`, hit === null ? "" : `${hit}%\u00a0cached`, r.streaming ? "streaming" : `${tokens(u.output)}\u00a0out`].filter(Boolean).join(", ");
     const where = [[r.machine, ""], [r.model, "below-md"], [r.transport, ""]].filter(([v]) => v).map(([v, cls], i, all) => `<span${cls ? ` class="${cls}"` : ""}><span class="whole">${esc(v)}${i < all.length - 1 ? "," : ""}</span> </span>`).join("");
     const account = r.email || r.account;
-    return `<tr class="${r.status < 400 ? "" : "failed"}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${promptPending ? live : tokens(prompt)}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${promptPending ? live : hit === null ? "–" : `${hit}%`}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${r.streaming ? live : tokens(u.output)}</td></tr>`;
+    return `<tr class="${r.status < 400 ? "" : "failed"}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${cell("in", tokens(prompt))}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${cell("hit", hit === null ? "–" : `${hit}%`)}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${cell("out", tokens(u.output))}</td></tr>`;
   }).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
@@ -1154,7 +1171,55 @@ function renderRequests(d) {
   const shown = list.slice(0, REQUEST_ROWS);
   $("requests-sub").textContent = list.length > shown.length ? `Latest ${shown.length} of ${list.length} logged` : `${shown.length} logged`;
   setHtml("request-log", requestTable(shown), { isolateLayout: !$("view-requests").hidden });
+  scramble();
 }
+
+const SCRAMBLE_SHAPES = { in: "000.0k", hit: "00%", out: "000" };
+const SETTLE_STEP_MS = 120;
+const SETTLE_MS = 2000;
+const STALE_CHECK_MS = 5000;
+const DIGIT_ODDS = [1, .45, .2, .1];
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const settling = new Map();
+let spunDigits = new Map();
+let pendingCells = new Map();
+let pendingCheckedAt = 0;
+let requestsCheckedAt = 0;
+let scrambleTimer = null;
+
+function scramble() {
+  const now = performance.now();
+  let moving = false;
+  const shown = document.hidden ? [] : [...document.querySelectorAll(".scramble")].filter((el) => el.offsetParent);
+  for (const el of shown) {
+    const final = el.dataset.final;
+    if (final === undefined && reducedMotion.matches) {
+      el.textContent = "···";
+      el.classList.remove("run");
+      continue;
+    }
+    const shape = final ?? el.dataset.shape;
+    const start = settling.get(el.dataset.key);
+    const locked = final === undefined ? 0 : start === undefined || reducedMotion.matches ? Infinity : Math.floor((now - start) / SETTLE_STEP_MS);
+    const slots = [...shape].flatMap((c, i) => /\d/.test(c) ? [i] : []);
+    const digits = spunDigits.get(el.dataset.key) || [];
+    el.textContent = [...shape].map((c, i) => {
+      const slot = slots.indexOf(i);
+      if (slot < 0 || slot < locked) return c;
+      const odds = DIGIT_ODDS[slots.length - 1 - slot] ?? .05;
+      if (digits[i] === undefined || Math.random() < odds) digits[i] = Math.floor(Math.random() * 10);
+      return digits[i];
+    }).join("");
+    el.classList.toggle("run", locked < slots.length);
+    moving ||= locked < slots.length;
+  }
+  if (moving && !scrambleTimer) scrambleTimer = setInterval(scramble, 60);
+  if (!moving && scrambleTimer) {
+    clearInterval(scrambleTimer);
+    scrambleTimer = null;
+  }
+}
+reducedMotion.addEventListener("change", scramble);
 
 function renderRequestsView(d) {
   if ($("view-requests").hidden || !d.requests) return;
@@ -1897,7 +1962,7 @@ let pressing = false;
 const usageTipOpen = () => Boolean(document.querySelector(".usage-chart .usage-tip:not([hidden])"));
 const flushUsage = () => setTimeout(() => { if (usagePending && !pressing && !usageTipOpen()) renderUsage(); }, 0);
 const endPress = () => { pressing = false; flushUsage(); };
-document.addEventListener("animationstart", (ev) => { if (ev.animationName === "live") for (const pulse of ev.target.getAnimations()) pulse.startTime = 0; });
+document.addEventListener("animationstart", (ev) => { if (ev.animationName === "sheen") for (const pulse of ev.target.getAnimations()) pulse.startTime = 0; });
 document.addEventListener("pointerdown", (ev) => { if (ev.button === 0 && ev.target.closest?.("#usage-body")) pressing = true; }, true);
 document.addEventListener("contextmenu", endPress, true);
 document.addEventListener("pointerup", endPress, true);
@@ -2326,6 +2391,7 @@ async function load() {
   if (SECTIONS[view] && !document.hidden && performance.now() >= sectionDueAt) {
     try {
       const fetched = await unlessSeen(sectionUrl(view));
+      if (view === "requests") requestsCheckedAt = performance.now();
       if (currentView() === view) {
         sectionDueAt = performance.now() + SECTION_EVERY_MS[view];
         if (fetched !== sectionAnswer) {
@@ -2883,7 +2949,10 @@ async function poll() {
   }
 }
 
-document.addEventListener("visibilitychange", poll);
+document.addEventListener("visibilitychange", () => {
+  scramble();
+  poll();
+});
 showView();
 poll();
 </script>
