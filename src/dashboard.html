@@ -1257,13 +1257,15 @@ function heldRequestRow() {
   const last = requestHold && box.querySelector(`tr[data-id="${requestHold.id}"]`);
   const untouched = last && requestHold.inBox === inBox && Math.abs(rowOffset(last, inBox) - requestHold.landed) < 1;
   const row = untouched ? last : rows.find((r) => r.getBoundingClientRect().bottom > top) || rows.at(-1);
-  return { id: row.dataset.id, inBox, at: untouched ? requestHold.at : rowOffset(row, inBox), oldest: Number(rows.at(-1).dataset.id) };
+  const before = rowOffset(row, inBox);
+  return { id: row.dataset.id, inBox, before, at: untouched ? requestHold.at : before, oldest: Number(rows.at(-1).dataset.id) };
 }
 
 function holdRequestRow(held) {
   const row = $("request-log").querySelector(`tr[data-id="${held.id}"]`);
   if (!row) return (requestHold = null);
-  const shift = rowOffset(row, held.inBox) - held.at;
+  const offset = rowOffset(row, held.inBox);
+  const shift = offset === held.before ? 0 : offset - held.at;
   if (shift && held.inBox) $("request-log").parentElement.scrollTop += shift;
   else if (shift) window.scrollBy(0, shift);
   const landed = rowOffset(row, held.inBox);
@@ -2928,6 +2930,7 @@ document.addEventListener("click", (ev) => {
   if (ev.target.closest("[data-close]")) return closeModal();
   const filter = ev.target.closest("[data-filter]");
   if (filter) {
+    if (filter.dataset.filter === requestFilter) return;
     requestFilter = filter.dataset.filter;
     document.querySelectorAll("[data-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b === filter)));
     $("request-log").parentElement.scrollTop = 0;
