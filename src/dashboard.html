@@ -278,7 +278,7 @@
     #request-log .sm-up { display: table-cell; }
     #request-log .below-sm { display: none; }
     #request-log .lat { padding-right: 12px; }
-    #request-log .tok { width: 72px; }
+    #request-log .tok { width: 104px; }
     #request-log .tok:last-child { width: 80px; }
     #request-log .hit { width: 84px; }
   }
@@ -1137,8 +1137,6 @@ function requestTable(requests) {
   pendingCheckedAt = requestsCheckedAt;
   pendingCells = new Map();
   for (const [key, start] of settling) if (now - start > SETTLE_MS) settling.delete(key);
-  const lastDigits = spunDigits;
-  spunDigits = new Map();
   if (!requests.length) return '<tbody><tr><td><div class="empty"><strong>No requests yet</strong>Requests appear here once a machine sends one through the hub.</div></td></tr></tbody>';
   const head = '<thead><tr><th class="when md-up">When</th><th class="machine lg-up">Machine</th><th class="acct-cell">Account</th><th class="model md-up">Model</th><th class="via lg-up">Via</th><th class="num status">Status</th><th class="num lat">Latency</th><th class="num tok sm-up">Input</th><th class="num hit sm-up">Cache hit</th><th class="num tok sm-up">Output</th></tr></thead>';
   const pendingTip = ' data-tip="Still streaming"';
@@ -1154,14 +1152,14 @@ function requestTable(requests) {
       const key = `${r.id}:${col}`;
       if (!pending.has(col) && wasPending.get(r.id)?.has(col) && !reducedMotion.matches) settling.set(key, now);
       if (!pending.has(col) && !settling.has(key)) return value;
-      spunDigits.set(key, lastDigits.get(key) || []);
-      if (pending.has(col)) return `<span class="scramble" data-key="${key}" data-shape="${SCRAMBLE_SHAPES[col]}" role="img" aria-label="Still streaming">···</span>`;
-      return `<span class="sr-only">${esc(value)}</span><span class="scramble" data-key="${key}" data-final="${esc(value)}" aria-hidden="true">${esc(value)}</span>`;
+      if (pending.has(col)) return `<span class="scramble" data-shape="${SCRAMBLE_SHAPES[col]}" role="img" aria-label="Still streaming">···</span>`;
+      const from = col === "hit" ? "" : ` data-from="${SCRAMBLE_SHAPES[col]}"`;
+      return `<span class="sr-only">${esc(value)}</span><span class="scramble" data-key="${key}"${from} data-final="${esc(value)}" aria-hidden="true">${esc(value)}</span>`;
     };
     const usage = promptPending ? "Streaming" : [`${tokens(prompt)}\u00a0in`, hit === null ? "" : `${hit}%\u00a0cached`, r.streaming ? "streaming" : `${tokens(u.output)}\u00a0out`].filter(Boolean).join(", ");
     const where = [[r.machine, ""], [r.model, "below-md"], [r.transport, ""]].filter(([v]) => v).map(([v, cls], i, all) => `<span${cls ? ` class="${cls}"` : ""}><span class="whole">${esc(v)}${i < all.length - 1 ? "," : ""}</span> </span>`).join("");
     const account = r.email || r.account;
-    return `<tr class="${r.status < 400 ? "" : "failed"}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${cell("in", tokens(prompt))}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${cell("hit", hit === null ? "–" : `${hit}%`)}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${cell("out", tokens(u.output))}</td></tr>`;
+    return `<tr class="${r.status < 400 ? "" : "failed"}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${cell("in", prompt.toLocaleString())}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${cell("hit", hit === null ? "–" : `${hit}%`)}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${cell("out", u.output.toLocaleString())}</td></tr>`;
   }).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
@@ -1174,14 +1172,15 @@ function renderRequests(d) {
   scramble();
 }
 
-const SCRAMBLE_SHAPES = { in: "000.0k", hit: "00%", out: "000" };
+const digitShape = (digits) => (10 ** (digits - 1)).toLocaleString().replace(/\d/g, "0");
+const digitCount = (text) => text.replace(/\D/g, "").length;
+const SCRAMBLE_SHAPES = { in: digitShape(6), hit: "00%", out: digitShape(3) };
 const SETTLE_STEP_MS = 120;
+const RESIZE_STEP_MS = 90;
 const SETTLE_MS = 2000;
 const STALE_CHECK_MS = 5000;
-const DIGIT_ODDS = [1, .45, .2, .1];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const settling = new Map();
-let spunDigits = new Map();
 let pendingCells = new Map();
 let pendingCheckedAt = 0;
 let requestsCheckedAt = 0;
@@ -1198,17 +1197,20 @@ function scramble() {
       el.classList.remove("run");
       continue;
     }
-    const shape = final ?? el.dataset.shape;
-    const start = settling.get(el.dataset.key);
-    const locked = final === undefined ? 0 : start === undefined || reducedMotion.matches ? Infinity : Math.floor((now - start) / SETTLE_STEP_MS);
+    let shape = final ?? el.dataset.shape;
+    let locked = 0;
+    if (final !== undefined) {
+      const start = settling.get(el.dataset.key);
+      const elapsed = start === undefined || reducedMotion.matches ? Infinity : now - start;
+      const resizes = el.dataset.from ? resizeSteps(el.dataset.from, final) : [];
+      const step = Math.floor(elapsed / RESIZE_STEP_MS);
+      if (step < resizes.length) shape = resizes[step];
+      else locked = Math.floor((elapsed - resizes.length * RESIZE_STEP_MS) / SETTLE_STEP_MS);
+    }
     const slots = [...shape].flatMap((c, i) => /\d/.test(c) ? [i] : []);
-    const digits = spunDigits.get(el.dataset.key) || [];
     el.textContent = [...shape].map((c, i) => {
       const slot = slots.indexOf(i);
-      if (slot < 0 || slot < locked) return c;
-      const odds = DIGIT_ODDS[slots.length - 1 - slot] ?? .05;
-      if (digits[i] === undefined || Math.random() < odds) digits[i] = Math.floor(Math.random() * 10);
-      return digits[i];
+      return slot < 0 || slot < locked ? c : Math.floor(Math.random() * 10);
     }).join("");
     el.classList.toggle("run", locked < slots.length);
     moving ||= locked < slots.length;
@@ -1220,6 +1222,12 @@ function scramble() {
   }
 }
 reducedMotion.addEventListener("change", scramble);
+
+function resizeSteps(from, to) {
+  const a = digitCount(from);
+  const b = digitCount(to);
+  return Array.from({ length: Math.max(Math.abs(b - a) - 1, 0) }, (_, i) => digitShape(a + Math.sign(b - a) * (i + 1)));
+}
 
 function renderRequestsView(d) {
   if ($("view-requests").hidden || !d.requests) return;
