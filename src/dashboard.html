@@ -2491,8 +2491,11 @@ function refresh() {
   return pass.done;
 }
 
+const topLayer = () => ($("modal").open ? $("modal") : document.body);
+
 function toast(message, bad = false, busy = false) {
   const box = $("toast");
+  topLayer().append(box);
   box.className = bad ? "bad" : busy ? "spin" : "";
   box.innerHTML = `${icon(bad ? "alert" : busy ? "refresh" : "check")}<span>${masked(message)}</span>`;
   box.hidden = false;
@@ -2841,11 +2844,11 @@ function copyText(text) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text);
   const area = document.createElement("textarea");
   area.value = text;
-  document.body.appendChild(area);
+  topLayer().append(area);
   area.select();
-  document.execCommand("copy");
+  const copied = document.execCommand("copy");
   area.remove();
-  return Promise.resolve();
+  return copied ? Promise.resolve() : Promise.reject(new Error("Could not copy. Select the text and copy it by hand."));
 }
 
 $("find-machines").onclick = (ev) => findMachines(ev.currentTarget);
