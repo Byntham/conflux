@@ -800,15 +800,12 @@ const REQUESTS_KEPT = 500;
 const DASHBOARD = "/conflux/api/dashboard";
 const SECTIONS = { overview: `${DASHBOARD}/history`, requests: `${DASHBOARD}/requests` };
 const SECTION_EVERY_MS = { overview: 60000, requests: 0 };
-const SECTION_PARTS = { overview: ["pool"], requests: ["requests-sub", "stats", "chart-key", "chart", "request-log"] };
 const WRITE_UNKNOWN = Symbol("write unknown");
 const seen = new Map();
 const rendered = new Map();
 let latest = null;
 let core = null;
-let section = {};
-let sectionAnswer = null;
-let sectionDueAt = 0;
+const sections = {};
 let requestRows = new Map();
 let requestCursor = null;
 let refreshing = null;
@@ -819,11 +816,6 @@ let loginTimer = null;
 let toastTimer = null;
 let pollTimer = null;
 let menuAnchor = null;
-
-function clear(id) {
-  rendered.delete(id);
-  $(id).replaceChildren();
-}
 
 function setHtml(id, html, { isolateLayout = false } = {}) {
   if (rendered.get(id) === html) return;
@@ -2409,9 +2401,38 @@ function sectionUrl(view) {
   return `${SECTIONS.requests}?${qs({ after: requestCursor })}`;
 }
 
+const withSections = () => Object.assign({ ...core }, ...Object.values(sections).map((s) => s.data));
+const sectionDue = (view) => SECTIONS[view] && !document.hidden && performance.now() >= (sections[view]?.dueAt ?? 0);
+
+function fetchSection(view) {
+  const kept = sections[view] ??= { dueAt: 0 };
+  if (kept.busy) return kept.last;
+  kept.busy = true;
+  kept.startedAt = performance.now();
+  kept.last = unlessSeen(sectionUrl(view)).then((answer) => {
+    if (view === "requests") requestsCheckedAt = performance.now();
+    kept.dueAt = performance.now() + SECTION_EVERY_MS[view];
+    if (answer === kept.answer) return;
+    kept.answer = answer;
+    kept.data = view === "requests" ? mergeRequests(answer) : answer;
+    if (core && currentView() === view && !document.hidden) render(withSections());
+  }).finally(() => { kept.busy = false; });
+  return kept.last;
+}
+
+function warm(view) {
+  if (!core || document.hidden || (core.guest && view !== "overview")) return;
+  if (view === "usage" && usageLoadedAt === -Infinity) loadUsage();
+  if (SECTIONS[view] && !sections[view]) fetchSection(view).catch(() => {});
+}
+
 async function load() {
   if (document.hidden) return;
   const onUsage = !$("view-usage").hidden;
+  const began = performance.now();
+  const asked = currentView();
+  const early = core && sectionDue(asked) ? fetchSection(asked) : null;
+  early?.catch(() => {});
   let fresh;
   try {
     fresh = await unlessSeen(onUsage ? `${DASHBOARD}?usage=1` : DASHBOARD);
@@ -2429,21 +2450,14 @@ async function load() {
   core = fresh;
   movingTo = core.hub.state && core.hub.state.state === "moving" ? core.hub.state.hub : null;
   const view = currentView();
-  render({ ...core, ...section });
+  render(withSections());
   if (first) setConnection(true);
   let failed = null;
-  if (SECTIONS[view] && !document.hidden && performance.now() >= sectionDueAt) {
+  const kept = sections[view];
+  const pending = view === asked && early ? early : kept?.startedAt >= began ? kept.last : sectionDue(view) ? fetchSection(view) : null;
+  if (pending) {
     try {
-      const fetched = await unlessSeen(sectionUrl(view));
-      if (view === "requests") requestsCheckedAt = performance.now();
-      if (currentView() === view) {
-        sectionDueAt = performance.now() + SECTION_EVERY_MS[view];
-        if (fetched !== sectionAnswer) {
-          sectionAnswer = fetched;
-          section = view === "requests" ? mergeRequests(fetched) : fetched;
-          render({ ...core, ...section });
-        }
-      }
+      await pending;
     } catch (e) {
       if (currentView() === view) failed = e;
     }
@@ -2451,8 +2465,8 @@ async function load() {
   setConnection(!failed, failed?.message);
   if (!onUsage || $("view-usage").hidden || document.hidden) return;
   const written = core.usage_written_at ?? null;
-  if (usageWrittenAt === WRITE_UNKNOWN) usageWrittenAt = written;
   const since = performance.now() - usageLoadedAt;
+  if (usageWrittenAt === WRITE_UNKNOWN) usageWrittenAt = since <= USAGE_MIN_GAP_MS ? written : undefined;
   const stale = since > USAGE_REFRESH_MS || ((since > USAGE_MIN_GAP_MS || !usage) && written !== usageWrittenAt);
   if (stale) loadUsage(true);
 }
@@ -2493,7 +2507,6 @@ function showView() {
   const name = currentView();
   for (const view of VIEWS) {
     $(`view-${view}`).hidden = view !== name;
-    if (view !== name) for (const part of SECTION_PARTS[view] || []) clear(part);
   }
   document.querySelectorAll(".nav a").forEach((a) => {
     if (a.dataset.view === name) a.setAttribute("aria-current", "page");
@@ -2502,9 +2515,15 @@ function showView() {
   closeMenu();
   hidePoolTip();
   window.scrollTo(0, 0);
-  if (name === "overview" && latest) { renderPools(latest); fitLedger(); }
-  if (name === "requests" && latest) renderRequestsView(latest);
-  if (name === "usage" && latest) loadUsage();
+  $("request-log").parentElement.scrollTop = 0;
+  requestHold = null;
+  const redraw = (id, draw) => $(id).childElementCount ? requestAnimationFrame(() => setTimeout(draw)) : draw();
+  if (name === "overview" && latest) { redraw("pool", () => renderPools(latest)); fitLedger(); }
+  if (name === "requests" && latest) redraw("request-log", () => renderRequestsView(latest, false));
+  if (name === "usage" && latest) {
+    renderUsage();
+    if (!usage && !usageInFlight) loadUsage();
+  }
 }
 
 function openModal(html) {
@@ -2835,13 +2854,16 @@ $("customize-copy").onclick = () => copyText(customizePrompt(latest.hub)).then((
 $("modal").addEventListener("close", () => clearInterval(loginTimer));
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {
-  section = {};
-  sectionAnswer = null;
-  sectionDueAt = 0;
-  if (core) latest = { ...core };
+  const view = currentView();
+  if (sections[view]) sections[view].dueAt = 0;
+  if (core && sectionDue(view)) fetchSection(view).catch(() => {});
+  if (core) latest = withSections();
   showView();
   poll();
 });
+for (const link of document.querySelectorAll(".nav a")) {
+  for (const type of ["pointerenter", "pointerdown", "focus"]) link.addEventListener(type, () => warm(link.dataset.view));
+}
 let usageWidth = window.innerWidth;
 window.addEventListener("resize", () => {
   closeMenu();
