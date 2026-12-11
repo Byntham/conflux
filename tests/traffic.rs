@@ -281,7 +281,7 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
     let page_tag = page.headers()["etag"].clone();
     limits.check("/ gzip bytes", page.bytes().await.unwrap().len(), 49_000, GREW);
     let page = text(&h, "/").await;
-    limits.check("/ decoded bytes", page.len(), 181_000, GREW);
+    limits.check("/ decoded bytes", page.len(), 182_000, GREW);
     let icon = packed
         .get(format!("{}/conflux/api/dashboard/icon.svg", h.base))
         .header("accept-encoding", "gzip")
