@@ -355,7 +355,8 @@ function withoutHubAddress(text) {
 }
 
 const accounts = () => (state.dashboard ? state.dashboard.accounts : []);
-const machines = () => (state.dashboard ? state.dashboard.machines : state.waiting ? state.waiting.machines : []);
+const updates = () => state.node?.guest_updates ?? state.dashboard ?? state.waiting;
+const machines = () => updates()?.machines ?? [];
 const isUpdating = m => !!m.update && m.update.state !== "failed";
 const updating = () => machines().some(m => m.online && isUpdating(m));
 const guestsWaiting = () => (state.dashboard ? state.dashboard.machines.filter(m => m.access === "pending") : []);
@@ -374,7 +375,7 @@ const outdatedMachines = () => machines().filter(m => m.outdated && m.online && 
 const offersUpdate = () => !updating() && Boolean(latestVersion());
 
 function latestVersion() {
-  const latest = (state.dashboard && state.dashboard.latest_version) || (state.waiting && state.waiting.latest_version);
+  const latest = updates()?.latest_version;
   return latest && outdatedMachines().length ? latest : null;
 }
 
@@ -853,7 +854,7 @@ function actionsView() {
   const guest = !!(state.node && state.node.guest);
   const showsDashboard = kind === "ready" || kind === "hubUnreachable";
   const showsRestart = state.local && state.local.serviceInstalled && kind !== "notRunning";
-  const showsUpdateCheck = (kind === "ready" || kind === "waiting") && !guest;
+  const showsUpdateCheck = kind === "ready" || kind === "waiting";
   const rows = [];
   if (showsDashboard) {
     rows.push(row("Open dashboard", "openDashboard"));

@@ -135,7 +135,7 @@ struct PoolWindow: Identifiable {
 final class Model: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var dashboard: Dashboard?
-    @Published private(set) var waiting: WaitingStatus?
+    @Published private(set) var waiting: LocalUpdates?
     @Published private(set) var hubs: [FoundHub]?
     @Published private(set) var node: NodeInfo?
     @Published private(set) var routing: Bool?
@@ -185,7 +185,7 @@ final class Model: ObservableObject {
 
     func refresh() async {
         now = Date()
-        var waitingNow: WaitingStatus?
+        var waitingNow: LocalUpdates?
         defer {
             waiting = waitingNow
             if phase != .waiting { hubs = nil }
@@ -228,7 +228,7 @@ final class Model: ObservableObject {
             dashboard = nil
             phase = .waiting
             if case let .answered(200, body) = await fetch(base.appendingPathComponent("conflux/api/status")) {
-                waitingNow = try? JSON.decoder.decode(WaitingStatus.self, from: body)
+                waitingNow = try? JSON.decoder.decode(LocalUpdates.self, from: body)
             }
             if menuOpen {
                 let found = await fetch(base.appendingPathComponent("conflux/api/hubs"))
@@ -349,7 +349,7 @@ final class Model: ObservableObject {
     }
 
     var machines: [Machine] {
-        dashboard?.machines ?? waiting?.machines ?? []
+        node?.guestUpdates?.machines ?? dashboard?.machines ?? waiting?.machines ?? []
     }
 
     var showsRouting: Bool {
@@ -368,8 +368,8 @@ final class Model: ObservableObject {
     }
 
     var latestVersion: String? {
-        guard let latest = dashboard?.latestVersion ?? waiting?.latestVersion, !outdatedMachines.isEmpty else { return nil }
-        return latest
+        guard !outdatedMachines.isEmpty else { return nil }
+        return node?.guestUpdates?.latestVersion ?? dashboard?.latestVersion ?? waiting?.latestVersion
     }
 
     var outdatedMachines: [Machine] {

@@ -449,23 +449,26 @@ async fn offer(State(w): State<Arc<Waiting>>) -> Json<Value> {
     Json(json!({ "state": "waiting", "hostname": w.hostname, "version": update::CURRENT }))
 }
 
-async fn waiting_status(State(w): State<Arc<Waiting>>) -> Json<Value> {
-    let latest = w.updater.latest();
-    let this_machine = json!({
-        "hostname": w.hostname,
-        "role": Role::Waiting,
+pub(crate) fn local_updates(updater: &Updater, hostname: &str, role: Role) -> Value {
+    let latest = updater.latest();
+    let machine = json!({
+        "hostname": hostname,
+        "role": role,
+        "guest": role == Role::Node,
         "version": update::CURRENT,
         "online": true,
         "outdated": latest.as_deref().is_some_and(|l| update::is_newer(l, update::CURRENT)),
-        "update": w.updater.status(),
+        "update": updater.status(),
     });
-    Json(json!({
-        "role": Role::Waiting,
-        "version": update::CURRENT,
-        "pid": std::process::id(),
-        "latest_version": latest,
-        "machines": [this_machine],
-    }))
+    json!({ "latest_version": latest, "machines": [machine] })
+}
+
+async fn waiting_status(State(w): State<Arc<Waiting>>) -> Json<Value> {
+    let mut status = local_updates(&w.updater, &w.hostname, Role::Waiting);
+    status["role"] = json!(Role::Waiting);
+    status["version"] = json!(update::CURRENT);
+    status["pid"] = json!(std::process::id());
+    Json(status)
 }
 
 async fn check_update(State(w): State<Arc<Waiting>>) -> Result<Json<Value>, ApiError> {

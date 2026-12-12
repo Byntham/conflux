@@ -73,9 +73,11 @@ The tray app needs the Microsoft Edge WebView2 runtime. Windows 11 includes it, 
 When a machine is behind, the dashboard shows a round button with an up arrow at the bottom left. Click it, or run:
 
 ```sh
-conflux update              # every machine that is online
+conflux update              # all your online machines
 conflux update <machine>    # one machine
 ```
+
+The hub skips guests. Once a guest connects to the hub and is approved, click "Check for updates" in its Windows tray or Mac menu bar, then "Update". You can also run `conflux update` on the guest. Either way, only that machine updates.
 
 Requests already running finish on the old version. A machine that is off stays on its old version, and the dashboard marks it until you update it. A system without a prebuilt binary can't update this way. Run `cargo install` again.
 
