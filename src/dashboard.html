@@ -2537,6 +2537,7 @@ function showView() {
 function openModal(html) {
   $("modal-body").innerHTML = html;
   if (!$("modal").open) $("modal").showModal();
+  placeToast();
 }
 
 function closeModal() {
