@@ -156,7 +156,7 @@
   .pill.warn { padding: 0 8px; background: var(--warn-soft); color: var(--warn); }
   .pill.bad { padding: 0 8px; background: var(--bad-soft); color: var(--bad); }
 
-  .ledger { container-type: inline-size; overflow: clip; }
+  .ledger { overflow: clip; }
   .acct-group + .acct-group { border-top: 1px solid var(--line-strong); }
   .acct-cols, .acct { display: grid; grid-template-columns: minmax(230px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 30px; align-items: center; padding: 0 12px 0 20px; }
   .acct-cols > span { white-space: nowrap; }
@@ -198,8 +198,8 @@
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
   .ledger.snug .email wbr { display: none; }
   body.guest .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)); }
-  .ledger.tall :is(.acct-cols, .acct) { grid-template-columns: minmax(clamp(140px, 30cqi, 200px), 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 14px; }
-  body.guest .ledger.tall :is(.acct-cols, .acct) { grid-template-columns: minmax(clamp(140px, 30cqi, 200px), 1.25fr) repeat(var(--cols), minmax(0, 1fr)); }
+  .ledger.tall :is(.acct-cols, .acct) { grid-template-columns: minmax(var(--tall-min), 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 14px; }
+  body.guest .ledger.tall :is(.acct-cols, .acct) { grid-template-columns: minmax(var(--tall-min), 1.25fr) repeat(var(--cols), minmax(0, 1fr)); }
   .ledger.tall .cell { grid-template-columns: minmax(0, 1fr); row-gap: 5px; }
   .ledger.tall .cell-reset { grid-column: 1; grid-row: 3; text-align: left; }
   .ledger.tall .cell.named { grid-template-columns: auto minmax(0, 1fr); }
@@ -1453,7 +1453,9 @@ function fitLedger() {
     const free = width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - menu * 30 - gap * (n + menu);
     return (free - Math.max(min, (free * 1.25) / (1.25 + n))) / n;
   };
-  const next = `card ledger${room(230, 30) >= one ? "" : room(190, 18) >= one ? " snug" : room(Math.min(200, Math.max(140, width * 0.3)), 14) >= tall ? " snug tall" : " snug stack"}`;
+  const tallMin = Math.min(200, Math.max(140, width * 0.3));
+  ledger.style.setProperty("--tall-min", `${tallMin}px`);
+  const next = `card ledger${room(230, 30) >= one ? "" : room(190, 18) >= one ? " snug" : room(tallMin, 14) >= tall ? " snug tall" : " snug stack"}`;
   if (ledger.className !== next) ledger.className = next;
 }
 
