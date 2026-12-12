@@ -56,6 +56,7 @@ struct FrameKind<'a> {
 struct FrameFields {
     #[serde(rename = "type")]
     kind: Option<String>,
+    generate: Option<Value>,
     model: Option<Value>,
     prompt_cache_key: Option<Value>,
     response: Option<Value>,
@@ -63,6 +64,7 @@ struct FrameFields {
 
 struct FrameRoute {
     creates: bool,
+    warmup: bool,
     model: Option<String>,
     cache_key: Option<String>,
 }
@@ -77,6 +79,7 @@ fn frame_route(frame: &[u8]) -> FrameRoute {
     };
     FrameRoute {
         creates: matches!(f.kind.as_deref(), Some("response.create" | "response.append")),
+        warmup: f.kind.as_deref() == Some("response.create") && f.generate == Some(Value::Bool(false)),
         model: field(&f.model, "model"),
         cache_key: field(&f.prompt_cache_key, "prompt_cache_key"),
     }
@@ -144,8 +147,7 @@ async fn close_with(client: &mut WebSocket, text: String) {
     let _ = client.send(ClientMsg::Close(None)).await;
 }
 
-pub fn first_frame_route(headers: &HeaderMap, first: &str) -> RouteRequest {
-    let frame = frame_route(first.as_bytes());
+fn first_frame_route(headers: &HeaderMap, frame: FrameRoute) -> RouteRequest {
     RouteRequest {
         provider: Provider::Codex,
         model: frame.model,
@@ -245,7 +247,9 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         let _ = client.send(ClientMsg::Close(None)).await;
         return;
     }
-    let mut route = first_frame_route(&headers, &first);
+    let frame = frame_route(first.as_bytes());
+    let warmup = frame.warmup;
+    let mut route = first_frame_route(&headers, frame);
     let url = ws_url(&upstream);
     let started = Instant::now();
     let mut cooldowns = app.router.watch_cooldowns();
@@ -331,7 +335,8 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         }
     };
 
-    let turn = Turn {
+    let mut turn = Turn {
+        warmup,
         machine: proxy::machine_name(&app, &headers),
         started: Cell::new(started),
         record: Cell::new(None),
@@ -388,6 +393,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     turn.started.set(Instant::now());
                     let next = frame_route(frame);
                     if next.creates {
+                        turn.warmup = next.warmup;
                         turn.streamed.set(false);
                     }
                     if let Some(model) = next.model {
@@ -501,6 +507,7 @@ pub fn rate_limit_headers(event: &Value) -> HeaderMap {
 }
 
 struct Turn {
+    warmup: bool,
     machine: String,
     started: Cell<Instant>,
     record: Cell<Option<RequestRecord>>,
@@ -527,6 +534,12 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
     match kind {
         Some("response.created") => {
             turn.streamed.set(true);
+            if let Some(unfinished) = turn.record.take() {
+                app.requests.finish(&unfinished);
+            }
+            if turn.warmup {
+                return false;
+            }
             let record = proxy::log_attempt(
                 app,
                 Provider::Codex,
@@ -537,9 +550,7 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
                 turn.started.get(),
             );
             app.requests.set_transport(record.id, "ws");
-            if let Some(unfinished) = turn.record.replace(Some(record)) {
-                app.requests.finish(&unfinished);
-            }
+            turn.record.set(Some(record));
             false
         }
         Some("codex.rate_limits") => {
@@ -596,7 +607,7 @@ mod tests {
     fn first_frame_routing() {
         let mut h = HeaderMap::new();
         h.insert("session_id", HeaderValue::from_static("s1"));
-        let r = first_frame_route(&h, r#"{"type":"response.create","model":"gpt-6.1-sol"}"#);
+        let r = first_frame_route(&h, frame_route(br#"{"type":"response.create","model":"gpt-6.1-sol"}"#));
         assert_eq!(r.model.as_deref(), Some("gpt-6.1-sol"));
         assert_eq!(r.session.as_deref(), Some("s1"));
     }

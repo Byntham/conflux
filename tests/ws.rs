@@ -553,6 +553,12 @@ async fn the_row_is_logged_when_the_upstream_starts_answering() {
     h.add(Provider::Codex, "c").await;
     h.ws_script("at-c", WsScript::SlowTurn);
     let mut ws = open(&h, &[]).await.unwrap();
+    let warmup = json!({"type": "response.create", "model": "m", "generate": false});
+    ws.send(Message::Text(warmup.to_string().into())).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert!(h.app.requests.recent().is_empty(), "warmups never appear as streaming");
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.completed");
+
     ws.send(create("m")).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
     let rows = h.app.requests.recent();
@@ -560,6 +566,13 @@ async fn the_row_is_logged_when_the_upstream_starts_answering() {
     assert_eq!(rows[0].transport, "ws");
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.completed");
     assert_eq!(h.app.requests.recent()[0].usage.output, 7);
+
+    ws.send(Message::Binary(warmup.to_string().into_bytes().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.completed");
+    assert_eq!(h.app.requests.recent().len(), 1, "a later warmup is also skipped");
 
     h.ws_script("at-c", WsScript::FailedTurn);
     let mut ws = open(&h, &[]).await.unwrap();
