@@ -936,6 +936,54 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
 }
 
 #[tokio::test]
+async fn grok_prepaid_credits_are_separate_from_included_and_on_demand_usage() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Grok, "g").await;
+    let e = h.app.store.get(&id).unwrap();
+    let account = format!("{}/conflux/api/accounts/{id}", h.base);
+    let mode = |m: &str| h.http.patch(&account).json(&json!({"credit_mode":m})).send();
+    let poll = |config: serde_json::Value| {
+        h.reply("at-g", Reply::Json(200, vec![], json!({"config":config}).to_string()));
+        h.app.usage.poll(&e)
+    };
+    let full = json!({"currentPeriod":{"end":(Utc::now()+chrono::Duration::days(1)).to_rfc3339()},
+        "creditUsagePercent":100,"prepaidBalance":{"val":1446}});
+    poll(full.clone()).await.unwrap();
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 429);
+    let response = mode("pool").await.unwrap();
+    assert_eq!(response.status(), 200);
+    let view: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(view["usage"]["credits"]["balance"], 14.46);
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 200);
+    poll(json!({"prepaidBalance":{}})).await.unwrap();
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 429);
+    poll(json!({"onDemandCap":{"val":5000}})).await.unwrap_err();
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 429);
+    poll(full.clone()).await.unwrap();
+    let limit = json!({"error":{"code":"usage_pool_exhausted","resets_in_seconds":3600}});
+    h.reply("at-g", Reply::Json(429, vec![], limit.to_string()));
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 429);
+    poll(full).await.unwrap();
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 429);
+    poll(json!({"prepaidBalance":{"val":"1550"}})).await.unwrap();
+    assert_eq!(mode("account").await.unwrap().status(), 200);
+    assert_eq!(grok(&h, "s").send().await.unwrap().status(), 200);
+    h.add(Provider::Grok, "spare").await;
+    let routed = || async {
+        grok(&h, "s")
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(routed().await["token"], "at-g");
+    assert_eq!(mode("pool").await.unwrap().status(), 200);
+    assert_eq!(routed().await["token"], "at-spare");
+}
+
+#[tokio::test]
 async fn grok_usage_polls_and_refreshes_against_xai() {
     let h = Harness::new().await;
     let id = h.add(Provider::Grok, "g").await;

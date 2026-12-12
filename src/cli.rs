@@ -82,11 +82,12 @@ pub enum Command {
         account: String,
     },
     #[command(
-        about = "Choose when a Codex account can spend usage credits",
-        long_about = "Choose when a Codex account can spend usage credits.\n\n\
+        about = "Choose when a Codex or Grok account can spend usage credits",
+        long_about = "Choose when a Codex or Grok account can spend usage credits.\n\n\
                       off (default) skips the account at its limit. pool allows credits when no other \
                       account can take the request. account allows credits at this account's limit, \
-                      even if others have quota. Automatic reload in ChatGPT can charge you."
+                      even if others have quota. Auto-reload in ChatGPT or Auto Top-up in Grok can charge you. \
+                      Third-party Grok models can use credit even before the limit."
     )]
     Credits {
         #[arg(help = "Account ID, as shown by `conflux status`")]
@@ -94,10 +95,10 @@ pub enum Command {
         mode: CreditMode,
     },
     #[command(
-        about = "Allow or forbid a Claude account's paid extra usage",
-        long_about = "Allow or forbid a Claude account's paid extra usage.\n\n\
+        about = "Choose whether Claude can use extra usage after the pool limit",
+        long_about = "Choose whether Claude can use extra usage after the pool limit.\n\n\
                       It is off by default. When on, conflux uses extra usage only when no other \
-                      account has room."
+                      account has room. Claude controls billing. Fast mode can spend credits before the limit."
     )]
     Overage {
         #[arg(help = "Account ID, as shown by `conflux status`")]
@@ -1017,11 +1018,35 @@ fn print_status(v: &Value) -> Result<()> {
         if let Some(mode) = a["credit_mode"].as_str() {
             let balance = a["usage"]["credits"]["balance"].as_f64();
             if mode != "off" || balance.is_some_and(|b| b > 0.0) {
-                let amount = balance.map_or_else(|| "balance unavailable".into(), |b| format!("{b} left"));
+                let amount = match balance {
+                    Some(b) if a["provider"] == "grok" => format!("USD {b:.2} prepaid"),
+                    Some(b) => format!("{b} left"),
+                    None => "balance unavailable".into(),
+                };
                 status.push(format!("credits {mode} ({amount})"));
             }
-        } else if a["allow_overage"] == true {
-            status.push("overage allowed".into());
+        } else if a["provider"] == "claude" {
+            let extra = &a["usage"]["extra_usage"];
+            let state = extra["enabled"].as_bool();
+            let allowed = a["allow_overage"] == true;
+            if allowed || state == Some(true) || extra["spent"].is_string() {
+                let label = state.map_or("unknown", |on| if on { "on" } else { "off" });
+                status.push(format!("Claude credits {label}"));
+                if let Some(spent) = extra["spent"].as_str() {
+                    status.push(format!("{spent} spent"));
+                }
+                if let Some(cap) = extra["monthly_limit"].as_str() {
+                    status.push(format!("{cap} monthly cap"));
+                }
+                status.push(
+                    if allowed {
+                        "try after pool limit"
+                    } else {
+                        "skip at plan limit"
+                    }
+                    .into(),
+                );
+            }
         }
         if status.is_empty() {
             status.push("ok".into());

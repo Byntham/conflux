@@ -110,6 +110,9 @@ fn to_the_minute(mut usage: Snapshot) -> Snapshot {
     if let Some(c) = &mut usage.credits {
         c.checked_at = truncate(c.checked_at);
     }
+    if let Some(x) = &mut usage.extra_usage {
+        x.checked_at = truncate(x.checked_at);
+    }
     usage
 }
 
@@ -124,7 +127,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         plan: c.plan,
         enabled: s.enabled,
         allow_overage: usage.allows_overage(e.provider, &s),
-        credit_mode: (e.provider == Provider::Codex).then_some(s.credit_mode),
+        credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
         needs_login: e.needs_login(),
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
@@ -490,16 +493,16 @@ pub async fn update_account(
     Json(patch): Json<SettingsPatch>,
 ) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
-    if patch.credit_mode.is_some() && e.provider != Provider::Codex {
+    if patch.credit_mode.is_some() && !e.provider.has_credit_balance() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "only Codex accounts support usage credits".into(),
+            "use conflux credits only for Codex and Grok accounts".into(),
         ));
     }
-    if patch.allow_overage.is_some() && e.provider == Provider::Codex {
+    if patch.allow_overage.is_some() && e.provider != Provider::Claude {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "use credit_mode for Codex accounts".into(),
+            "only Claude supports overage. Use conflux credits for Codex and Grok".into(),
         ));
     }
     e.update_settings(|s| {

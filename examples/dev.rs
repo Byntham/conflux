@@ -122,7 +122,12 @@ impl Pretend {
                     long_resets: now + chrono::Duration::days(s.days_to_long_reset),
                     exhausted: false,
                     banked_resets: u64::from(s.provider == Provider::Codex),
-                    credits: if s.name == "dev-d" { 12500 } else { 0 },
+                    credits: match s.name {
+                        "dev-a" => 3766,
+                        "dev-d" => 12500,
+                        "dev-e" => 1446,
+                        _ => 0,
+                    },
                 };
                 (s.name.to_string(), quota)
             })
@@ -149,7 +154,7 @@ impl Pretend {
         Some((name, quota))
     }
 
-    fn codex_turn(&self, name: &str) -> Option<Quota> {
+    fn credit_turn(&self, name: &str) -> Option<Quota> {
         let mut quotas = self.quotas.lock().unwrap();
         let q = quotas.get_mut(name)?;
         if q.exhausted {
@@ -214,7 +219,7 @@ fn claude_limit_headers(q: &Quota) -> Vec<(&'static str, String)> {
             q.long_resets.timestamp().to_string(),
         ),
     ];
-    if q.exhausted {
+    if q.exhausted && q.credits == 0 {
         headers.push(("anthropic-ratelimit-unified-status", "rejected".into()));
         headers.push(("anthropic-ratelimit-unified-5h-status", "rejected".into()));
     }
@@ -226,7 +231,7 @@ async fn claude_messages(State(pretend): State<Arc<Pretend>>, headers: HeaderMap
         return unknown_account();
     };
     let limits = claude_limit_headers(&quota);
-    if quota.exhausted {
+    if pretend.credit_turn(&name).is_none() {
         println!("provider: {name} refused a Claude request, out of quota");
         return json_reply(
             StatusCode::TOO_MANY_REQUESTS,
@@ -276,6 +281,11 @@ async fn claude_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -
         StatusCode::OK,
         vec![],
         json!({
+            "extra_usage": if quota.credits > 0 {
+                json!({"is_enabled":true, "currency":"USD", "used_credits":5000-quota.credits, "monthly_limit":5000})
+            } else {
+                json!({"is_enabled":false})
+            },
             "five_hour": {"utilization": quota.short_used(), "resets_at": quota.short_resets.to_rfc3339()},
             "seven_day": {"utilization": quota.long_pct, "resets_at": quota.long_resets.to_rfc3339()},
             "limits": [{
@@ -375,7 +385,7 @@ fn codex_out_of_quota(q: &Quota) -> Value {
 async fn codex_socket(pretend: Arc<Pretend>, name: String, mut socket: WebSocket) {
     while let Some(Ok(message)) = socket.recv().await {
         let Message::Text(_) = message else { continue };
-        let Some(quota) = pretend.codex_turn(&name) else {
+        let Some(quota) = pretend.credit_turn(&name) else {
             let quota = pretend.quotas.lock().unwrap()[&name].clone();
             println!("provider: {name} refused a Codex turn over WebSocket, out of quota");
             let mut refusal = codex_out_of_quota(&quota);
@@ -407,7 +417,7 @@ async fn codex_responses(
     match upgrade {
         Ok(upgrade) => upgrade.on_upgrade(move |socket| codex_socket(pretend, name, socket)),
         Err(_) => {
-            let Some(quota) = pretend.codex_turn(&name) else {
+            let Some(quota) = pretend.credit_turn(&name) else {
                 return json_reply(StatusCode::TOO_MANY_REQUESTS, vec![], codex_out_of_quota(&quota));
             };
             println!("provider: {name} answered a Codex turn over HTTP");
@@ -427,6 +437,7 @@ async fn grok_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) -> 
         vec![],
         json!({"config": {
             "currentPeriod": {"start": start.to_rfc3339(), "end": quota.long_resets.to_rfc3339()},
+            "prepaidBalance": {"val": quota.credits},
             "creditUsagePercent": used
         }}),
     )
@@ -468,7 +479,7 @@ async fn grok_responses(State(pretend): State<Arc<Pretend>>, headers: HeaderMap)
     let Some((name, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    if quota.exhausted {
+    if pretend.credit_turn(&name).is_none() {
         println!("provider: {name} refused a Grok request, out of quota");
         return json_reply(StatusCode::TOO_MANY_REQUESTS, vec![], codex_out_of_quota(&quota));
     }

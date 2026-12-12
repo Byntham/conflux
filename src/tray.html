@@ -403,7 +403,7 @@ const sameState = (a, b) => a.kind === b.kind && a.until === b.until && a.count 
 function quotaFull(account, now) {
   const updated = time(account.usage.updated_at);
   const fresh = updated != null && now - updated < 30 * 60 * 1000;
-  if (account.allow_overage || (!fresh && account.provider !== "codex")) return false;
+  if (account.allow_overage || (!fresh && account.provider !== "codex" && account.provider !== "grok")) return false;
   return account.usage.overage_in_use || account.usage.windows.some(w => {
     const resets = time(w.resets_at);
     return w.model_scope == null && w.used_pct >= 100 && (resets == null ? fresh : resets > now);

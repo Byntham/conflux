@@ -164,9 +164,10 @@ pub async fn data(
         for account in &mut accounts {
             account.email = None;
             account.usage.credits = None;
-            if account.credit_mode.take().is_some() {
-                account.allow_overage = false;
-            }
+            account.usage.extra_usage = None;
+            account.usage.overage_in_use = false;
+            account.credit_mode = None;
+            account.allow_overage = false;
         }
         let own = match &caller {
             Caller::Peer(identity) => identity.name.clone(),

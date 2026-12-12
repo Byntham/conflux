@@ -19,6 +19,10 @@ pub enum Provider {
 }
 
 impl Provider {
+    pub fn has_credit_balance(self) -> bool {
+        matches!(self, Self::Codex | Self::Grok)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
