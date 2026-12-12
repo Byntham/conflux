@@ -586,7 +586,7 @@ async fn a_node_refuses_to_become_the_hub_it_cannot_safely_be() {
             conflux::fsutil::ensure_private_dir(&new_paths.accounts_dir()).unwrap();
             std::fs::write(new_paths.accounts_dir().join("mine.json"), "{}").unwrap();
         }
-        let node = Node::named(
+        let mut node = Node::named(
             "node-one".into(),
             "127.0.0.1".into(),
             h.port,
@@ -600,6 +600,7 @@ async fn a_node_refuses_to_become_the_hub_it_cannot_safely_be() {
             },
             hub_run_by(hub_user),
         );
+        Arc::get_mut(&mut node).unwrap().updater = update::Updater::new(&h.app.ep.releases);
         tokio::spawn(node.clone().run_control());
         eventually(|| h.app.machines.list().into_iter().find(|m| m.online)).await;
         assert_eq!(start_move(&h, "node-one", true).await.status(), 200);

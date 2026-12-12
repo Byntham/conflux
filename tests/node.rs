@@ -28,10 +28,10 @@ struct NodeHarness {
 }
 
 async fn start_node(hub_port: u16) -> NodeHarness {
-    start_node_on(hub_port, Arc::new(|_: &[&str]| None)).await
+    start_node_on(hub_port, Arc::new(|_: &[&str]| None), "").await
 }
 
-async fn start_node_on(hub_port: u16, tailscale: Tailscale) -> NodeHarness {
+async fn start_node_on(hub_port: u16, tailscale: Tailscale, releases: &str) -> NodeHarness {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -41,7 +41,7 @@ async fn start_node_on(hub_port: u16, tailscale: Tailscale) -> NodeHarness {
         grok_config: dir.path().join("grok/config.toml"),
         muse_settings: dir.path().join("muse/settings.json"),
     };
-    let node = Node::named(
+    let mut node = Node::named(
         "node-one".into(),
         "127.0.0.1".into(),
         hub_port,
@@ -50,6 +50,7 @@ async fn start_node_on(hub_port: u16, tailscale: Tailscale) -> NodeHarness {
         clients.clone(),
         tailscale,
     );
+    Arc::get_mut(&mut node).unwrap().updater = conflux::update::Updater::new(releases);
     let routes = node.routes();
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     NodeHarness {
@@ -532,8 +533,21 @@ async fn nodes_follow_a_hub_move_at_once() {
     let tagged = Tailnet::new();
     *tagged.status.lock().unwrap() = json!({ "Self": { "UserID": 1, "Tags": ["tag:server"] } });
     *tagged.caller.lock().unwrap() = whois(1, &[]);
-    let before = start_node_on(hub.port, tagged.fake()).await;
+    *hub.fake.release.lock().unwrap() = Some((conflux::update::CURRENT.into(), "unused".into()));
+    let before = start_node_on(hub.port, tagged.fake(), &hub.app.ep.releases).await;
     connect(&hub, &before).await;
+    eventually(|| before.node.updater.latest()).await;
+    *hub.fake.release.lock().unwrap() = Some(("9.9.9".into(), "unused".into()));
+    let post = |path: &str| before.http.post(format!("{}/conflux/api/update{path}", before.base));
+    let checked: Value = post("/check")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(checked["latest_version"], "9.9.9", "{checked}");
     let status: Value = before
         .http
         .get(format!("{}/conflux/node", before.base))
@@ -544,22 +558,23 @@ async fn nodes_follow_a_hub_move_at_once() {
         .await
         .unwrap();
     assert_eq!(status["guest"], true);
-    before
-        .http
-        .post(format!("{}/conflux/api/update", before.base))
+    let updates = &status["guest_updates"];
+    assert_eq!(updates["latest_version"], "9.9.9");
+    let machines = updates["machines"].as_array().unwrap();
+    assert_eq!(machines.len(), 1);
+    assert_eq!(machines[0]["hostname"], "node-one");
+    assert_eq!(machines[0]["guest"], true);
+    assert_eq!(machines[0]["outdated"], true);
+    let asked: Value = post("")
         .json(&json!({ "machines": ["someone-else"] }))
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert!(
-        !hub.fake
-            .hits
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(path, _)| path.starts_with("/releases")),
-        "a guest updates itself instead of asking the hub"
-    );
+    assert_eq!(asked["skipped"][0]["reason"], "unknown machine");
+    assert!(hub.app.updater.latest().is_none());
     assert!(hub.app.machines.send("node-one", machines::set_routing(true)));
     assert!(
         hub.app
@@ -679,7 +694,7 @@ async fn only_tailnet_redirects_are_followed() {
     let tailnet = Tailnet::new();
     *tailnet.status.lock().unwrap() =
         json!({ "Self": { "UserID": 1, "TailscaleIPs": ["100.64.0.8", "fd7a:115c:a1e0::8"] } });
-    let n = start_node_on(hub.port, tailnet.fake()).await;
+    let n = start_node_on(hub.port, tailnet.fake(), &hub.app.ep.releases).await;
     let paths = Paths::under(n.dir.path());
     Config {
         role: Role::Node,
@@ -1096,7 +1111,7 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
 
     let hub_owner = Tailnet::new();
     *hub_owner.caller.lock().unwrap() = whois(2, &[]);
-    let n = start_node_on(hub.port, hub_owner.fake()).await;
+    let n = start_node_on(hub.port, hub_owner.fake(), &hub.app.ep.releases).await;
     Config {
         role: Role::Node,
         ask: Some("first".into()),

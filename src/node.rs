@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
 use crate::access::{self, Verdict};
 use crate::api::UpdateRequest;
-use crate::config::{Config, Endpoints, Paths};
+use crate::config::{Config, Endpoints, Paths, Role};
 use crate::lifecycle::{InFlight, Lifecycle};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{Caller, TailnetSelf, Tailscale};
@@ -182,6 +182,7 @@ impl Node {
             .route("/conflux/node/report", post(report_now))
             .route("/conflux/node/ask", post(ask_again))
             .route("/conflux/api/update", post(update))
+            .route("/conflux/api/update/check", post(check_update))
             .fallback(forward)
             .layer(axum::middleware::from_fn_with_state(self.clone(), guard))
             .with_state(self.clone())
@@ -372,7 +373,7 @@ impl Node {
         true
     }
 
-    async fn control_session(self: &Arc<Self>) -> Result<()> {
+    async fn control_session(self: &Arc<Self>, checks: &mut tokio::task::JoinSet<()>) -> Result<()> {
         let url = format!("{}/conflux/control", self.hub_base("ws"));
         let (mut hub, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
             .await
@@ -387,6 +388,11 @@ impl Node {
             caller => !caller.is_owner(),
         };
         self.guest.store(guest, Ordering::SeqCst);
+        if guest && checks.is_empty() {
+            checks.spawn(self.updater.clone().run_checks());
+        } else if !guest {
+            checks.shutdown().await;
+        }
         hub.send(self.report()).await?;
         *self.hub_link.lock().unwrap() = HubLink {
             connected: true,
@@ -426,9 +432,10 @@ impl Node {
     }
 
     pub async fn run_control(self: Arc<Self>) {
+        let mut checks = tokio::task::JoinSet::new();
         let mut wait = RECONNECT_MIN;
         while !self.lifecycle.is_draining() {
-            let ended = self.control_session().await;
+            let ended = self.control_session(&mut checks).await;
             let was_connected = {
                 let mut link = self.hub_link.lock().unwrap();
                 if let Err(e) = ended {
@@ -466,6 +473,7 @@ async fn dashboard_redirect(State(node): State<Arc<Node>>, uri: http::Uri) -> Re
 }
 
 async fn node_status(State(node): State<Arc<Node>>) -> Json<Value> {
+    let guest = node.is_guest();
     Json(json!({
         "role": "node",
         "hostname": node.hostname,
@@ -474,7 +482,8 @@ async fn node_status(State(node): State<Arc<Node>>) -> Json<Value> {
         "version": update::CURRENT,
         "pid": std::process::id(),
         "hub_link": node.hub_link.lock().unwrap().clone(),
-        "guest": node.is_guest(),
+        "guest": guest,
+        "guest_updates": guest.then(|| link::local_updates(&node.updater, &node.hostname, Role::Node)),
         "access": node.access.lock().unwrap().clone(),
         "update": node.updater.status(),
     }))
@@ -502,6 +511,14 @@ async fn ask_again(State(node): State<Arc<Node>>) -> Response {
     }
     node.report_requested.notify_one();
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn check_update(State(node): State<Arc<Node>>, req: Request) -> Response {
+    if node.is_guest() {
+        crate::api::check_release(&node.updater).await.into_response()
+    } else {
+        forward(State(node), req).await
+    }
 }
 
 async fn update(State(node): State<Arc<Node>>, req: Request) -> Response {

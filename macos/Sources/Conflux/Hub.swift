@@ -12,7 +12,7 @@ struct Dashboard: Decodable {
     let machines: [Machine]
 }
 
-struct WaitingStatus: Decodable {
+struct LocalUpdates: Decodable {
     let latestVersion: String?
     let machines: [Machine]
 }
@@ -107,6 +107,7 @@ struct NodeInfo: Decodable {
     let hubLink: Link
     let guest: Bool?
     let access: Access?
+    let guestUpdates: LocalUpdates?
 
     var notApproved: Bool {
         access.map { $0.state != "approved" } ?? false

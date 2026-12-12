@@ -520,7 +520,7 @@ struct Actions: View {
         VStack(alignment: .leading, spacing: 0) {
             let showsDashboard = [.ready, .hubUnreachable].contains(model.phase)
             let showsRestart = model.local.serviceInstalled && model.phase != .notRunning
-            let showsUpdateCheck = [.ready, .waiting].contains(model.phase) && model.node?.guest != true
+            let showsUpdateCheck = [.ready, .waiting].contains(model.phase)
             if showsDashboard {
                 MenuRow(title: "Open dashboard", action: model.openDashboard)
                 if model.node?.guest != true {
