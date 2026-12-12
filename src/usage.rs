@@ -9,7 +9,7 @@ use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountEntry, Provider, Receipt, RefreshState, Store};
+use crate::accounts::{AccountEntry, CreditMode, Provider, Receipt, RefreshState, Settings, Store};
 use crate::config::Endpoints;
 use crate::fsutil;
 
@@ -34,12 +34,49 @@ pub struct Window {
     pub model_scope: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Credits {
+    pub balance: f64,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl Credits {
+    fn from_json(v: &Value, now: DateTime<Utc>) -> Option<Self> {
+        let balance = &v["balance"];
+        Self::read(
+            v["has_credits"].as_bool(),
+            v["unlimited"].as_bool(),
+            balance.as_f64().or_else(|| balance.as_str()?.parse().ok()),
+            now,
+        )
+    }
+
+    fn read(
+        has_credits: Option<bool>,
+        unlimited: Option<bool>,
+        balance: Option<f64>,
+        now: DateTime<Utc>,
+    ) -> Option<Self> {
+        let balance = match (has_credits, unlimited) {
+            (Some(false), _) => 0.0,
+            (Some(true), Some(false)) => balance.filter(|v| v.is_finite() && *v >= 0.0)?,
+            _ => return None,
+        };
+        Some(Self {
+            balance,
+            checked_at: now,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub windows: Vec<Window>,
     pub overage_in_use: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reset_credits: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<Credits>,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
@@ -50,6 +87,13 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Snapshot {
+    pub fn allows_overage(&self, provider: Provider, settings: &Settings) -> bool {
+        match provider {
+            Provider::Codex => settings.credit_mode != CreditMode::Off && self.credits.is_some_and(|c| c.balance > 0.0),
+            _ => settings.allow_overage,
+        }
+    }
+
     pub fn is_fresh(&self, now: DateTime<Utc>) -> bool {
         self.updated_at.is_some_and(|t| now - t < STALE_AFTER)
     }
@@ -90,7 +134,7 @@ impl Snapshot {
 
     pub fn exhausted(&self, now: DateTime<Utc>) -> bool {
         self.shared_windows()
-            .any(|w| w.used_pct >= 100.0 && w.resets_at.is_none_or(|r| r > now))
+            .any(|w| w.used_pct >= 100.0 && w.resets_at.map_or_else(|| self.is_fresh(now), |r| r > now))
     }
 }
 
@@ -147,6 +191,22 @@ pub fn apply_claude_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>)
 
 pub fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) -> bool {
     let mut touched = false;
+    let flag = |name| match header(h, name)?.to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    };
+    if h.contains_key("x-codex-credits-has-credits")
+        || h.contains_key("x-codex-credits-balance")
+        || h.contains_key("x-codex-credits-unlimited")
+    {
+        s.credits = Credits::read(
+            flag("x-codex-credits-has-credits"),
+            flag("x-codex-credits-unlimited"),
+            header(h, "x-codex-credits-balance").and_then(|v| v.parse().ok()),
+            now,
+        );
+    }
     for key in ["primary", "secondary"] {
         let Some(used) = header(h, &format!("x-codex-{key}-used-percent")).and_then(|v| v.parse::<f64>().ok()) else {
             continue;
@@ -232,6 +292,7 @@ pub fn parse_codex_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
             });
         }
     }
+    s.credits = Credits::from_json(&v["credits"], now);
     s.reset_credits = v["rate_limit_reset_credits"]["available_count"].as_u64().unwrap_or(0);
     s.updated_at = Some(now);
     s.polled_at = Some(now);
@@ -423,7 +484,9 @@ impl Usage {
     }
 
     pub fn get(&self, id: &str) -> Snapshot {
-        self.snaps.read().unwrap().get(id).cloned().unwrap_or_default()
+        let mut snap = self.snaps.read().unwrap().get(id).cloned().unwrap_or_default();
+        snap.credits = snap.credits.filter(|c| Utc::now() - c.checked_at < STALE_AFTER);
+        snap
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -436,34 +499,47 @@ impl Usage {
         }
     }
 
-    pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
+    fn observe(&self, id: &str, apply: impl FnOnce(&mut Snapshot, DateTime<Utc>) -> bool) {
         let now = Utc::now();
         let mut snaps = self.snaps.write().unwrap();
         let s = snaps.entry(id.to_string()).or_default();
-        let touched = match provider {
-            Provider::Claude => apply_claude_headers(s, h, now),
-            Provider::Codex => apply_codex_headers(s, h, now),
-            Provider::Grok | Provider::Muse => false,
-        };
-        let s = s.clone();
-        drop(snaps);
-        if touched {
+        if apply(s, now) {
+            let s = s.clone();
+            drop(snaps);
             self.record(id, s.shared_windows(), now);
         }
     }
 
-    pub fn observe_muse_event(&self, id: &str, v: &Value) {
-        if v["type"].as_str() != Some("response.subscription_usage") {
-            return;
-        }
-        let now = Utc::now();
-        let mut snaps = self.snaps.write().unwrap();
-        let s = snaps.entry(id.to_string()).or_default();
-        let touched = apply_muse_subscription(s, &v["subscription"], now);
-        let s = s.clone();
-        drop(snaps);
-        if touched {
-            self.record(id, s.shared_windows(), now);
+    pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
+        self.observe(id, |s, now| match provider {
+            Provider::Claude => apply_claude_headers(s, h, now),
+            Provider::Codex => apply_codex_headers(s, h, now),
+            Provider::Grok | Provider::Muse => false,
+        });
+    }
+
+    pub fn observe_event(&self, id: &str, provider: Provider, v: &Value) {
+        match (provider, v["type"].as_str()) {
+            (Provider::Codex, Some("codex.rate_limits")) => {
+                if ["metered_limit_name", "limit_name", "limit_id"]
+                    .iter()
+                    .filter_map(|key| v[*key].as_str().map(str::trim))
+                    .any(|name| !name.is_empty() && !name.eq_ignore_ascii_case("codex"))
+                {
+                    return;
+                }
+                let h = crate::ws::rate_limit_headers(v);
+                self.observe(id, |s, now| {
+                    if let Some(credits) = v.get("credits") {
+                        s.credits = Credits::from_json(credits, now);
+                    }
+                    apply_codex_headers(s, &h, now)
+                });
+            }
+            (Provider::Muse, Some("response.subscription_usage")) => {
+                self.observe(id, |s, now| apply_muse_subscription(s, &v["subscription"], now));
+            }
+            _ => {}
         }
     }
 
@@ -547,6 +623,16 @@ impl Usage {
             anyhow::bail!("the {} usage response has no usage", e.provider.display_name());
         }
         if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
+            if e.provider == Provider::Codex {
+                for w in old
+                    .shared_windows()
+                    .filter(|w| w.used_pct >= 100.0 && w.resets_at.is_some_and(|r| r > now))
+                {
+                    if !snap.windows.iter().any(|new| new.key == w.key) {
+                        snap.windows.push(w.clone());
+                    }
+                }
+            }
             snap.overage_in_use = old.overage_in_use && snap.exhausted(now);
             if body["rate_limit_reset_credits"]["available_count"].is_null() {
                 snap.reset_credits = old.reset_credits;

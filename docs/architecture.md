@@ -83,7 +83,7 @@ Codex WebSocket sessions arrive on the same paths with an `Upgrade` header and g
 
 - Stickiness. A session id stays pinned to its account for an hour after its last request.
 - Ranking. Without a pin, the router prefers accounts with fresh usage data, then the account whose longest usage window resets soonest.
-- Overage. The router picks an account that has used up its usage only if overage is on for it and no other account is free.
+- Claude extra usage and Codex credits in `pool` mode are last resorts. In `account` mode a Codex account with credits stays in normal rotation. See [credit settings](commands.md#conflux-credits-account-offpoolaccount).
 
 The proxy fails over to another account before any response bytes reach the client:
 
@@ -93,7 +93,9 @@ The proxy fails over to another account before any response bytes reach the clie
 
 When no account is left, the client gets the last upstream rejection, or a 429 or 503 from conflux. Once a response starts streaming, there is no failover. For WebSockets, failover happens only during the handshake. If a quota error arrives mid-session, the hub forwards it and closes the socket.
 
-A cooldown or billing block lifts early when a usage reading taken after it shows room again.
+When a Codex window is full, the hub checks credit eligibility after the WebSocket handshake and before each new turn. If another account should take over, the hub closes the socket so the client can reconnect. The hub reads balances from usage polls, response headers and `codex.rate_limits` events on both transports. Window updates alone do not refresh a balance.
+
+A cooldown or billing block lifts early when a usage reading taken after it shows room again. A Codex usage limit cooldown can also end early if credit use is on and the balance increases.
 
 ## Usage and token refresh
 

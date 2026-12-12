@@ -725,7 +725,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             header_str(resp.headers(), "content-type"),
         );
         let mut tap = ResponseTap::new(scanner, provider, record, app.requests.clone());
-        if provider == Provider::Muse {
+        if matches!(provider, Provider::Codex | Provider::Muse) {
             tap = tap.watching_quota(app.usage.clone(), account.id.clone());
         }
         return stream_response(resp, tap);

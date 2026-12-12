@@ -76,7 +76,7 @@ fn frame_route(frame: &[u8]) -> FrameRoute {
             .map(str::to_string)
     };
     FrameRoute {
-        creates: f.kind.as_deref() == Some("response.create"),
+        creates: matches!(f.kind.as_deref(), Some("response.create" | "response.append")),
         model: field(&f.model, "model"),
         cache_key: field(&f.prompt_cache_key, "prompt_cache_key"),
     }
@@ -270,7 +270,16 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         }
         let sent_generation = account.credentials().generation;
         match connect(&app, &account, &headers, &url).await {
-            Ok(ws) => break (ws, account),
+            Ok(ws) => {
+                if app.usage.get(&account.id).exhausted(Utc::now()) {
+                    match app.router.pick_preferring(&route, &tried, Some(&account.id)) {
+                        Ok(next) if next.id != account.id => continue,
+                        Err(why) => return close_with(&mut client, no_account_frame(why)).await,
+                        _ => {}
+                    }
+                }
+                break (ws, account);
+            }
             Err(ConnectError::Rejected { status: 401, body, .. }) => {
                 let token_renewed = refreshed.insert(account.id.clone())
                     && app.refresher.refresh_rejected(&account, sent_generation).await == RefreshResult::Refreshed;
@@ -388,6 +397,19 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                         && header_session.is_none()
                     {
                         route.session = Some(key);
+                    }
+                    if next.creates && app.usage.get(&account.id).exhausted(Utc::now()) {
+                        match app.router.pick_preferring(&route, &HashSet::new(), Some(&account.id)) {
+                            Ok(next) if next.id == account.id => {}
+                            result => {
+                                if let Err(why) = result {
+                                    let _ = client.send(ClientMsg::Text(no_account_frame(why).into())).await;
+                                }
+                                let _ = client.send(ClientMsg::Close(None)).await;
+                                let _ = up_tx.send(UpstreamMsg::Close(None)).await;
+                                break;
+                            }
+                        }
                     }
                 }
                 if up_tx.send(to_upstream(msg)).await.is_err() || closing {
@@ -521,8 +543,7 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
             false
         }
         Some("codex.rate_limits") => {
-            app.usage
-                .observe_headers(&account.id, Provider::Codex, &rate_limit_headers(&v));
+            app.usage.observe_event(&account.id, Provider::Codex, &v);
             false
         }
         Some("error" | "response.failed") if proxy::is_codex_usage_limit(&v) => {

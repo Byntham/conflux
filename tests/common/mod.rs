@@ -28,6 +28,8 @@ pub enum Reply {
 #[derive(Clone, Copy)]
 pub enum WsScript {
     Normal,
+    CreditBalance,
+    CreditsAtHandshake,
     QuotaMidStream,
     QuotaAfterCreated,
     QuotaFailedAfterCreated,
@@ -150,7 +152,7 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
             .unwrap();
     }
     let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &()).await.unwrap();
-    upgrade.on_upgrade(move |mut socket| async move {
+    let mut response = upgrade.on_upgrade(move |mut socket| async move {
         let mut n = 0;
         while let Some(Ok(msg)) = socket.recv().await {
             let (Message::Text(_) | Message::Binary(_)) = msg else { continue };
@@ -169,6 +171,11 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                 continue;
             }
             let frames = match script {
+                WsScript::CreditBalance => vec![
+                    json!({"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":100}},
+                        "credits":{"has_credits":n == 1, "unlimited":false, "balance":if n == 1 {"5"} else {"0"}}}),
+                    json!({"type":"response.completed"}),
+                ],
                 WsScript::QuotaMidStream => vec![json!({
                     "type": "error", "status": 429,
                     "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
@@ -247,7 +254,15 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                 return;
             }
         }
-    })
+    });
+    if let WsScript::CreditsAtHandshake = script {
+        let h = response.headers_mut();
+        h.insert("x-codex-primary-used-percent", "100".parse().unwrap());
+        h.insert("x-codex-credits-has-credits", "true".parse().unwrap());
+        h.insert("x-codex-credits-unlimited", "false".parse().unwrap());
+        h.insert("x-codex-credits-balance", "5".parse().unwrap());
+    }
+    response
 }
 
 async fn fake_handler(State(fake): State<Arc<Fake>>, req: Request) -> Response {

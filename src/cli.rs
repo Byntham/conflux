@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+use crate::accounts::CreditMode;
 use crate::config::{Config, Endpoints, Paths, Role};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, TailnetSelf};
@@ -79,6 +80,18 @@ pub enum Command {
     Disable {
         #[arg(help = "Account ID, as shown by `conflux status`")]
         account: String,
+    },
+    #[command(
+        about = "Choose when a Codex account can spend usage credits",
+        long_about = "Choose when a Codex account can spend usage credits.\n\n\
+                      off (default) skips the account at its limit. pool allows credits when no other \
+                      account can take the request. account allows credits at this account's limit, \
+                      even if others have quota. Automatic reload in ChatGPT can charge you."
+    )]
+    Credits {
+        #[arg(help = "Account ID, as shown by `conflux status`")]
+        account: String,
+        mode: CreditMode,
     },
     #[command(
         about = "Allow or forbid a Claude account's paid extra usage",
@@ -510,6 +523,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Enable { account } => patch(&daemon, &account, json!({ "enabled": true })).await,
         Command::Disable { account } => patch(&daemon, &account, json!({ "enabled": false })).await,
+        Command::Credits { account, mode } => patch(&daemon, &account, json!({ "credit_mode": mode })).await,
         Command::Overage { account, setting } => {
             patch(
                 &daemon,
@@ -1000,7 +1014,13 @@ fn print_status(v: &Value) -> Result<()> {
                 c["until"].as_str().unwrap_or("")
             ));
         }
-        if a["allow_overage"] == true {
+        if let Some(mode) = a["credit_mode"].as_str() {
+            let balance = a["usage"]["credits"]["balance"].as_f64();
+            if mode != "off" || balance.is_some_and(|b| b > 0.0) {
+                let amount = balance.map_or_else(|| "balance unavailable".into(), |b| format!("{b} left"));
+                status.push(format!("credits {mode} ({amount})"));
+            }
+        } else if a["allow_overage"] == true {
             status.push("overage allowed".into());
         }
         if status.is_empty() {

@@ -8,7 +8,7 @@ Some commands change only the machine you run them on. The account commands send
 
 An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux status` lists them.
 
-- [Accounts](#accounts): `status`, `login`, `usage`, `enable`, `disable`, `overage`, `remove`
+- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
@@ -55,6 +55,18 @@ The browser does not have to be on the hub or on the machine where you run the c
 ### `conflux usage <account>`
 
 Asks the provider for the account's current usage, then prints it in the same table as `status`. Use it when `status` shows old numbers.
+
+### `conflux credits <account> off|pool|account`
+
+Choose **Use credits** in a Codex account's dashboard menu or run this command. The setting applies to everyone using the hub.
+
+- `off` is the default. Skip the account when Conflux sees that either usage window is full.
+- `pool` lets Conflux use credits only when no other Codex account can take the request.
+- `account` keeps the account in normal rotation after it hits its limit, even if another account has quota. Existing sessions can stay on it.
+
+The dashboard and `conflux status` show the remaining balance when it is positive or credit use is on. Run `conflux usage <account>` to refresh it. Conflux only routes past a known limit with a positive balance reported in the last 30 minutes. A zero, unavailable or unlimited balance does not qualify. The setting still applies if you add credits later. If Codex rejects a request at its usage limit, Conflux waits for a higher balance or a quota refill before trying again.
+
+OpenAI decides when to charge credits. Conflux sees usage after requests, so a request can cross the limit before Conflux knows. Turn off automatic reload in ChatGPT to avoid buying more credits. Banked resets are separate.
 
 ### `conflux reset <account>`
 

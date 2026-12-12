@@ -1,1 +1,2 @@
 .githooks/** text eol=lf
+src/dashboard.html text eol=lf

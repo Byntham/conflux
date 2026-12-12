@@ -86,9 +86,14 @@ struct Quota {
     long_resets: DateTime<Utc>,
     exhausted: bool,
     banked_resets: u64,
+    credits: u64,
 }
 
 impl Quota {
+    fn codex_credits(&self) -> Value {
+        json!({"has_credits": self.credits > 0, "unlimited": false, "balance": self.credits.to_string()})
+    }
+
     fn short_used(&self) -> f64 {
         if self.exhausted { 100.0 } else { self.short_pct }
     }
@@ -117,6 +122,7 @@ impl Pretend {
                     long_resets: now + chrono::Duration::days(s.days_to_long_reset),
                     exhausted: false,
                     banked_resets: u64::from(s.provider == Provider::Codex),
+                    credits: if s.name == "dev-d" { 12500 } else { 0 },
                 };
                 (s.name.to_string(), quota)
             })
@@ -141,6 +147,15 @@ impl Pretend {
             .to_string();
         let quota = self.quotas.lock().unwrap().get(&name)?.clone();
         Some((name, quota))
+    }
+
+    fn codex_turn(&self, name: &str) -> Option<Quota> {
+        let mut quotas = self.quotas.lock().unwrap();
+        let q = quotas.get_mut(name)?;
+        if q.exhausted {
+            q.credits = q.credits.checked_sub(1)?;
+        }
+        Some(q.clone())
     }
 
     fn next_turn(&self) -> u64 {
@@ -289,7 +304,7 @@ async fn codex_usage(State(pretend): State<Arc<Pretend>>, headers: HeaderMap) ->
                 "reset_at": quota.long_resets.timestamp(),
                 "limit_window_seconds": LONG_WINDOW_SECS
             }
-        }, "rate_limit_reset_credits": {"available_count": quota.banked_resets}}),
+        }, "credits": quota.codex_credits(), "rate_limit_reset_credits": {"available_count": quota.banked_resets}}),
     )
 }
 
@@ -329,7 +344,7 @@ fn codex_events(name: &str, turn: u64, q: &Quota) -> Vec<Value> {
             "type": "message", "id": format!("msg_dev_{turn}"), "role": "assistant", "status": "completed",
             "content": [{"type": "output_text", "text": reply_text(name), "annotations": []}]
         }}),
-        json!({"type": "codex.rate_limits", "rate_limits": {
+        json!({"type": "codex.rate_limits", "credits": q.codex_credits(), "rate_limits": {
             "primary": {
                 "used_percent": q.short_used(),
                 "window_minutes": SHORT_WINDOW_SECS / 60,
@@ -360,16 +375,14 @@ fn codex_out_of_quota(q: &Quota) -> Value {
 async fn codex_socket(pretend: Arc<Pretend>, name: String, mut socket: WebSocket) {
     while let Some(Ok(message)) = socket.recv().await {
         let Message::Text(_) = message else { continue };
-        let Some(quota) = pretend.quotas.lock().unwrap().get(&name).cloned() else {
-            return;
-        };
-        if quota.exhausted {
+        let Some(quota) = pretend.codex_turn(&name) else {
+            let quota = pretend.quotas.lock().unwrap()[&name].clone();
             println!("provider: {name} refused a Codex turn over WebSocket, out of quota");
             let mut refusal = codex_out_of_quota(&quota);
             refusal["type"] = "error".into();
             let _ = socket.send(Message::Text(refusal.to_string().into())).await;
             return;
-        }
+        };
         println!("provider: {name} answered a Codex turn over WebSocket");
         for event in codex_events(&name, pretend.next_turn(), &quota) {
             if socket.send(Message::Text(event.to_string().into())).await.is_err() {
@@ -387,13 +400,16 @@ async fn codex_responses(
     let Some((name, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    if quota.exhausted {
+    if quota.exhausted && quota.credits == 0 {
         println!("provider: {name} refused a Codex request, out of quota");
         return json_reply(StatusCode::TOO_MANY_REQUESTS, vec![], codex_out_of_quota(&quota));
     }
     match upgrade {
         Ok(upgrade) => upgrade.on_upgrade(move |socket| codex_socket(pretend, name, socket)),
         Err(_) => {
+            let Some(quota) = pretend.codex_turn(&name) else {
+                return json_reply(StatusCode::TOO_MANY_REQUESTS, vec![], codex_out_of_quota(&quota));
+            };
             println!("provider: {name} answered a Codex turn over HTTP");
             event_stream(vec![], &codex_events(&name, pretend.next_turn(), &quota))
         }

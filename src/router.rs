@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::accounts::{AccountEntry, Provider, Store};
+use crate::accounts::{AccountEntry, CreditMode, Provider, Store};
 use crate::usage::{Snapshot, Usage};
 
 const PIN_TTL: chrono::Duration = chrono::Duration::hours(1);
@@ -35,10 +35,19 @@ pub struct Cooldown {
     pub reason: String,
     #[serde(default = "Utc::now")]
     at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits_at_limit: Option<f64>,
 }
 
 impl Cooldown {
-    fn lifted_by(&self, snap: &Snapshot, now: DateTime<Utc>) -> bool {
+    fn lifted_by(&self, snap: &Snapshot, now: DateTime<Utc>, overage: bool) -> bool {
+        if overage
+            && let (Some(before), Some(credits)) = (self.credits_at_limit, snap.credits)
+            && credits.checked_at > self.at
+            && credits.balance > before
+        {
+            return true;
+        }
         let scope_has_room = match self.scope.strip_prefix(MODEL_SCOPE) {
             Some(model) => {
                 snap.polled_at.is_some_and(|t| t > self.at)
@@ -115,6 +124,15 @@ impl Router {
     }
 
     pub fn pick(&self, req: &RouteRequest, tried: &HashSet<String>) -> Result<Arc<AccountEntry>, NoAccount> {
+        self.pick_preferring(req, tried, None)
+    }
+
+    pub fn pick_preferring(
+        &self,
+        req: &RouteRequest,
+        tried: &HashSet<String>,
+        current: Option<&str>,
+    ) -> Result<Arc<AccountEntry>, NoAccount> {
         let now = Utc::now();
         let model = req.model.as_deref();
         let mut st = self.state.lock().unwrap();
@@ -129,7 +147,8 @@ impl Router {
             if req.provider != e.provider {
                 continue;
             }
-            if e.credentials().generation == 0 || !e.settings().enabled || e.needs_login().is_some() {
+            let settings = e.settings();
+            if e.credentials().generation == 0 || !settings.enabled || e.needs_login().is_some() {
                 continue;
             }
             any_configured = true;
@@ -140,9 +159,10 @@ impl Router {
                 }
                 st.billing_blocked.remove(&e.id);
             }
+            let overage = snap.allows_overage(e.provider, &settings);
             if let Some(cds) = st.cooldowns.get_mut(&e.id) {
                 cds.retain(|_, c| {
-                    let lifted = c.until > now && c.lifted_by(&snap, now);
+                    let lifted = c.until > now && c.lifted_by(&snap, now, overage);
                     if lifted {
                         tracing::info!(account = %e.id, scope = %c.scope, reason = %c.reason, until = %c.until, "usage shows room again; cooldown lifted");
                     }
@@ -150,8 +170,8 @@ impl Router {
                 });
             }
             let fresh = snap.is_fresh(now);
-            let exhausted = fresh && snap.exhausted(now);
-            let windows = if exhausted && !e.settings().allow_overage {
+            let exhausted = (fresh || e.provider == Provider::Codex) && snap.exhausted(now);
+            let windows = if exhausted && !overage {
                 snap.shared_windows()
                     .filter(|w| w.used_pct >= 100.0)
                     .map(|w| w.resets_at)
@@ -172,10 +192,13 @@ impl Router {
                 continue;
             }
             if exhausted || (fresh && snap.overage_in_use) {
-                if e.settings().allow_overage {
-                    overage_pool.push(e);
+                if !overage {
+                    continue;
                 }
-                continue;
+                if e.provider != Provider::Codex || settings.credit_mode == CreditMode::Pool {
+                    overage_pool.push(e);
+                    continue;
+                }
             }
             eligible.push(e);
         }
@@ -194,10 +217,10 @@ impl Router {
         let find = |id: &str| eligible.iter().find(|e| e.id == id).cloned();
         let pin_key = req.session.as_ref().map(|s| format!("{}:{s}", req.provider.as_str()));
 
-        let chosen = pin_key
-            .as_ref()
-            .and_then(|k| st.pins.get(k))
-            .and_then(|(a, _)| find(a))
+        let pinned = pin_key.as_ref().and_then(|k| st.pins.get(k));
+        let chosen = current
+            .and_then(find)
+            .or_else(|| pinned.and_then(|(a, _)| find(a)))
             .unwrap_or_else(|| {
                 let far = DateTime::<Utc>::MAX_UTC;
                 let mut ranked: Vec<_> = eligible
@@ -260,6 +283,8 @@ impl Router {
                     until,
                     reason: reason.to_string(),
                     at: now,
+                    credits_at_limit: (scope == ACCOUNT_SCOPE && reason == "Codex usage limit")
+                        .then(|| self.usage.get(account).credits.map_or(0.0, |c| c.balance)),
                 },
             );
         }
@@ -287,14 +312,21 @@ impl Router {
 
     pub fn cooldowns(&self, account: &str) -> Vec<Cooldown> {
         let snap = self.usage.get(account);
+        let overage = self
+            .store
+            .get(account)
+            .is_some_and(|e| snap.allows_overage(e.provider, &e.settings()));
         let now = Utc::now();
         let st = self.state.lock().unwrap();
         st.cooldowns
             .get(account)
             .map(|m| {
                 m.values()
-                    .filter(|c| c.until > now && !c.lifted_by(&snap, now))
-                    .cloned()
+                    .filter(|c| c.until > now && !c.lifted_by(&snap, now, overage))
+                    .map(|c| Cooldown {
+                        credits_at_limit: None,
+                        ..c.clone()
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -361,6 +393,7 @@ mod tests {
             ],
             overage_in_use: false,
             reset_credits: 0,
+            credits: None,
             updated_at: Some(now),
             polled_at: Some(now),
         }

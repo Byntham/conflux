@@ -391,7 +391,7 @@ fn is_interesting(line: &[u8]) -> bool {
     fn has(line: &[u8], needle: &[u8]) -> bool {
         line.windows(needle.len()).any(|w| w == needle)
     }
-    has(line, b"usage")
+    has(line, b"usage") || has(line, b"codex.rate_limits")
 }
 
 impl BodyScanner {
@@ -537,7 +537,7 @@ impl ResponseTap {
             self.log.set_usage(record.id, self.usage);
         }
         if let Some((usage, account)) = &self.quota {
-            usage.observe_muse_event(account, &v);
+            usage.observe_event(account, self.provider, &v);
         }
     }
 

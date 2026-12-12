@@ -402,10 +402,11 @@ const sameState = (a, b) => a.kind === b.kind && a.until === b.until && a.count 
 
 function quotaFull(account, now) {
   const updated = time(account.usage.updated_at);
-  if (account.allow_overage || updated == null || now - updated >= 30 * 60 * 1000) return false;
+  const fresh = updated != null && now - updated < 30 * 60 * 1000;
+  if (account.allow_overage || (!fresh && account.provider !== "codex")) return false;
   return account.usage.overage_in_use || account.usage.windows.some(w => {
     const resets = time(w.resets_at);
-    return w.model_scope == null && w.used_pct >= 100 && (resets == null || resets > now);
+    return w.model_scope == null && w.used_pct >= 100 && (resets == null ? fresh : resets > now);
   });
 }
 

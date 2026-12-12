@@ -69,12 +69,23 @@ pub struct Credentials {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum CreditMode {
+    #[default]
+    Off,
+    Pool,
+    Account,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     #[serde(default = "yes")]
     pub enabled: bool,
     #[serde(default)]
     pub allow_overage: bool,
+    #[serde(default)]
+    pub credit_mode: CreditMode,
 }
 
 fn yes() -> bool {
@@ -86,6 +97,7 @@ impl Default for Settings {
         Self {
             enabled: true,
             allow_overage: false,
+            credit_mode: CreditMode::Off,
         }
     }
 }

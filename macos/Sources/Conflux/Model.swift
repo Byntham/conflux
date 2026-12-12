@@ -54,11 +54,10 @@ extension Account {
     }
 
     func quotaFull(now: Date) -> Bool {
-        guard !allowOverage, let updated = usage.updatedAt, now.timeIntervalSince(updated) < 30 * 60 else {
-            return false
-        }
+        let fresh = usage.updatedAt.map { now.timeIntervalSince($0) < 30 * 60 } ?? false
+        if allowOverage || (!fresh && provider != "codex") { return false }
         return usage.overageInUse || usage.windows.contains { window in
-            window.modelScope == nil && window.usedPct >= 100 && (window.resetsAt.map { $0 > now } ?? true)
+            window.modelScope == nil && window.usedPct >= 100 && (window.resetsAt.map { $0 > now } ?? fresh)
         }
     }
 
