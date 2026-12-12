@@ -83,7 +83,7 @@ Codex WebSocket sessions arrive on the same paths with an `Upgrade` header and g
 
 - Stickiness. A session id stays pinned to its account for an hour after its last request.
 - Ranking. Without a pin, the router prefers accounts with fresh usage data, then the account whose longest usage window resets soonest.
-- Claude extra usage and Codex credits in `pool` mode are last resorts. In `account` mode a Codex account with credits stays in normal rotation. See [credit settings](commands.md#conflux-credits-account-offpoolaccount).
+- Claude extra usage is a last resort. Codex and Grok accounts with prepaid credits are last resorts in `pool` mode and stay in normal rotation in `account` mode. See [credit settings](commands.md#conflux-credits-account-offpoolaccount).
 
 The proxy fails over to another account before any response bytes reach the client:
 

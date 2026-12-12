@@ -170,7 +170,7 @@ impl Router {
                 });
             }
             let fresh = snap.is_fresh(now);
-            let exhausted = (fresh || e.provider == Provider::Codex) && snap.exhausted(now);
+            let exhausted = (fresh || e.provider.has_credit_balance()) && snap.exhausted(now);
             let windows = if exhausted && !overage {
                 snap.shared_windows()
                     .filter(|w| w.used_pct >= 100.0)
@@ -195,7 +195,7 @@ impl Router {
                 if !overage {
                     continue;
                 }
-                if e.provider != Provider::Codex || settings.credit_mode == CreditMode::Pool {
+                if !e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool {
                     overage_pool.push(e);
                     continue;
                 }
@@ -283,8 +283,9 @@ impl Router {
                     until,
                     reason: reason.to_string(),
                     at: now,
-                    credits_at_limit: (scope == ACCOUNT_SCOPE && reason == "Codex usage limit")
-                        .then(|| self.usage.get(account).credits.map_or(0.0, |c| c.balance)),
+                    credits_at_limit: (scope == ACCOUNT_SCOPE
+                        && matches!(reason, "Codex usage limit" | "Grok usage limit"))
+                    .then(|| self.usage.get(account).credits.map_or(0.0, |c| c.balance)),
                 },
             );
         }
@@ -394,6 +395,7 @@ mod tests {
             overage_in_use: false,
             reset_credits: 0,
             credits: None,
+            extra_usage: None,
             updated_at: Some(now),
             polled_at: Some(now),
         }

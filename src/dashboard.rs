@@ -164,6 +164,7 @@ pub async fn data(
         for account in &mut accounts {
             account.email = None;
             account.usage.credits = None;
+            account.usage.extra_usage = None;
             if account.credit_mode.take().is_some() {
                 account.allow_overage = false;
             }

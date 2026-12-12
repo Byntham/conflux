@@ -922,7 +922,7 @@ function accountCooldown(a) {
 function quotaExhausted(a) {
   const now = Date.now();
   const fresh = a.usage.updated_at && now - new Date(a.usage.updated_at) < STALE_USAGE_MS;
-  if (a.allow_overage || (!fresh && a.provider !== "codex")) return false;
+  if (a.allow_overage || (!fresh && a.provider !== "codex" && a.provider !== "grok")) return false;
   return a.usage.overage_in_use || a.usage.windows.some((w) => !w.model_scope && w.used_pct >= 100 && (w.resets_at ? new Date(w.resets_at) > now : fresh));
 }
 
@@ -985,7 +985,9 @@ const creditModes = { off: "Off", pool: "When the pool is exhausted", account: "
 
 function creditBalance(a) {
   const n = a.usage.credits?.balance;
-  return n == null ? "Credit balance unavailable" : `${n.toLocaleString()} credit${n === 1 ? "" : "s"} left`;
+  if (n == null) return "Credit balance unavailable";
+  if (a.provider === "grok") return `USD ${n.toFixed(2)} prepaid`;
+  return `${n.toLocaleString()} credit${n === 1 ? "" : "s"} left`;
 }
 
 function renderNotes(a) {
@@ -993,6 +995,13 @@ function renderNotes(a) {
   if (a.usage.overage_in_use) notes.push('<span class="note">Using extra usage</span>');
   for (const c of a.cooldowns) {
     if (c.scope !== "account") notes.push(`<span class="note" title="${masked(c.reason)}">${esc(c.scope.replace("model:", ""))} cooling ${esc(until(c.until))}</span>`);
+  }
+  const x = a.usage.extra_usage;
+  if (x?.enabled || x?.spent || (a.provider === "claude" && a.allow_overage)) {
+    const state = !x ? "unknown" : x.enabled ? "on" : "off";
+    const spend = x?.spent ? ` · ${esc(x.spent)} spent` : "";
+    const cap = x?.monthly_limit ? ` · ${esc(x.monthly_limit)} monthly cap` : "";
+    notes.push(`<span class="note quiet">Claude credits ${state}${spend}${cap} · ${a.allow_overage ? "Use after pool limit" : "Skip at plan limit"}</span>`);
   }
   if (a.credit_mode && (a.usage.credits?.balance > 0 || a.credit_mode !== "off")) {
     const when = { off: "Spending off", pool: "Use after pool limit", account: "Use after account limit" };
@@ -2633,7 +2642,7 @@ function closeMenu() {
 function accountMenu(a) {
   const id = esc(a.id);
   const overage = a.provider === "claude"
-    ? `<button role="menuitem" data-act="overage" data-id="${id}" data-on="${!a.allow_overage}">${a.allow_overage ? "Block extra usage" : "Allow extra usage"}</button>`
+    ? `<button role="menuitem" data-act="overage" data-id="${id}" data-on="${!a.allow_overage}">${a.allow_overage ? "Skip at plan limit" : "Allow extra usage after pool limit"}<span class="menu-sub">Claude controls billing. Fast mode can use credits at any time.</span></button>`
     : "";
   const usage = a.needs_login
     ? `<button role="menuitem" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button><hr>`
@@ -2725,13 +2734,13 @@ function chooseCredits(id, path) {
   if (!a) return;
   const details = {
     off: "Skip this account at its usage limit.",
-    pool: "Use credits only when no other Codex account can take the request.",
+    pool: `Use credits only when no other ${providerName(a.provider)} account can take the request.`,
     account: "Keep using this account even if others have quota."
   };
   const choices = Object.entries(creditModes).map(([mode, label]) =>
     `<label class="credit-choice"><input type="radio" name="credits" value="${mode}" ${mode === a.credit_mode ? "checked" : ""}><span><strong>${label}</strong><br><span class="muted small">${details[mode]}</span></span></label>`).join("");
-  openModal(`<h2>Use Codex credits</h2><p>${masked(a.email || id)} · ${creditBalance(a)}</p>
-    ${choices}<p class="small">Automatic reload in ChatGPT can charge you for more credits. Turn it off there to spend only your current balance.</p>
+  openModal(`<h2>Use ${providerName(a.provider)} credits</h2><p>${masked(a.email || id)} · ${creditBalance(a)}</p>
+    ${choices}<p class="small">${a.provider === "grok" ? "Third-party models can spend credits even before the limit. Turn off Auto Top-up in Grok to avoid new charges." : "Automatic reload in ChatGPT can charge you for more credits. Turn it off there to spend only your current balance."}</p>
     <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="save-credits">Save</button></div>`);
   $("save-credits").onclick = async (ev) => {
     ev.currentTarget.disabled = true;

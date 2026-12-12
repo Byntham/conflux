@@ -34,7 +34,8 @@ STATUS is `ok`, or one or more of these:
 - `needs login (...)`. The token stopped working. Run `conflux login` for that provider again.
 - `billing blocked (...)`. The provider refused the account for a billing reason.
 - `cooling <scope> until <time>`. The account hit a limit, and conflux skips it until that time. The scope is `account` for the whole account, or `model:<name>` for one model.
-- `overage allowed`. You turned on paid extra usage with `conflux overage`.
+- `Claude credits on`. Anthropic has enabled usage credits. The account also shows when Conflux can route past a known limit. See [Claude extra usage](#conflux-overage-account-onoff).
+- `credits pool`. Conflux can use this account's credits after the pool runs out. See [credit settings](#conflux-credits-account-offpoolaccount).
 
 A Codex account with banked resets also shows how many, such as `ok, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
 
@@ -58,15 +59,18 @@ Asks the provider for the account's current usage, then prints it in the same ta
 
 ### `conflux credits <account> off|pool|account`
 
-Choose **Use credits** in a Codex account's dashboard menu or run this command. The setting applies to everyone using the hub.
+Choose **Use credits** in a Codex or Grok account's dashboard menu or run this command. The setting applies to everyone using the hub.
 
 - `off` is the default. Skip the account when Conflux sees that either usage window is full.
-- `pool` lets Conflux use credits only when no other Codex account can take the request.
+- `pool` lets Conflux use credits only when no other account for that provider can take the request.
 - `account` keeps the account in normal rotation after it hits its limit, even if another account has quota. Existing sessions can stay on it.
 
-The dashboard and `conflux status` show the remaining balance when it is positive or credit use is on. Run `conflux usage <account>` to refresh it. Conflux only routes past a known limit with a positive balance reported in the last 30 minutes. A zero, unavailable or unlimited balance does not qualify. The setting still applies if you add credits later. If Codex rejects a request at its usage limit, Conflux waits for a higher balance or a quota refill before trying again.
+The dashboard and `conflux status` show the remaining balance when it is positive or credit use is on. Run `conflux usage <account>` to refresh it. Conflux only routes past a known limit with a positive balance reported in the last 30 minutes. A zero, unavailable or unlimited balance does not qualify. The setting still applies if you add credits later. If the provider rejects a request at its usage limit, Conflux waits for a higher balance or a quota refill before trying again.
 
-OpenAI decides when to charge credits. Conflux sees usage after requests, so a request can cross the limit before Conflux knows. Turn off automatic reload in ChatGPT to avoid buying more credits. Banked resets are separate.
+Providers decide when to charge credits. Conflux sees usage after requests, so a request can cross the limit before Conflux knows.
+
+- Codex reports a credit count. Turn off automatic reload in ChatGPT to avoid buying more credits. Banked resets are separate.
+- Grok reports prepaid credit in USD. Its weekly percentage shows included usage. A legacy on-demand budget alone never qualifies. Grok enforces any additional spending cap. Third-party models can spend credits from the first request, even with routing set to `off`. Turn off Auto Top-up in Grok to avoid new purchases.
 
 ### `conflux reset <account>`
 
@@ -80,9 +84,11 @@ Codex refills the windows within about 30 seconds of the reset, so `status` can 
 
 ### `conflux overage <account> on|off`
 
-Allows or forbids a Claude account's paid extra usage. It is off by default.
+Conflux skips a Claude account at its known plan limit by default. Turn on **Allow extra usage after pool limit** in the account menu or run `conflux overage <account> on` to try it when no other Claude account can take the request. The setting applies to everyone using the hub.
 
-When it is on, conflux still prefers every account that has room. It uses this account's extra usage only when no other account can take the request.
+The dashboard and `conflux status` show whether Claude allows credits, how much you spent this billing period and the monthly cap when available. Claude's usage report does not include the remaining prepaid balance. Run `conflux usage <account>` to refresh the figures. They expire after 30 minutes.
+
+This setting only affects routing. Enable credits in Claude's usage settings to spend them, or disable them there to prevent charges. Fast mode and some models can spend credits even with plan quota left. A request can also cross the limit before Conflux sees it.
 
 ### `conflux remove <account>`
 

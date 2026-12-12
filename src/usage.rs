@@ -41,6 +41,19 @@ pub struct Credits {
 }
 
 impl Credits {
+    fn grok(wallet: &Value, now: DateTime<Utc>) -> Option<Self> {
+        let cents = if wallet.as_object()?.is_empty() {
+            0
+        } else {
+            let val = &wallet["val"];
+            val.as_i64().or_else(|| val.as_str()?.parse().ok())?
+        };
+        (0..=9_007_199_254_740_991).contains(&cents).then_some(Self {
+            balance: cents as f64 / 100.0,
+            checked_at: now,
+        })
+    }
+
     fn from_json(v: &Value, now: DateTime<Utc>) -> Option<Self> {
         let balance = &v["balance"];
         Self::read(
@@ -69,6 +82,43 @@ impl Credits {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExtraUsage {
+    pub enabled: bool,
+    pub spent: Option<String>,
+    pub monthly_limit: Option<String>,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl ExtraUsage {
+    fn claude(v: &Value, now: DateTime<Utc>) -> Option<Self> {
+        let enabled = v["is_enabled"].as_bool()?;
+        let currency = v["currency"].as_str().unwrap_or("USD").to_ascii_uppercase();
+        let amount = |field: &str| {
+            let minor = v[field].as_f64().filter(|n| *n >= 0.0)?;
+            let decimals = match &v["decimal_places"] {
+                Value::Null => match currency.as_str() {
+                    "USD" | "EUR" | "GBP" | "CAD" | "AUD" | "INR" => 2,
+                    "JPY" | "KRW" => 0,
+                    _ => return None,
+                },
+                n => n.as_u64().filter(|n| *n <= 6)? as usize,
+            };
+            if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+                return None;
+            }
+            let value = minor / 10f64.powi(decimals as i32);
+            Some(format!("{currency} {value:.decimals$}"))
+        };
+        Some(Self {
+            enabled,
+            spent: amount("used_credits"),
+            monthly_limit: amount("monthly_limit"),
+            checked_at: now,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub windows: Vec<Window>,
@@ -77,6 +127,8 @@ pub struct Snapshot {
     pub reset_credits: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<Credits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_usage: Option<ExtraUsage>,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub polled_at: Option<DateTime<Utc>>,
@@ -89,8 +141,11 @@ fn is_zero(n: &u64) -> bool {
 impl Snapshot {
     pub fn allows_overage(&self, provider: Provider, settings: &Settings) -> bool {
         match provider {
-            Provider::Codex => settings.credit_mode != CreditMode::Off && self.credits.is_some_and(|c| c.balance > 0.0),
-            _ => settings.allow_overage,
+            Provider::Codex | Provider::Grok => {
+                settings.credit_mode != CreditMode::Off && self.credits.is_some_and(|c| c.balance > 0.0)
+            }
+            Provider::Claude => settings.allow_overage,
+            Provider::Muse => false,
         }
     }
 
@@ -254,6 +309,7 @@ pub fn parse_claude_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
             });
         }
     }
+    s.extra_usage = ExtraUsage::claude(&v["extra_usage"], now);
     if let Some(limits) = v["limits"].as_array() {
         for l in limits {
             if l["kind"].as_str() != Some("weekly_scoped") {
@@ -302,6 +358,7 @@ pub fn parse_codex_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
 pub fn parse_grok_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
     let mut s = Snapshot::default();
     let c = &v["config"];
+    s.credits = Credits::grok(&c["prepaidBalance"], now);
     if let Some(u) = c["creditUsagePercent"].as_f64() {
         let period = &c["currentPeriod"];
         let start = period["start"].as_str().and_then(parse_reset);
@@ -485,7 +542,9 @@ impl Usage {
 
     pub fn get(&self, id: &str) -> Snapshot {
         let mut snap = self.snaps.read().unwrap().get(id).cloned().unwrap_or_default();
-        snap.credits = snap.credits.filter(|c| Utc::now() - c.checked_at < STALE_AFTER);
+        let now = Utc::now();
+        snap.credits = snap.credits.filter(|c| now - c.checked_at < STALE_AFTER);
+        snap.extra_usage = snap.extra_usage.filter(|x| now - x.checked_at < STALE_AFTER);
         snap
     }
 
@@ -619,6 +678,11 @@ impl Usage {
             let slot = snaps.entry(e.id.clone()).or_default();
             if slot.windows.is_empty() {
                 *slot = snap;
+            } else if e.provider == Provider::Grok {
+                slot.credits = snap.credits;
+            }
+            if slot.credits.is_some() {
+                return Ok(());
             }
             anyhow::bail!("the {} usage response has no usage", e.provider.display_name());
         }
