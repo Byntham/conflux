@@ -2491,8 +2491,16 @@ function refresh() {
   return pass.done;
 }
 
+const topLayer = () => ($("modal").open ? $("modal") : document.body);
+
+function placeToast() {
+  const host = topLayer();
+  if ($("toast").parentElement !== host) host.append($("toast"));
+}
+
 function toast(message, bad = false, busy = false) {
   const box = $("toast");
+  placeToast();
   box.className = bad ? "bad" : busy ? "spin" : "";
   box.innerHTML = `${icon(bad ? "alert" : busy ? "refresh" : "check")}<span>${masked(message)}</span>`;
   box.hidden = false;
@@ -2529,6 +2537,7 @@ function showView() {
 function openModal(html) {
   $("modal-body").innerHTML = html;
   if (!$("modal").open) $("modal").showModal();
+  placeToast();
 }
 
 function closeModal() {
@@ -2839,19 +2848,23 @@ async function accountAction(button) {
 
 function copyText(text) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const focused = document.activeElement;
   const area = document.createElement("textarea");
   area.value = text;
-  document.body.appendChild(area);
+  area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  topLayer().append(area);
   area.select();
-  document.execCommand("copy");
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch {}
   area.remove();
-  return Promise.resolve();
+  focused?.focus({ preventScroll: true });
+  return copied ? Promise.resolve() : Promise.reject(new Error("Could not copy to the clipboard."));
 }
 
 $("find-machines").onclick = (ev) => findMachines(ev.currentTarget);
 $("install-copy").onclick = () => copyText(latest.add_machine[installKey]).then(() => toast("Copied"), showError);
 $("customize-copy").onclick = () => copyText(customizePrompt(latest.hub)).then(() => toast("Copied"), showError);
-$("modal").addEventListener("close", () => clearInterval(loginTimer));
+$("modal").addEventListener("close", () => { clearInterval(loginTimer); placeToast(); });
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {
   const view = currentView();
