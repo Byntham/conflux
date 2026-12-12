@@ -567,6 +567,132 @@ async fn dot_segments_cannot_leave_the_provider_path() {
 }
 
 #[tokio::test]
+async fn codex_credits_require_both_permission_and_a_balance() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    let account = format!("{}/conflux/api/accounts/{id}", h.base);
+    let set_mode = |mode: &str| h.http.patch(&account).json(&json!({"credit_mode": mode})).send();
+    let request = || {
+        h.http
+            .post(format!("{}/v1/responses", h.base))
+            .header("user-agent", "codex_cli_rs/0.200.0")
+            .json(&json!({}))
+            .send()
+    };
+    let usage = json!({
+        "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": Utc::now().timestamp()+3600}},
+        "credits": {"has_credits":true, "unlimited":false, "balance":"61.50"}
+    });
+    h.reply("at-c", Reply::Json(200, vec![], usage.to_string()));
+    let view: serde_json::Value = h
+        .http
+        .post(format!("{account}/usage"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(view["usage"]["credits"]["balance"], 61.5);
+    assert_eq!(request().await.unwrap().status(), 429);
+    assert_eq!(set_mode("pool").await.unwrap().status(), 200);
+    h.reply(
+        "at-c",
+        Reply::Json(
+            200,
+            vec![
+                ("x-codex-credits-has-credits", "true".into()),
+                ("x-codex-credits-unlimited", "false".into()),
+                ("x-codex-credits-balance", "50".into()),
+            ],
+            "{}".into(),
+        ),
+    );
+    assert_eq!(request().await.unwrap().status(), 200);
+    let view: serde_json::Value = h
+        .http
+        .get(format!("{}/conflux/api/status", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let view = &view["accounts"][0];
+    assert_eq!(view["usage"]["credits"]["balance"], 50.0);
+    let saved = h.app.usage.export();
+    let mut stale = saved.clone();
+    stale["snaps"][&id]["credits"]["checked_at"] = json!(Utc::now() - chrono::Duration::hours(1));
+    h.app.usage.import(&stale);
+    assert_eq!(request().await.unwrap().status(), 429);
+    h.app.usage.import(&saved);
+    h.add(Provider::Codex, "d").await;
+    let response: serde_json::Value = request().await.unwrap().json().await.unwrap();
+    assert_eq!(response["token"], "at-d");
+    assert_eq!(set_mode("account").await.unwrap().status(), 200);
+    let other = json!({"type":"codex.rate_limits","metered_limit_name":"","limit_name":"other","rate_limits":{"primary":{"used_percent":10}}});
+    let event = json!({"type":"codex.rate_limits","credits":null});
+    h.reply(
+        "at-c",
+        Reply::Raw(
+            vec![("content-type", "text/event-stream".into())],
+            format!("data: {other}\n\ndata: {event}\n\n").into_bytes(),
+        ),
+    );
+    assert!(
+        request()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("codex.rate_limits")
+    );
+    assert!(h.app.usage.get(&id).credits.is_none());
+    let response: serde_json::Value = request().await.unwrap().json().await.unwrap();
+    assert_eq!(response["token"], "at-d");
+}
+
+#[tokio::test]
+async fn codex_quota_rejection_waits_for_a_top_up_or_a_refill() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    let e = h.app.store.get(&id).unwrap();
+    e.update_settings(|s| s.credit_mode = conflux::accounts::CreditMode::Account)
+        .unwrap();
+    let poll = |balance: &str, limits: serde_json::Value| {
+        let usage = json!({"credits":{"has_credits":true,"unlimited":false,"balance":balance},"rate_limit":limits});
+        h.reply("at-c", Reply::Json(200, vec![], usage.to_string()));
+        h.app.usage.poll(&e)
+    };
+    let request = || {
+        h.http
+            .post(format!("{}/v1/responses", h.base))
+            .header("user-agent", "codex_cli_rs/0.200.0")
+            .json(&json!({}))
+            .send()
+    };
+    let full = json!({"primary_window":{"used_percent":100}});
+    poll("5", full.clone()).await.unwrap();
+    let limit = json!({"error":{"type":"usage_limit_reached","resets_in_seconds":3600}});
+    h.reply("at-c", Reply::Json(429, vec![], limit.to_string()));
+    assert_eq!(request().await.unwrap().status(), 429);
+    poll("5", full.clone()).await.unwrap();
+    assert_eq!(request().await.unwrap().status(), 429);
+    poll("10", full).await.unwrap();
+    assert_eq!(request().await.unwrap().status(), 200);
+    poll("0", json!({"secondary_window":{"used_percent":20}}))
+        .await
+        .unwrap();
+    assert_eq!(
+        request().await.unwrap().status(),
+        200,
+        "a missing window with no reset must not block forever"
+    );
+}
+
+#[tokio::test]
 async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     let h = Harness::new().await;
     let id = h.add(Provider::Codex, "c").await;

@@ -184,6 +184,43 @@ async fn keeps_a_client_websocket_beta() {
 }
 
 #[tokio::test]
+async fn open_socket_stops_before_spending_unapproved_or_depleted_credits() {
+    for (mode, turns) in [("off", 1), ("account", 2), ("pool", 1)] {
+        let h = Harness::new().await;
+        let id = h.add(Provider::Codex, "c").await;
+        h.http
+            .patch(format!("{}/conflux/api/accounts/{id}", h.base))
+            .json(&json!({"credit_mode":mode}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        h.ws_script("at-c", WsScript::CreditBalance);
+        let mut ws = open(&h, &[]).await.unwrap();
+        for _ in 0..turns {
+            ws.send(create("gpt-6.1-sol")).await.unwrap();
+            assert_eq!(next_json(&mut ws).await.unwrap()["type"], "codex.rate_limits");
+            assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.completed");
+        }
+        if mode == "pool" {
+            h.add(Provider::Codex, "d").await;
+            ws.send(create("gpt-6.1-sol")).await.unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap();
+            assert!(matches!(frame, Some(Ok(Message::Close(_)))));
+        } else {
+            let next = if mode == "off" {
+                Message::Text(json!({"type":"response.append","input":[]}).to_string().into())
+            } else {
+                create("gpt-6.1-sol")
+            };
+            ws.send(next).await.unwrap();
+            assert_eq!(next_json(&mut ws).await.unwrap()["status"], 429);
+        }
+    }
+}
+
+#[tokio::test]
 async fn handshake_quota_rejection_fails_over() {
     let h = Harness::new().await;
     let a = h.add(Provider::Codex, "a").await;
@@ -200,6 +237,32 @@ async fn handshake_quota_rejection_fails_over() {
     next_json(&mut ws).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
     assert_eq!(h.app.router.cooldowns(first_id).len(), 1);
+
+    let h = Harness::new().await;
+    let a = h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let (first, first_id, second) = if a < b {
+        ("at-a", a, "at-b")
+    } else {
+        ("at-b", b, "at-a")
+    };
+    h.app
+        .store
+        .get(&first_id)
+        .unwrap()
+        .update_settings(|s| s.credit_mode = conflux::accounts::CreditMode::Pool)
+        .unwrap();
+    h.ws_script(first, WsScript::CreditsAtHandshake);
+    h.ws_script(second, WsScript::RejectHandshake429(600));
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
+    assert_eq!(h.hits_for(second), 1, "try included quota before credits");
+    assert_eq!(
+        h.hits_for(first),
+        2,
+        "retry with credits after the other handshake fails"
+    );
 
     for (secs_a, secs_b) in [(600, 3600), (3600, 600)] {
         let h = Harness::new().await;

@@ -11,7 +11,7 @@ use chrono::{DurationRound, TimeDelta};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountEntry, Provider, RefreshState};
+use crate::accounts::{AccountEntry, CreditMode, Provider, RefreshState};
 use crate::app::App;
 use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
@@ -93,6 +93,8 @@ pub struct AccountView {
     pub plan: Option<String>,
     pub enabled: bool,
     pub allow_overage: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_mode: Option<CreditMode>,
     pub needs_login: Option<String>,
     pub refresh: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
@@ -103,22 +105,26 @@ pub struct AccountView {
 }
 
 fn to_the_minute(mut usage: Snapshot) -> Snapshot {
-    usage.updated_at = usage
-        .updated_at
-        .map(|at| at.duration_trunc(TimeDelta::minutes(1)).unwrap_or(at));
+    let truncate = |at: chrono::DateTime<chrono::Utc>| at.duration_trunc(TimeDelta::minutes(1)).unwrap_or(at);
+    usage.updated_at = usage.updated_at.map(truncate);
+    if let Some(c) = &mut usage.credits {
+        c.checked_at = truncate(c.checked_at);
+    }
     usage
 }
 
 pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
     let c = e.credentials();
     let s = e.settings();
+    let usage = app.usage.get(&e.id);
     AccountView {
         id: e.id.clone(),
         provider: e.provider.to_string(),
         email: c.email,
         plan: c.plan,
         enabled: s.enabled,
-        allow_overage: s.allow_overage,
+        allow_overage: usage.allows_overage(e.provider, &s),
+        credit_mode: (e.provider == Provider::Codex).then_some(s.credit_mode),
         needs_login: e.needs_login(),
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
@@ -129,7 +135,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         expires_at: c.grant.expires_at,
         billing_blocked: app.router.billing_blocked(&e.id),
         cooldowns: app.router.cooldowns(&e.id),
-        usage: to_the_minute(app.usage.get(&e.id)),
+        usage: to_the_minute(usage),
         cache_hit: None,
     }
 }
@@ -475,6 +481,7 @@ fn account(app: &App, id: &str) -> ApiResult<Arc<AccountEntry>> {
 pub struct SettingsPatch {
     enabled: Option<bool>,
     allow_overage: Option<bool>,
+    credit_mode: Option<CreditMode>,
 }
 
 pub async fn update_account(
@@ -483,7 +490,22 @@ pub async fn update_account(
     Json(patch): Json<SettingsPatch>,
 ) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
+    if patch.credit_mode.is_some() && e.provider != Provider::Codex {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only Codex accounts support usage credits".into(),
+        ));
+    }
+    if patch.allow_overage.is_some() && e.provider == Provider::Codex {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "use credit_mode for Codex accounts".into(),
+        ));
+    }
     e.update_settings(|s| {
+        if let Some(mode) = patch.credit_mode {
+            s.credit_mode = mode;
+        }
         if let Some(v) = patch.enabled {
             s.enabled = v;
         }

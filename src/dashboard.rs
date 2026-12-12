@@ -163,6 +163,10 @@ pub async fn data(
         state = json!({ "state": state["state"] });
         for account in &mut accounts {
             account.email = None;
+            account.usage.credits = None;
+            if account.credit_mode.take().is_some() {
+                account.allow_overage = false;
+            }
         }
         let own = match &caller {
             Caller::Peer(identity) => identity.name.clone(),
