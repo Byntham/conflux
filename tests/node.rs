@@ -818,7 +818,16 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     let account = hub.add(Provider::Claude, "a").await;
     let usage = json!({"extra_usage":{"is_enabled":true,"used_credits":1234,"monthly_limit":5000,"currency":"EUR"}});
     hub.reply("at-a", common::Reply::Json(200, vec![], usage.to_string()));
-    hub.app.usage.poll(&hub.app.store.get(&account).unwrap()).await.unwrap();
+    let entry = hub.app.store.get(&account).unwrap();
+    entry.update_settings(|s| s.allow_overage = true).unwrap();
+    hub.app.usage.poll(&entry).await.unwrap();
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "anthropic-ratelimit-unified-representative-claim",
+        "overage".parse().unwrap(),
+    );
+    headers.insert("anthropic-ratelimit-unified-overage-status", "allowed".parse().unwrap());
+    hub.app.usage.observe_headers(&account, Provider::Claude, &headers);
     hub.app.updater.set_latest(Some("9.9.9".into()));
     let report = |name: &str| json!({ "hostname": name, "version": "0.1.0" });
     let _owner_box = open_control(&hub, report("owner-box")).await.unwrap();
@@ -875,6 +884,8 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert_eq!(dashboard["accounts"][0]["id"], account);
     assert_eq!(dashboard["accounts"][0]["email"], Value::Null);
     assert!(dashboard["accounts"][0]["usage"]["extra_usage"].is_null());
+    assert_eq!(dashboard["accounts"][0]["allow_overage"], false);
+    assert_eq!(dashboard["accounts"][0]["usage"]["overage_in_use"], false);
     let rows: Vec<_> = dashboard["machines"]
         .as_array()
         .unwrap()
@@ -930,7 +941,8 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     let extra = &dashboard["accounts"][0]["usage"]["extra_usage"];
     assert_eq!(extra["spent"], "EUR 12.34");
     assert_eq!(extra["monthly_limit"], "EUR 50.00");
-    assert_eq!(dashboard["accounts"][0]["allow_overage"], false);
+    assert_eq!(dashboard["accounts"][0]["allow_overage"], true);
+    assert_eq!(dashboard["accounts"][0]["usage"]["overage_in_use"], true);
     assert_eq!(dashboard["machines"].as_array().unwrap().len(), 4);
     let requests = || ask(&hub, Method::GET, "/conflux/api/dashboard/requests", Value::Null);
     assert_eq!(requests().await.0, 200);

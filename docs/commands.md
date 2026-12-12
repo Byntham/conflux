@@ -86,7 +86,7 @@ Codex refills the windows within about 30 seconds of the reset, so `status` can 
 
 Conflux skips a Claude account at its known plan limit by default. Turn on **Allow extra usage after pool limit** in the account menu or run `conflux overage <account> on` to try it when no other Claude account can take the request. The setting applies to everyone using the hub.
 
-The dashboard and `conflux status` show whether Claude allows credits, how much you spent this billing period and the monthly cap when available. Claude's usage report does not include the remaining prepaid balance. Run `conflux usage <account>` to refresh the figures. They expire after 30 minutes.
+The dashboard and `conflux status` show whether Claude allows credits, how much you spent this billing period and the monthly cap when available. Conflux hides amounts when Claude omits the currency. Claude's usage report does not include the remaining prepaid balance. Run `conflux usage <account>` to refresh the figures. They expire after 30 minutes.
 
 This setting only affects routing. Enable credits in Claude's usage settings to spend them, or disable them there to prevent charges. Fast mode and some models can spend credits even with plan quota left. A request can also cross the limit before Conflux sees it.
 

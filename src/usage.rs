@@ -93,9 +93,9 @@ pub struct ExtraUsage {
 impl ExtraUsage {
     fn claude(v: &Value, now: DateTime<Utc>) -> Option<Self> {
         let enabled = v["is_enabled"].as_bool()?;
-        let currency = v["currency"].as_str().unwrap_or("USD").to_ascii_uppercase();
         let amount = |field: &str| {
             let minor = v[field].as_f64().filter(|n| *n >= 0.0)?;
+            let currency = v["currency"].as_str()?.to_ascii_uppercase();
             let decimals = match &v["decimal_places"] {
                 Value::Null => match currency.as_str() {
                     "USD" | "EUR" | "GBP" | "CAD" | "AUD" | "INR" => 2,
@@ -112,7 +112,11 @@ impl ExtraUsage {
         };
         Some(Self {
             enabled,
-            spent: amount("used_credits"),
+            spent: if !enabled && v["used_credits"].as_f64() == Some(0.0) {
+                None
+            } else {
+                amount("used_credits")
+            },
             monthly_limit: amount("monthly_limit"),
             checked_at: now,
         })
@@ -908,6 +912,10 @@ mod tests {
         let s = parse_claude_usage(&c, now);
         assert_eq!(s.windows.len(), 3);
         assert_eq!(s.shared_windows().count(), 2);
+
+        let no_currency = json!({"extra_usage": {"is_enabled":true,"used_credits": 1250, "monthly_limit": null}});
+        let extra = parse_claude_usage(&no_currency, now).extra_usage.unwrap();
+        assert!(extra.enabled && extra.spent.is_none() && extra.monthly_limit.is_none());
 
         let x = serde_json::json!({"rate_limit": {
             "primary_window": {"used_percent": 5, "reset_at": 1900000000, "limit_window_seconds": 18000},

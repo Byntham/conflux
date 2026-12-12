@@ -1001,10 +1001,10 @@ function renderNotes(a) {
     const state = !x ? "unknown" : x.enabled ? "on" : "off";
     const spend = x?.spent ? ` · ${esc(x.spent)} spent` : "";
     const cap = x?.monthly_limit ? ` · ${esc(x.monthly_limit)} monthly cap` : "";
-    notes.push(`<span class="note quiet">Claude credits ${state}${spend}${cap} · ${a.allow_overage ? "Use after pool limit" : "Skip at plan limit"}</span>`);
+    notes.push(`<span class="note quiet">Claude credits ${state}${spend}${cap} · ${a.allow_overage ? "Try after pool limit" : "Skip at plan limit"}</span>`);
   }
   if (a.credit_mode && (a.usage.credits?.balance > 0 || a.credit_mode !== "off")) {
-    const when = { off: "Spending off", pool: "Use after pool limit", account: "Use after account limit" };
+    const when = { off: "Skip at plan limit", pool: "Use after pool limit", account: "Use after account limit" };
     notes.push(`<span class="note quiet">${creditBalance(a)} · ${when[a.credit_mode]}</span>`);
   }
   if (a.usage.reset_credits) notes.push(`<span class="note quiet">${resetsBanked(a)}</span>`);

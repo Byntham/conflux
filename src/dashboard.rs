@@ -165,9 +165,9 @@ pub async fn data(
             account.email = None;
             account.usage.credits = None;
             account.usage.extra_usage = None;
-            if account.credit_mode.take().is_some() {
-                account.allow_overage = false;
-            }
+            account.usage.overage_in_use = false;
+            account.credit_mode = None;
+            account.allow_overage = false;
         }
         let own = match &caller {
             Caller::Peer(identity) => identity.name.clone(),

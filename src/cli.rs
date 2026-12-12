@@ -1040,7 +1040,7 @@ fn print_status(v: &Value) -> Result<()> {
                 }
                 status.push(
                     if allowed {
-                        "use after pool limit"
+                        "try after pool limit"
                     } else {
                         "skip at plan limit"
                     }
