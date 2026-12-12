@@ -2495,7 +2495,8 @@ const topLayer = () => ($("modal").open ? $("modal") : document.body);
 
 function toast(message, bad = false, busy = false) {
   const box = $("toast");
-  topLayer().append(box);
+  const host = topLayer();
+  if (box.parentElement !== host) host.append(box);
   box.className = bad ? "bad" : busy ? "spin" : "";
   box.innerHTML = `${icon(bad ? "alert" : busy ? "refresh" : "check")}<span>${masked(message)}</span>`;
   box.hidden = false;
@@ -2842,19 +2843,22 @@ async function accountAction(button) {
 
 function copyText(text) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const focused = document.activeElement;
   const area = document.createElement("textarea");
   area.value = text;
   topLayer().append(area);
   area.select();
-  const copied = document.execCommand("copy");
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch {}
   area.remove();
+  focused?.focus({ preventScroll: true });
   return copied ? Promise.resolve() : Promise.reject(new Error("Could not copy. Select the text and copy it by hand."));
 }
 
 $("find-machines").onclick = (ev) => findMachines(ev.currentTarget);
 $("install-copy").onclick = () => copyText(latest.add_machine[installKey]).then(() => toast("Copied"), showError);
 $("customize-copy").onclick = () => copyText(customizePrompt(latest.hub)).then(() => toast("Copied"), showError);
-$("modal").addEventListener("close", () => clearInterval(loginTimer));
+$("modal").addEventListener("close", () => { clearInterval(loginTimer); document.body.append($("toast")); });
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {
   const view = currentView();
