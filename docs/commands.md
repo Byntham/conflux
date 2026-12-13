@@ -37,7 +37,7 @@ STATUS is `ok`, or one or more of these:
 - `Claude credits on`. Anthropic has enabled usage credits. The account also shows when Conflux can route past a known limit. See [Claude extra usage](#conflux-overage-account-onoff).
 - `credits pool`. Conflux can use this account's credits after the pool runs out. See [credit settings](#conflux-credits-account-offpoolaccount).
 
-A Codex account with banked resets also shows how many, such as `ok, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
+A Codex account with banked resets also shows how many, such as `auto-reset on, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
 
 On a machine that is waiting to be linked, `status` says so and tells you how to link it.
 
@@ -80,7 +80,7 @@ Codex refills the windows within about 30 seconds of the reset, so `status` can 
 
 ### `conflux auto-reset <account> on|off`
 
-Choose **Use expiring resets automatically** in a Codex account's dashboard menu or run `conflux auto-reset <account> on`. It's off by default. The setting covers current and future banked resets on that account. The dashboard and `conflux status` show `auto-reset on` when enabled.
+Conflux uses expiring resets by default on Codex accounts. A reset can move the next weekly refill to a later date. To keep your current schedule, choose **Turn off auto-reset** in the account menu or run `conflux auto-reset <account> off`. This choice applies to current and future banked resets on that account.
 
 The hub checks when you turn it on and about every five minutes while the account is enabled. In the last 10 minutes before a reset expires, the hub tries to use it even if you still have quota. Codex keeps the reset if there's nothing to refill. The hub skips resets without a known expiry and retries a failed check once after a minute. It needs to be running, signed in and able to reach Codex during that window.
 
