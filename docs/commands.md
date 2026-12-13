@@ -202,7 +202,9 @@ The dashboard does the same from Machines, with "Find machines", then "Install" 
 
 ### `conflux update [machine...]`
 
-Updates machines to the latest conflux release. With no names, it updates every online machine that is behind. With names, it updates only those. Use the names the dashboard shows.
+Updates machines to the latest conflux release. With no names, it updates all your online machines that are behind. With names, it updates only those. Use the names the dashboard shows.
+
+The hub skips guest machines. Run `conflux update` on a guest to update just that machine.
 
 Each machine downloads the release and starts it next to the running version. The new version takes every new request. The old one finishes the requests it already has, then exits. A Codex WebSocket closes when its current turn ends, and Codex opens a new one for the next turn.
 
