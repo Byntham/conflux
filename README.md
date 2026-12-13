@@ -19,17 +19,17 @@ One always-on machine, the **hub**, holds your Claude, ChatGPT, Grok, and Muse l
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-dark.png">
-  <img src="assets/dashboard-light.png" alt="The conflux dashboard with two Claude and two Codex accounts pooled across three machines. Each pool shows how much quota is left, the burn rate, the next refill, and a week of history with the coming resets. Below, each account shows its 5 hour and 7 day windows.">
+  <img src="assets/dashboard-light.png" alt="Dashboard overview showing 51% of Claude quota and 70% of Codex quota left. Below the charts, four accounts show their usage limits, reset times, and credit details.">
 </picture>
 
-<p align="center"><sub>Two Claude and two Codex accounts, pooled across three machines. Left of Now is measured use. Right of it is a forecast, and each jump is quota coming back at a reset.</sub></p>
+<p align="center"><sub>Two Claude and two Codex accounts across three machines. Solid lines show quota left over the past week. Dotted lines project the next week based on the last three hours of use. Each jump is a reset.</sub></p>
 
 ## What you get
 
 - **Less wasted quota.** New sessions start on the available account whose weekly limit resets soonest.
 - **Automatic failover.** When an account runs out, conflux moves new requests to one that still has room.
 - **Stable sessions.** An active session stays on one account while it has room, so its prompt cache keeps working.
-- **One dashboard.** See each pool's quota, your machines, recent requests, and 90 days of token use and its API-price cost, from any device on your tailnet.
+- **One dashboard.** From any device signed in to Tailscale as you, see pooled quota, connected machines, recent requests, and 90 days of token usage with estimated costs at API prices.
 
 > [!WARNING]
 > Pooling subscriptions may break your providers' terms and could get your accounts banned. conflux is unofficial. It logs in through each coding tool's own OAuth client, so any provider can break it at any time. Use it only for your own work on your own machines, and use Claude subscriptions only from Claude Code.
@@ -91,11 +91,13 @@ Each one prints a link. Open it in a browser signed in to that account, on any m
 
 Your accounts now show on the dashboard. Its "Add account" button does the same as these commands.
 
+By default, conflux skips accounts that have reached a known plan limit. The account menu lets you change this for [Claude extra usage](docs/commands.md#conflux-overage-account-onoff) and [Codex or Grok credits](docs/commands.md#conflux-credits-account-offpoolaccount). Check your spending settings with each provider, since some requests can use credits even before you reach a limit.
+
 ### 3. Add your other machines
 
 Pick one way for each machine.
 
-**From the dashboard.** Open Machines, click "Find machines", then click "Install". The hub installs conflux on the machine over ssh and links it. This works for Mac and Linux machines the hub can ssh to without a password or passphrase.
+**From the dashboard.** Open Machines and click "Find machines". Click "Install" for a Mac or Linux machine the hub can reach over ssh without a password or passphrase. If you already ran the installer on the machine, click "Link".
 
 **From the machine.** Run the installer from step 1 there, then:
 
@@ -105,7 +107,7 @@ conflux join
 
 It finds your hub and links to it. If it lists more than one hub, or finds none, run `conflux join <hub>` with your hub's name from `tailscale status`.
 
-Either way, the machine then shows on the dashboard's Machines page, and its coding tools send their requests through the hub. `conflux leave` puts their settings back.
+The machine now appears under Machines. Each coding tool uses the hub only if you added an account for its provider. Otherwise it keeps its own login. `conflux leave` restores the tools' settings.
 
 ### 4. Restart and check
 
@@ -120,7 +122,7 @@ The [install guide](docs/install.md) covers guests, linking from the hub, the Ma
 | `conflux status` | Show accounts, usage, and cooldowns |
 | `conflux disable <account>` | Stop using an account. `enable` brings it back |
 | `conflux off` | Use this machine's own logins, for example when the hub is down. `on` undoes it |
-| `conflux update` | Update every online machine that is behind |
+| `conflux update` | Update your online machines. [Guests update separately](docs/install.md#update) |
 | `conflux leave` | Stop conflux on this machine and restore the coding tools' settings |
 
 `<account>` is an ID from `conflux status`. Account commands work from any linked machine signed in to Tailscale as you. [Commands](docs/commands.md) explains every command, including how to move the hub to another machine.
