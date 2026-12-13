@@ -83,19 +83,12 @@ pub enum CreditMode {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Settings {
-    #[serde(default = "yes")]
     pub enabled: bool,
-    #[serde(default)]
     pub allow_overage: bool,
-    #[serde(default)]
     pub credit_mode: CreditMode,
-    #[serde(default)]
     pub auto_reset: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Default for Settings {
@@ -104,7 +97,7 @@ impl Default for Settings {
             enabled: true,
             allow_overage: false,
             credit_mode: CreditMode::Off,
-            auto_reset: false,
+            auto_reset: true,
         }
     }
 }

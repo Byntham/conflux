@@ -68,7 +68,7 @@ pub enum Command {
         #[arg(help = "Account ID, as shown by `conflux status`")]
         account: String,
     },
-    #[command(about = "Use banked Codex resets in the last 10 minutes before they expire (off by default)")]
+    #[command(about = "Use banked Codex resets in the last 10 minutes before they expire (on by default)")]
     AutoReset {
         #[arg(help = "Account ID, as shown by `conflux status`")]
         account: String,

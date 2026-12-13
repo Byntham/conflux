@@ -944,7 +944,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
 }
 
 #[tokio::test]
-async fn codex_poller_uses_only_an_opted_in_expiring_reset() {
+async fn codex_poller_uses_expiring_resets_unless_disabled() {
     let h = Harness::new().await;
     let id = h.add(Provider::Codex, "c").await;
     let e = h.app.store.get(&id).unwrap();
@@ -964,9 +964,7 @@ async fn codex_poller_uses_only_an_opted_in_expiring_reset() {
     };
     let usage = |count| reply(json!({"rate_limit_reset_credits":{"available_count":count}}));
 
-    check().await;
-    let changed = patch(json!({"auto_reset": true, "enabled": false})).await.unwrap();
-    assert_eq!(changed.json::<serde_json::Value>().await.unwrap()["auto_reset"], true);
+    assert_eq!(patch(json!({"enabled": false})).await.unwrap().status(), 200);
     check().await;
     assert_eq!(h.hits_for("at-c"), 0);
 
@@ -1088,6 +1086,7 @@ async fn codex_poller_uses_only_an_opted_in_expiring_reset() {
         patch(json!({"auto_reset": false})).await.unwrap()
     });
     assert_eq!(off.status(), 200);
+    check().await;
     assert_eq!(
         h.hits_for("at-c"),
         before + 1,

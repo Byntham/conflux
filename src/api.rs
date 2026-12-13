@@ -529,7 +529,11 @@ pub async fn update_account(
             s.allow_overage = v;
         }
     })?;
-    if settings.auto_reset && settings.enabled && (patch.auto_reset == Some(true) || patch.enabled == Some(true)) {
+    if e.provider == Provider::Codex
+        && settings.auto_reset
+        && settings.enabled
+        && (patch.auto_reset == Some(true) || patch.enabled == Some(true))
+    {
         tokio::spawn(app.usage.clone().check_expiring_reset(app.store.clone(), e.clone()));
     }
     Ok(Json(account_view(&app, &e)))
