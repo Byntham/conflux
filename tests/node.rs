@@ -179,7 +179,7 @@ async fn client_credentials_stop_at_the_node() {
 }
 
 #[tokio::test]
-async fn websocket_flows_through_node_and_hub() {
+async fn large_codex_frame_flows_through_node_and_hub() {
     let hub = Harness::new().await;
     hub.add(Provider::Codex, "c").await;
     let n = start_node(hub.port).await;
@@ -189,11 +189,9 @@ async fn websocket_flows_through_node_and_hub() {
     req.headers_mut()
         .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-    ws.send(Message::Text(
-        json!({"type": "response.create", "model": "m"}).to_string().into(),
-    ))
-    .await
-    .unwrap();
+    let history = "x".repeat(20 * 1024 * 1024);
+    let request = format!(r#"{{"type":"response.create","model":"m","input":"{history}"}}"#);
+    ws.send(Message::Text(request.into())).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
         .unwrap()

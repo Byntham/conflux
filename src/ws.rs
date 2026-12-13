@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::FromRequestParts;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message as ClientMsg, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -30,20 +31,25 @@ const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 type Upstream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+pub(crate) async fn client_upgrade(
+    parts: &mut http::request::Parts,
+) -> Result<WebSocketUpgrade, WebSocketUpgradeRejection> {
+    let upgrade = WebSocketUpgrade::from_request_parts(parts, &()).await?;
+    Ok(upgrade.max_frame_size(MAX_MESSAGE).max_message_size(MAX_MESSAGE))
+}
+
 pub async fn handle(app: Arc<App>, mut parts: http::request::Parts, upstream: String) -> Response {
-    let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+    let upgrade = match client_upgrade(&mut parts).await {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
     let headers = parts.headers.clone();
     let guest = parts.extensions.get::<ApprovedGuest>().map(|g| g.0.clone());
     let in_flight = app.lifecycle.in_flight();
-    upgrade
-        .max_message_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| async move {
-            relay(app, socket, headers, upstream, guest).await;
-            drop(in_flight);
-        })
+    upgrade.on_upgrade(move |socket| async move {
+        relay(app, socket, headers, upstream, guest).await;
+        drop(in_flight);
+    })
 }
 
 #[derive(Deserialize)]
