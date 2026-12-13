@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+reject() {
+    pattern=$1
+    shift
+    if git grep --cached -nIE "$pattern" -- "$@"; then
+        exit 1
+    else
+        test "$?" = 1
+    fi
+}
+
+reject '^(([^"]|"([^"\\]|\\.)*")*[[:space:]])?(//|/\*)|<!--' '*.rs' '*.html' '*.swift' ':!macos/Package.swift'
+reject '^[[:space:]]*#([^!]|$)' '*.sh' '*.ps1' '*.py' '.githooks/*'
+reject '/(home|Users)/[[:alnum:]_.-]+/' '*.rs' '*.html' '*.swift' '*.md' '*.sh' '*.ps1' '*.py'

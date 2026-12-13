@@ -524,12 +524,7 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
         "<p>left from when this machine was the hub</p>",
     )
     .unwrap();
-    let clients = ClientPaths {
-        claude_settings: dir.path().join("claude/settings.json"),
-        codex_config: dir.path().join("codex/config.toml"),
-        grok_config: dir.path().join("grok/config.toml"),
-        muse_settings: dir.path().join("muse/settings.json"),
-    };
+    let clients = ClientPaths::under(dir.path());
     let node = Node::named(
         "node-one".into(),
         "127.0.0.1".into(),
@@ -592,12 +587,7 @@ async fn a_node_refuses_to_become_the_hub_it_cannot_safely_be() {
             h.port,
             0,
             new_paths.clone(),
-            ClientPaths {
-                claude_settings: dir.path().join("claude/settings.json"),
-                codex_config: dir.path().join("codex/config.toml"),
-                grok_config: dir.path().join("grok/config.toml"),
-                muse_settings: dir.path().join("muse/settings.json"),
-            },
+            ClientPaths::under(dir.path()),
             hub_run_by(hub_user),
         );
         Arc::get_mut(&mut node).unwrap().updater = update::Updater::new(&h.app.ep.releases);
@@ -703,12 +693,7 @@ async fn node_with_an_unfinished_move(h: &Harness, bundle: &Bundle) -> (tempfile
         h.port,
         0,
         p.clone(),
-        ClientPaths {
-            claude_settings: dir.path().join("claude/settings.json"),
-            codex_config: dir.path().join("codex/config.toml"),
-            grok_config: dir.path().join("grok/config.toml"),
-            muse_settings: dir.path().join("muse/settings.json"),
-        },
+        ClientPaths::under(dir.path()),
         hub_run_by(1),
     );
     (dir, p, node)

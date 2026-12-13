@@ -16,6 +16,19 @@ use conflux::config::{Config, Endpoints, Paths};
 use conflux::oauth::LoginTokens;
 use serde_json::{Value, json};
 
+pub fn isolated_env(dir: &tempfile::TempDir) -> [(&'static str, std::path::PathBuf); 7] {
+    let home = dir.path();
+    [
+        ("CONFLUX_HOME", home.into()),
+        ("HOME", home.into()),
+        ("USERPROFILE", home.into()),
+        ("CLAUDE_CONFIG_DIR", home.join("claude")),
+        ("CODEX_HOME", home.join("codex")),
+        ("GROK_HOME", home.join("grok")),
+        ("XDG_CONFIG_HOME", home.into()),
+    ]
+}
+
 #[derive(Clone)]
 pub enum Reply {
     Json(u16, Vec<(&'static str, String)>, String),
@@ -388,12 +401,7 @@ impl Harness {
         let hub = Arc::get_mut(&mut app).unwrap();
         hub.hostname = "hub-under-test".into();
         hub.ssh = ssh.into();
-        hub.clients = conflux::setup::ClientPaths {
-            claude_settings: dir.path().join("claude/settings.json"),
-            codex_config: dir.path().join("codex/config.toml"),
-            grok_config: dir.path().join("grok/config.toml"),
-            muse_settings: dir.path().join("muse/settings.json"),
-        };
+        hub.clients = conflux::setup::ClientPaths::under(dir.path());
         let routes = app
             .routes()
             .into_make_service_with_connect_info::<std::net::SocketAddr>();

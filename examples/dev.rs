@@ -714,22 +714,6 @@ fn free_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
-fn endpoint_env(ep: &Endpoints) -> Vec<(&'static str, String)> {
-    vec![
-        ("CONFLUX_ANTHROPIC_API", ep.anthropic_api.clone()),
-        ("CONFLUX_CLAUDE_AUTHORIZE", ep.claude_authorize.clone()),
-        ("CONFLUX_CLAUDE_TOKEN", ep.claude_token.clone()),
-        ("CONFLUX_CODEX_API", ep.codex_api.clone()),
-        ("CONFLUX_CHATGPT_BACKEND", ep.chatgpt_backend.clone()),
-        ("CONFLUX_OPENAI_AUTH", ep.openai_auth.clone()),
-        ("CONFLUX_GROK_API", ep.grok_api.clone()),
-        ("CONFLUX_XAI_AUTH", ep.xai_auth.clone()),
-        ("CONFLUX_META_API", ep.meta_api.clone()),
-        ("CONFLUX_META_AUTH", ep.meta_auth.clone()),
-        ("CONFLUX_RELEASES", ep.releases.clone()),
-    ]
-}
-
 async fn add_accounts(paths: &Paths, ep: &Endpoints) -> Result<()> {
     let store = Arc::new(Store::load(&paths.accounts_dir())?);
     let refresher = Refresher::new(store, ep.clone(), oauth::control_client(), true);
@@ -832,14 +816,20 @@ async fn stop_requested(stop_file: &Path) {
     }
 }
 
+#[derive(clap::Parser)]
+#[command(about = "Run a temporary hub and node with simulated providers. Stop with Ctrl-C.")]
+struct Options {
+    #[arg(long, help = "Start without accounts and use real providers")]
+    real: bool,
+    #[arg(long, help = "Open the macOS menu bar or Windows tray app")]
+    app: bool,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let real = std::env::args().any(|a| a == "--real");
+    let Options { real, app } = clap::Parser::parse();
     let conflux = build_conflux()?;
-    let app = std::env::args()
-        .any(|a| a == "--app")
-        .then(|| build_app(&conflux))
-        .transpose()?;
+    let app = app.then(|| build_app(&conflux)).transpose()?;
     let dir = tempfile::tempdir()?;
     let hub_home = dir.path().join("hub");
     let node_home = dir.path().join("node");
@@ -861,12 +851,7 @@ async fn main() -> Result<()> {
         ..Config::default()
     }
     .save(&node_paths)?;
-    let clients = ClientPaths {
-        claude_settings: dir.path().join("claude").join("settings.json"),
-        codex_config: dir.path().join("codex").join("config.toml"),
-        grok_config: dir.path().join("grok").join("config.toml"),
-        muse_settings: dir.path().join("muse").join("settings.json"),
-    };
+    let clients = ClientPaths::under(dir.path());
     std::fs::create_dir_all(dir.path().join("grok"))?;
     std::fs::create_dir_all(dir.path().join("muse"))?;
     setup::apply(&clients, &node_paths.config_dir, node_port)?;
@@ -874,9 +859,10 @@ async fn main() -> Result<()> {
     let provider = if real { None } else { Some(start_provider().await?) };
     let mut env = Vec::new();
     if let Some(base) = &provider {
-        let ep = Endpoints::all_at(base);
+        let mut ep = Endpoints::all_at(base);
+        ep.prices = Endpoints::from_env().prices;
         add_accounts(&hub_paths, &ep).await?;
-        env = endpoint_env(&ep);
+        env = ep.into_env();
     }
 
     env.push((

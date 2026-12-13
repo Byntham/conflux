@@ -1,0 +1,30 @@
+name: Pull request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$TITLE" | .githooks/commit-msg /dev/stdin
+      - shell: python
+        run: |
+          import subprocess
+          import tomllib
+
+          def version(ref):
+              manifest = subprocess.check_output(["git", "show", f"{ref}:Cargo.toml"], text=True)
+              return tomllib.loads(manifest)["package"]["version"]
+
+          if version("HEAD") != version("HEAD^1"):
+              raise SystemExit("Use the Release workflow to change the package version.")

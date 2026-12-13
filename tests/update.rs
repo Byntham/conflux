@@ -51,7 +51,7 @@ fn linked_like_the_path_entry(exe: &Path, _bin: &Path) -> PathBuf {
     exe.to_path_buf()
 }
 
-fn start(command: &str, home: &Path, fake: &str, exe_dir: &str) -> Started {
+fn start(command: &str, home: &tempfile::TempDir, fake: &str, exe_dir: &str) -> Started {
     let bin = tempfile::tempdir().unwrap();
     let exe = bin.path().join(exe_dir).join(exe_name());
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -66,18 +66,9 @@ fn start(command: &str, home: &Path, fake: &str, exe_dir: &str) -> Started {
     let mut conflux = Command::new(&launch);
     conflux
         .arg(command)
-        .env("CONFLUX_HOME", home)
-        .env("HOME", home)
-        .env("USERPROFILE", home)
+        .envs(common::isolated_env(home))
         .env("PATH", &nothing_on_path)
-        .env("CONFLUX_ANTHROPIC_API", fake)
-        .env("CONFLUX_CLAUDE_TOKEN", format!("{fake}/v1/oauth/token"))
-        .env("CONFLUX_CLAUDE_AUTHORIZE", format!("{fake}/oauth/authorize"))
-        .env("CONFLUX_CODEX_API", format!("{fake}/backend-api/codex"))
-        .env("CONFLUX_CHATGPT_BACKEND", format!("{fake}/backend-api"))
-        .env("CONFLUX_OPENAI_AUTH", fake)
-        .env("CONFLUX_RELEASES", format!("{fake}/releases"))
-        .env("CONFLUX_PRICES", format!("{fake}/prices.json"))
+        .envs(conflux::config::Endpoints::all_at(fake).into_env())
         .stdin(Stdio::null());
     let child = (0..100)
         .find_map(|_| match conflux.spawn() {
@@ -171,7 +162,7 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
     }
     .save(&Paths::under(h.dir.path()))
     .unwrap();
-    let mut hub = start("worker", h.dir.path(), &h.app.ep.anthropic_api, "");
+    let mut hub = start("worker", &h.dir, &h.app.ep.anthropic_api, "");
     let base = format!("http://127.0.0.1:{port}");
     let status = format!("{base}/conflux/api/status");
     let old_pid = eventually("the hub to start", async || pid_at(&status).await).await;
@@ -434,7 +425,7 @@ async fn a_node_updates_on_the_hubs_command_and_its_supervisor_keeps_watch() {
     .unwrap();
     let mut node = start(
         "serve",
-        home.path(),
+        &home,
         &hub.app.ep.anthropic_api,
         if in_app { APP_HELPERS } else { "" },
     );
@@ -550,7 +541,7 @@ async fn a_waiting_machine_updates_itself_and_keeps_waiting() {
     }
     .save(&Paths::under(home.path()))
     .unwrap();
-    let mut waiting = start("serve", home.path(), &releases.app.ep.anthropic_api, "");
+    let mut waiting = start("serve", &home, &releases.app.ep.anthropic_api, "");
     let base = format!("http://127.0.0.1:{port}");
     let status = format!("{base}/conflux/api/status");
     let first_pid = eventually("the waiting machine to start", async || pid_at(&status).await).await;

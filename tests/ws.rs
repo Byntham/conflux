@@ -401,7 +401,12 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     let err = next_json(&mut ws).await.unwrap();
+    assert_eq!(err["status"], 429);
     assert_eq!(err["error"]["type"], "usage_limit_reached");
+    assert!(
+        (590..=601).contains(&err["error"]["resets_in_seconds"].as_i64().unwrap()),
+        "{err}"
+    );
     let resets_in = err["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
     assert!((590..=601).contains(&resets_in), "{err}");
     assert!(

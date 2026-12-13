@@ -26,12 +26,7 @@ async fn waiting_machine(listener: tokio::net::TcpListener) -> Machine {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::under(dir.path());
     assert_eq!(link::become_waiting(&paths).unwrap(), None);
-    let clients = ClientPaths {
-        claude_settings: dir.path().join("claude/settings.json"),
-        codex_config: dir.path().join("codex/config.toml"),
-        grok_config: dir.path().join("grok/config.toml"),
-        muse_settings: dir.path().join("muse/settings.json"),
-    };
+    let clients = ClientPaths::under(dir.path());
     let caller = Arc::new(Mutex::new(whois(1, &[])));
     let tailnet = Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } })));
     let tailscale = fake_tailscale(tailnet.clone(), caller.clone());
@@ -366,12 +361,7 @@ fn only_a_machine_with_nothing_set_up_starts_waiting() {
 
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::under(dir.path());
-    let clients = ClientPaths {
-        claude_settings: dir.path().join("claude/settings.json"),
-        codex_config: dir.path().join("codex/config.toml"),
-        grok_config: dir.path().join("grok/config.toml"),
-        muse_settings: dir.path().join("muse/settings.json"),
-    };
+    let clients = ClientPaths::under(dir.path());
     Config {
         role: Role::Node,
         hub: Some("hub".into()),

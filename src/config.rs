@@ -181,26 +181,37 @@ impl Default for Endpoints {
 }
 
 impl Endpoints {
+    fn variables(&mut self) -> [(&'static str, &mut String); 12] {
+        [
+            ("CONFLUX_ANTHROPIC_API", &mut self.anthropic_api),
+            ("CONFLUX_CLAUDE_AUTHORIZE", &mut self.claude_authorize),
+            ("CONFLUX_CLAUDE_TOKEN", &mut self.claude_token),
+            ("CONFLUX_CODEX_API", &mut self.codex_api),
+            ("CONFLUX_CHATGPT_BACKEND", &mut self.chatgpt_backend),
+            ("CONFLUX_OPENAI_AUTH", &mut self.openai_auth),
+            ("CONFLUX_GROK_API", &mut self.grok_api),
+            ("CONFLUX_XAI_AUTH", &mut self.xai_auth),
+            ("CONFLUX_META_API", &mut self.meta_api),
+            ("CONFLUX_META_AUTH", &mut self.meta_auth),
+            ("CONFLUX_RELEASES", &mut self.releases),
+            ("CONFLUX_PRICES", &mut self.prices),
+        ]
+    }
+
     pub fn from_env() -> Self {
-        let mut e = Self::default();
-        let set = |field: &mut String, var: &str| {
-            if let Ok(v) = std::env::var(var) {
-                *field = v.trim_end_matches('/').to_string();
+        let mut endpoints = Self::default();
+        for (name, field) in endpoints.variables() {
+            if let Ok(value) = std::env::var(name) {
+                *field = value.trim_end_matches('/').to_string();
             }
-        };
-        set(&mut e.anthropic_api, "CONFLUX_ANTHROPIC_API");
-        set(&mut e.claude_authorize, "CONFLUX_CLAUDE_AUTHORIZE");
-        set(&mut e.claude_token, "CONFLUX_CLAUDE_TOKEN");
-        set(&mut e.codex_api, "CONFLUX_CODEX_API");
-        set(&mut e.chatgpt_backend, "CONFLUX_CHATGPT_BACKEND");
-        set(&mut e.openai_auth, "CONFLUX_OPENAI_AUTH");
-        set(&mut e.grok_api, "CONFLUX_GROK_API");
-        set(&mut e.xai_auth, "CONFLUX_XAI_AUTH");
-        set(&mut e.meta_api, "CONFLUX_META_API");
-        set(&mut e.meta_auth, "CONFLUX_META_AUTH");
-        set(&mut e.releases, "CONFLUX_RELEASES");
-        set(&mut e.prices, "CONFLUX_PRICES");
-        e
+        }
+        endpoints
+    }
+
+    pub fn into_env(mut self) -> Vec<(&'static str, String)> {
+        self.variables()
+            .map(|(name, field)| (name, std::mem::take(field)))
+            .into()
     }
 
     pub fn all_at(base: &str) -> Self {
