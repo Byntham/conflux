@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::ws::{Message as ClientMsg, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequest, FromRequestParts, Request, State};
+use axum::extract::ws::{Message as ClientMsg, WebSocket};
+use axum::extract::{FromRequest, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -584,7 +584,7 @@ async fn forward(State(node): State<Arc<Node>>, req: Request) -> Response {
 }
 
 async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_query: String) -> Response {
-    let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+    let upgrade = match ws::client_upgrade(&mut parts).await {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
