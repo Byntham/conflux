@@ -27,6 +27,15 @@ pub struct ClientPaths {
 }
 
 impl ClientPaths {
+    pub fn under(dir: &Path) -> Self {
+        Self {
+            claude_settings: dir.join("claude/settings.json"),
+            codex_config: dir.join("codex/config.toml"),
+            grok_config: dir.join("grok/config.toml"),
+            muse_settings: dir.join("muse/settings.json"),
+        }
+    }
+
     pub fn from_env() -> Result<Self> {
         let home = crate::config::home_dir()?;
         let claude_dir = std::env::var("CLAUDE_CONFIG_DIR")
@@ -632,12 +641,7 @@ mod tests {
     use super::*;
 
     fn paths(dir: &Path) -> (ClientPaths, PathBuf) {
-        let p = ClientPaths {
-            claude_settings: dir.join("claude/settings.json"),
-            codex_config: dir.join("codex/config.toml"),
-            grok_config: dir.join("grok/config.toml"),
-            muse_settings: dir.join("muse/settings.json"),
-        };
+        let p = ClientPaths::under(dir);
         let conf = dir.join("conflux");
         let every = [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Muse];
         set_providers(&p, &conf, 8317, every.into()).unwrap();

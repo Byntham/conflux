@@ -35,12 +35,7 @@ async fn start_node_on(hub_port: u16, tailscale: Tailscale, releases: &str) -> N
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let clients = ClientPaths {
-        claude_settings: dir.path().join("claude/settings.json"),
-        codex_config: dir.path().join("codex/config.toml"),
-        grok_config: dir.path().join("grok/config.toml"),
-        muse_settings: dir.path().join("muse/settings.json"),
-    };
+    let clients = ClientPaths::under(dir.path());
     let mut node = Node::named(
         "node-one".into(),
         "127.0.0.1".into(),
@@ -435,17 +430,27 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
     }
     .save(&Paths::under(n.dir.path()))
     .unwrap();
+    std::fs::create_dir_all(n.clients.muse_settings.parent().unwrap()).unwrap();
+    std::fs::write(&n.clients.muse_settings, "{}").unwrap();
+    hub.add(Provider::Grok, "g").await;
+    hub.add(Provider::Muse, "m").await;
+    eventually(|| {
+        let providers = setup::load_joined(&node_config).unwrap()?.providers;
+        (providers.contains(&Provider::Grok) && providers.contains(&Provider::Muse)).then_some(())
+    })
+    .await;
     for (command, routing) in [("on", true), ("off", false)] {
         let ran = tokio::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
             .arg(command)
-            .env("CONFLUX_HOME", n.dir.path())
-            .env("HOME", n.dir.path())
-            .env("CLAUDE_CONFIG_DIR", n.dir.path().join("claude"))
-            .env("CODEX_HOME", n.dir.path().join("codex"))
+            .envs(common::isolated_env(&n.dir))
             .output()
             .await
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");
+        let grok = std::fs::read_to_string(&n.clients.grok_config).unwrap();
+        let muse = std::fs::read_to_string(&n.clients.muse_settings).unwrap();
+        assert_eq!(grok.contains(&node_grok), routing);
+        assert_eq!(muse.contains(&format!("http://127.0.0.1:{}/muse/v1", n.port)), routing);
         eventually(|| {
             hub.app
                 .machines
@@ -776,7 +781,7 @@ fn bare_conflux_prints_the_dashboard_link() {
         .save(&Paths::under(dir.path()))
         .unwrap();
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
-            .env("CONFLUX_HOME", dir.path())
+            .envs(common::isolated_env(&dir))
             .output()
             .unwrap();
         assert!(out.status.success());
@@ -801,10 +806,7 @@ fn bare_conflux_prints_the_dashboard_link() {
 
     let joined = std::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
         .args(["join", "self", "--no-service"])
-        .env("CONFLUX_HOME", dir.path())
-        .env("HOME", dir.path())
-        .env("CLAUDE_CONFIG_DIR", dir.path().join("claude"))
-        .env("CODEX_HOME", dir.path().join("codex"))
+        .envs(common::isolated_env(&dir))
         .output()
         .unwrap();
     assert!(joined.status.success(), "{joined:?}");

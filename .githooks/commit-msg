@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+if ! head -n 1 "$1" | grep -Eq '^[a-z]+(\([^)]+\))?!?: [^[:space:]]'; then
+    echo 'Use a conventional title, e.g. fix(router): skip exhausted accounts' >&2
+    exit 1
+fi

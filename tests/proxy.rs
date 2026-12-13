@@ -371,7 +371,10 @@ async fn codex_usage_limit_fails_over() {
                 .await
                 .unwrap();
             assert_eq!(r.status(), 429);
+            let retry_after: i64 = r.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+            assert!((590..=602).contains(&retry_after), "{retry_after}");
             let v: serde_json::Value = r.json().await.unwrap();
+            assert_eq!(v["error"]["resets_in_seconds"], retry_after);
             let resets_in = v["error"]["resets_at"].as_i64().unwrap() - Utc::now().timestamp();
             assert!((590..=602).contains(&resets_in), "{v}");
         }

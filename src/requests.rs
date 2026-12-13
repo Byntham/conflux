@@ -667,6 +667,18 @@ mod tests {
             &json!({"type": "response.completed", "response": {"usage": null, "service_tier": "ultrafast"}}),
         );
         assert_eq!(u.speed, Speed::Ultrafast);
+
+        let mut scanner = BodyScanner::new(None, Some("text/event-stream"));
+        let frames = br#"data: {"usage":{"output_tokens":3},"service_tier":"priority"}
+
+data: {"type":"response.in_progress","response":{"usage":{},"service_tier":"default"}}
+
+data: {"type":"response.completed","response":{"service_tier":"default"}}
+
+"#;
+        let mut streamed = TokenUsage::default();
+        scanner.feed(frames, &mut |v| apply_event(Provider::Codex, &mut streamed, &v));
+        assert_eq!((streamed.output, streamed.speed), (3, Speed::Fast));
     }
 
     #[test]
