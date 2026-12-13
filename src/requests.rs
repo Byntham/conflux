@@ -380,9 +380,15 @@ pub fn decompressed<'a>(encoding: Option<&str>, body: &'a [u8], limit: usize) ->
     }
 }
 
+enum BodyFormat {
+    Detect,
+    Json,
+    EventStream,
+}
+
 pub struct BodyScanner {
     decoder: Decoder,
-    is_sse: bool,
+    format: BodyFormat,
     line: Vec<u8>,
     whole: Vec<u8>,
 }
@@ -398,7 +404,11 @@ impl BodyScanner {
     pub fn new(content_encoding: Option<&str>, content_type: Option<&str>) -> Self {
         Self {
             decoder: Decoder::new(content_encoding),
-            is_sse: content_type.is_some_and(|c| c.contains("event-stream")),
+            format: match content_type {
+                None => BodyFormat::Detect,
+                Some(c) if c.contains("event-stream") => BodyFormat::EventStream,
+                Some(_) => BodyFormat::Json,
+            },
             line: Vec::new(),
             whole: Vec::new(),
         }
@@ -408,13 +418,22 @@ impl BodyScanner {
         let Some(plain) = self.decoder.decode(chunk) else {
             return;
         };
-        if !self.is_sse {
+        let mut plain = plain.as_slice();
+        if matches!(self.format, BodyFormat::Detect) {
+            plain = plain.trim_ascii_start();
+            self.format = match plain.first() {
+                None => return,
+                Some(b'{' | b'[') => BodyFormat::Json,
+                Some(_) => BodyFormat::EventStream,
+            };
+        }
+        if matches!(self.format, BodyFormat::Json) {
             if self.whole.len() + plain.len() <= MAX_WHOLE_BODY {
-                self.whole.extend_from_slice(&plain);
+                self.whole.extend_from_slice(plain);
             }
             return;
         }
-        for b in plain {
+        for &b in plain {
             if b != b'\n' {
                 if self.line.len() < MAX_LINE {
                     self.line.push(b);
@@ -682,13 +701,24 @@ data: {"type":"response.completed","response":{"service_tier":"default"}}
     }
 
     #[test]
+    fn detects_headerless_events_across_chunks() {
+        let mut s = BodyScanner::new(None, None);
+        assert!(collect(&mut s, b"\r\n").is_empty());
+        assert!(collect(&mut s, b"d").is_empty());
+        let events = collect(&mut s, b"ata: {\"usage\":{\"output_tokens\":7}}\r\n\r\n");
+        assert_eq!(events[0]["usage"]["output_tokens"], 7);
+    }
+
+    #[test]
     fn non_stream_json_body() {
-        let mut s = BodyScanner::new(None, Some("application/json"));
-        let mut out = Vec::new();
-        s.feed(br#"{"usage":{"input_tokens":1,"#, &mut |v| out.push(v));
-        s.feed(br#""output_tokens":2}}"#, &mut |v| out.push(v));
-        s.finish(&mut |v| out.push(v));
-        assert_eq!(out[0]["usage"]["output_tokens"], 2);
+        for content_type in [Some("application/json"), None] {
+            let mut s = BodyScanner::new(None, content_type);
+            let mut out = Vec::new();
+            s.feed(br#"  {"usage":{"input_tokens":1,"#, &mut |v| out.push(v));
+            s.feed(br#""output_tokens":2}}"#, &mut |v| out.push(v));
+            s.finish(&mut |v| out.push(v));
+            assert_eq!(out[0]["usage"]["output_tokens"], 2);
+        }
     }
 
     #[test]
