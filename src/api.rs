@@ -95,6 +95,8 @@ pub struct AccountView {
     pub allow_overage: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_mode: Option<CreditMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_reset: Option<bool>,
     pub needs_login: Option<String>,
     pub refresh: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
@@ -128,6 +130,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         enabled: s.enabled,
         allow_overage: usage.allows_overage(e.provider, &s),
         credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
+        auto_reset: (e.provider == Provider::Codex).then_some(s.auto_reset),
         needs_login: e.needs_login(),
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
@@ -485,6 +488,7 @@ pub struct SettingsPatch {
     enabled: Option<bool>,
     allow_overage: Option<bool>,
     credit_mode: Option<CreditMode>,
+    auto_reset: Option<bool>,
 }
 
 pub async fn update_account(
@@ -505,7 +509,16 @@ pub async fn update_account(
             "only Claude supports overage. Use conflux credits for Codex and Grok".into(),
         ));
     }
-    e.update_settings(|s| {
+    if patch.auto_reset.is_some() && e.provider != Provider::Codex {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only Codex accounts have banked resets".into(),
+        ));
+    }
+    let settings = e.update_settings(|s| {
+        if let Some(v) = patch.auto_reset {
+            s.auto_reset = v;
+        }
         if let Some(mode) = patch.credit_mode {
             s.credit_mode = mode;
         }
@@ -516,6 +529,9 @@ pub async fn update_account(
             s.allow_overage = v;
         }
     })?;
+    if settings.auto_reset && settings.enabled && (patch.auto_reset == Some(true) || patch.enabled == Some(true)) {
+        tokio::spawn(app.usage.clone().check_expiring_reset(app.store.clone(), e.clone()));
+    }
     Ok(Json(account_view(&app, &e)))
 }
 

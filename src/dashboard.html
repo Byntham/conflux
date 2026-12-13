@@ -366,7 +366,7 @@
   .waiting svg { animation: spin .8s linear infinite; }
   .modal a { color: var(--accent); font-weight: 600; }
 
-  #menu { position: fixed; z-index: 30; min-width: 180px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow-pop); }
+  #menu { position: fixed; z-index: 30; min-width: 180px; max-height: calc(100dvh - 16px); overflow: auto; padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow-pop); }
   #menu button { display: flex; align-items: center; flex-wrap: wrap; gap: 0 9px; width: 100%; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: 15px; }
   #menu button:hover, #menu button:focus-visible { background: var(--hover); }
   #menu button:focus-visible { outline-offset: -2px; }
@@ -1008,6 +1008,7 @@ function renderNotes(a) {
     notes.push(`<span class="note quiet">${creditBalance(a)} · ${when[a.credit_mode]}</span>`);
   }
   if (a.usage.reset_credits) notes.push(`<span class="note quiet">${resetsBanked(a)}</span>`);
+  if (a.auto_reset) notes.push('<span class="note quiet">Auto-reset on</span>');
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
   return notes;
@@ -2652,10 +2653,13 @@ function accountMenu(a) {
   const reset = a.usage.reset_credits && !a.needs_login
     ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${resetsBanked(a)}</span></button><hr>`
     : "";
+  const autoReset = a.auto_reset != null
+    ? `<button role="menuitem" data-act="auto-reset" data-id="${id}" data-on="${!a.auto_reset}">${a.auto_reset ? "Turn off auto-reset" : "Use expiring resets automatically"}<span class="menu-sub">In the last 10 minutes before expiry</span></button>`
+    : "";
   const credits = a.credit_mode
     ? `<button role="menuitem" data-act="credits" data-id="${id}">Use credits<span class="menu-sub">${creditModes[a.credit_mode]}</span></button>`
     : "";
-  return `${usage}${reset}${credits}${overage}<button role="menuitem" data-act="toggle" data-id="${id}" data-on="${!a.enabled}">${a.enabled ? "Disable account" : "Enable account"}</button><hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" data-name="${esc(a.email || a.id)}" data-kind="${esc(accountKind(a))}">Remove account</button>`;
+  return `${usage}${reset}${autoReset}${credits}${overage}<button role="menuitem" data-act="toggle" data-id="${id}" data-on="${!a.enabled}">${a.enabled ? "Disable account" : "Enable account"}</button><hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" data-name="${esc(a.email || a.id)}" data-kind="${esc(accountKind(a))}">Remove account</button>`;
 }
 
 function machineMenu(m) {
@@ -2717,7 +2721,7 @@ function openMenu(button) {
   const left = Math.max(8, Math.min(start, window.innerWidth - menu.offsetWidth - 8));
   const below = rect.bottom + 4 + menu.offsetHeight < window.innerHeight;
   menu.style.left = `${left}px`;
-  menu.style.top = `${below ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4}px`;
+  menu.style.top = `${below ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
   button.setAttribute("aria-expanded", "true");
   menuAnchor = button;
   menu.querySelector("button:not(:disabled)")?.focus();
@@ -2887,8 +2891,8 @@ async function accountAction(button) {
   if (act === "credits") return chooseCredits(id, path);
   button.classList.add("spin");
   try {
-    if (act === "toggle") await api("PATCH", path, { enabled: on === "true" });
-    if (act === "overage") await api("PATCH", path, { allow_overage: on === "true" });
+    const setting = { toggle: "enabled", "auto-reset": "auto_reset", overage: "allow_overage" }[act];
+    if (setting) await api("PATCH", path, { [setting]: on === "true" });
     if (act === "usage") {
       toast("Checking usage", false, true);
       await api("POST", `${path}/usage`, {});
