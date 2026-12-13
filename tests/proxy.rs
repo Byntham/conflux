@@ -932,7 +932,167 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = h
+        .http
+        .patch(format!("{}/conflux/api/accounts/{claude}", h.base))
+        .json(&json!({"auto_reset": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(h.hits_for("at-a"), 0);
+}
+
+#[tokio::test]
+async fn codex_poller_uses_only_an_opted_in_expiring_reset() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    let e = h.app.store.get(&id).unwrap();
+    let check = || h.app.usage.clone().check_expiring_reset(h.app.store.clone(), e.clone());
+    let account = format!("{}/conflux/api/accounts/{id}", h.base);
+    let patch = |body| h.http.patch(&account).json(&body).send();
+    let reply = |body: serde_json::Value| Reply::Json(200, vec![], body.to_string());
+    let expires = |minutes| (Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+    let credits = |minutes| {
+        reply(json!({"credits":[
+            {"id":"later","status":"available","expires_at":expires(60)},
+            {"id":"unknown","status":"available","expires_at":"unknown"},
+            {"id":"expired","status":"available","expires_at":expires(-1)},
+            {"id":"unsupported","status":"available","is_supported_by_plan":false,"expires_at":expires(1)},
+            {"id":"first","status":"available","expires_at":expires(minutes)}
+        ]}))
+    };
+    let usage = |count| reply(json!({"rate_limit_reset_credits":{"available_count":count}}));
+
+    check().await;
+    let changed = patch(json!({"auto_reset": true, "enabled": false})).await.unwrap();
+    assert_eq!(changed.json::<serde_json::Value>().await.unwrap()["auto_reset"], true);
+    check().await;
+    assert_eq!(h.hits_for("at-c"), 0);
+
+    let wait_for_count = async |count| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while h.app.usage.get(&id).reset_credits != count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    h.reply("at-c", credits(8));
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    h.reply("at-c", usage(2));
+    assert_eq!(patch(json!({"enabled": true})).await.unwrap().status(), 200);
+    wait_for_count(2).await;
+    let after_failure = h.hits_for("at-c");
+    h.reply("at-c", credits(11));
+    check().await;
+    assert_eq!(
+        h.hits_for("at-c"),
+        after_failure + 1,
+        "even a retry needs a confirmed expiry"
+    );
+
+    h.reply("at-c", usage(2));
+    h.reply("at-c", credits(7));
+    h.reply("at-c", reply(json!({"code":"reset"})));
+    h.reply("at-c", usage(1));
+    let poller = tokio::spawn(h.app.usage.clone().run_poller(h.app.store.clone()));
+    wait_for_count(1).await;
+    poller.abort();
+    let consumed = || -> Vec<serde_json::Value> {
+        h.fake
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.ends_with("/consume"))
+            .map(|(_, body)| serde_json::from_slice(body).unwrap())
+            .collect()
+    };
+    let requests = consumed();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["credit_id"], "first");
+    assert_eq!(requests[0], requests[1]);
+
+    h.reply(
+        "at-c",
+        reply(json!({"credits":[{"id":"lost","status":"available","expires_at":expires(3)}]})),
+    );
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    h.reply("at-c", usage(2));
+    let failed = tokio::spawn(check());
+    wait_for_count(2).await;
+    failed.abort();
+    h.reply("at-c", credits(45));
+    h.reply("at-c", reply(json!({"code":"reset"})));
+    h.reply("at-c", usage(1));
+    let manual = || h.http.post(format!("{account}/reset")).json(&json!({})).send();
+    assert_eq!(manual().await.unwrap().status(), 200);
+    let requests = consumed();
+    assert_eq!(requests[2]["credit_id"], "lost");
+    assert_eq!(
+        requests[3]["credit_id"], "first",
+        "a lost auto reply cannot hijack a later manual reset"
+    );
+
+    let next = reply(json!({"credits":[
+        {"id":"lost","status":"redeemed"},
+        {"id":"next","status":"available","expires_at":expires(4)}
+    ]}));
+    h.reply("at-c", next.clone());
+    h.reply("at-c", usage(2));
+    check().await;
+    assert_eq!(consumed().len(), 4, "confirming a reset must not spend another one");
+    assert_eq!(
+        h.app.usage.get(&id).reset_credits,
+        2,
+        "a confirmed redemption refreshes usage"
+    );
+
+    h.reply("at-c", next.clone());
+    h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
+    h.reply("at-c", usage(1));
+    assert_eq!(manual().await.unwrap().status(), 502);
+    h.reply("at-c", next);
+    h.reply("at-c", reply(json!({"code":"reset"})));
+    h.reply("at-c", usage(0));
+    check().await;
+    h.reply(
+        "at-c",
+        reply(json!({"credits":[{"id":"last","status":"available","expires_at":expires(45)}]})),
+    );
+    h.reply("at-c", reply(json!({"code":"reset"})));
+    h.reply("at-c", usage(0));
+    assert_eq!(manual().await.unwrap().status(), 200);
+    let requests = consumed();
+    assert_eq!(
+        requests[4], requests[5],
+        "the automatic retry must finish the same manual reset"
+    );
+    assert_eq!(
+        requests[6]["credit_id"], "last",
+        "the completed manual request must not be replayed"
+    );
+
+    let before = h.hits_for("at-c");
+    h.reply("at-c", Reply::Delayed(Duration::from_millis(250), Box::new(credits(5))));
+    let ((), off) = tokio::join!(check(), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while h.hits_for("at-c") == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        patch(json!({"auto_reset": false})).await.unwrap()
+    });
+    assert_eq!(off.status(), 200);
+    assert_eq!(
+        h.hits_for("at-c"),
+        before + 1,
+        "turning it off during the list prevents the spend"
+    );
 }
 
 #[tokio::test]

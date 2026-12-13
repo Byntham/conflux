@@ -17,6 +17,7 @@ pub const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(30);
 const HISTORY_KEPT: chrono::Duration = chrono::Duration::days(7);
 const HISTORY_STEP: chrono::Duration = chrono::Duration::minutes(15);
 const POLL_EVERY: Duration = Duration::from_secs(5 * 60);
+const AUTO_RESET_WINDOW: TimeDelta = TimeDelta::minutes(10);
 const CODEX_APPLIES_A_RESET_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -426,6 +427,24 @@ async fn codex_answer(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     Ok(resp.json().await?)
 }
 
+fn soonest_reset(credits: &[Value], now: DateTime<Utc>) -> Option<(&str, Option<DateTime<Utc>>)> {
+    credits
+        .iter()
+        .filter(|c| c["status"] == "available")
+        .filter(|c| c["reset_type"].as_str().is_none_or(|t| t == "codex_rate_limits"))
+        .filter(|c| c["is_supported_by_plan"] != false)
+        .filter_map(|c| {
+            let expires = match &c["expires_at"] {
+                Value::String(raw) => parse_reset(raw),
+                Value::Number(n) => parse_reset(&n.to_string()),
+                _ => None,
+            };
+            let id = c["id"].as_str().filter(|id| !id.trim().is_empty())?;
+            expires.is_none_or(|t| t > now).then_some((id, expires))
+        })
+        .min_by_key(|(id, expires)| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), *id))
+}
+
 type History = HashMap<String, Vec<Sample>>;
 
 struct HistoryFile {
@@ -438,7 +457,7 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
-    resets: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<UnansweredReset>>>>>,
+    resets: Mutex<HashMap<String, Arc<tokio::sync::Mutex<PendingResets>>>>,
     http: reqwest::Client,
     ep: Endpoints,
 }
@@ -450,10 +469,16 @@ pub enum ResetOutcome {
     NothingToReset,
 }
 
-#[derive(Clone)]
+#[derive(Default)]
+struct PendingResets {
+    manual: Option<UnansweredReset>,
+    automatic: Option<UnansweredReset>,
+}
+
 struct UnansweredReset {
     credit_id: String,
     request_id: String,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 impl Usage {
@@ -727,11 +752,99 @@ impl Usage {
     }
 
     pub async fn redeem_codex_reset(self: &Arc<Self>, e: &Arc<AccountEntry>) -> anyhow::Result<ResetOutcome> {
+        self.redeem_reset(e, None).await
+    }
+
+    fn auto_reset_enabled(&self, store: &Store, e: &Arc<AccountEntry>) -> bool {
+        let settings = e.settings();
+        e.provider == Provider::Codex
+            && settings.auto_reset
+            && settings.enabled
+            && !self.paused.load(Ordering::SeqCst)
+            && e.needs_login().is_none()
+            && store.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e))
+    }
+
+    pub async fn check_expiring_reset(self: Arc<Self>, store: Arc<Store>, e: Arc<AccountEntry>) {
+        for attempt in 0..2 {
+            if attempt == 1 {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            if !self.auto_reset_enabled(&store, &e) {
+                return;
+            }
+            match self.redeem_reset(&e, Some(&store)).await {
+                Err(err) => tracing::warn!(account = %e.id, "automatic Codex reset failed: {err}"),
+                Ok(ResetOutcome::Reset) => {
+                    tracing::info!(account = %e.id, "used an expiring Codex reset");
+                    return;
+                }
+                Ok(_) => return,
+            }
+        }
+    }
+
+    async fn redeem_reset(
+        self: &Arc<Self>,
+        e: &Arc<AccountEntry>,
+        auto: Option<&Store>,
+    ) -> anyhow::Result<ResetOutcome> {
         let slot = self.resets.lock().unwrap().entry(e.id.clone()).or_default().clone();
-        let Ok(mut unanswered) = slot.try_lock_owned() else {
+        let Ok(mut pending) = slot.try_lock_owned() else {
             return Ok(ResetOutcome::Busy);
         };
-        let outcome = self.consume_reset(e, &mut unanswered).await;
+        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await;
+        let credits = match listed {
+            Ok(v) => v["credits"].as_array().cloned().unwrap_or_default(),
+            Err(err) if auto.is_none() && pending.manual.is_some() => {
+                tracing::warn!(account = %e.id, "could not list Codex resets, so the unanswered one is sent again: {err}");
+                Vec::new()
+            }
+            Err(err) => {
+                if auto.is_none() {
+                    self.poll_after_reset(e).await;
+                }
+                return Err(err);
+            }
+        };
+        let PendingResets { manual, automatic } = &mut *pending;
+        let (unanswered, other) = if auto.is_some() {
+            (automatic, manual)
+        } else {
+            (manual, automatic)
+        };
+        let outcome = if let Some(u) = unanswered.as_ref()
+            && credits
+                .iter()
+                .any(|c| c["id"] == u.credit_id && c["status"] == "redeemed")
+        {
+            *unanswered = None;
+            Ok(ResetOutcome::Reset)
+        } else {
+            let now = Utc::now();
+            let soonest = soonest_reset(&credits, now);
+            if let Some(store) = auto {
+                let Some((id, Some(expires))) = soonest else {
+                    return Ok(ResetOutcome::NoCredit);
+                };
+                if expires - now > AUTO_RESET_WINDOW || !self.auto_reset_enabled(store, e) {
+                    return Ok(ResetOutcome::NoCredit);
+                }
+                if let Some(previous) = unanswered.as_ref().filter(|u| u.credit_id != id) {
+                    if previous.expires_at.is_some_and(|t| t > now) {
+                        return Ok(ResetOutcome::Busy);
+                    }
+                    *unanswered = None;
+                }
+            }
+            if unanswered.is_none()
+                && let Some((id, _)) = soonest
+                && other.as_ref().is_some_and(|u| u.credit_id == id)
+            {
+                *unanswered = other.take();
+            }
+            self.consume_reset(e, unanswered, soonest).await
+        };
         if matches!(outcome, Ok(ResetOutcome::Reset))
             && let Some(s) = self.snaps.write().unwrap().get_mut(&e.id)
         {
@@ -741,67 +854,43 @@ impl Usage {
             let (usage, e) = (self.clone(), e.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(CODEX_APPLIES_A_RESET_WITHIN).await;
-                if let Err(err) = usage.poll(&e).await {
-                    tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
-                }
+                usage.poll_after_reset(&e).await;
             });
         }
+        self.poll_after_reset(e).await;
+        outcome
+    }
+
+    async fn poll_after_reset(&self, e: &AccountEntry) {
         if let Err(err) = self.poll(e).await {
             tracing::warn!(account = %e.id, "usage poll after a banked reset failed: {err}");
         }
-        outcome
     }
 
     async fn consume_reset(
         &self,
         e: &AccountEntry,
         unanswered: &mut Option<UnansweredReset>,
+        credit: Option<(&str, Option<DateTime<Utc>>)>,
     ) -> anyhow::Result<ResetOutcome> {
-        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await;
-        let credits = match listed {
-            Ok(v) => v["credits"].as_array().cloned().unwrap_or_default(),
-            Err(err) if unanswered.is_some() => {
-                tracing::warn!(account = %e.id, "could not list Codex resets, so the unanswered one is sent again: {err}");
-                Vec::new()
+        let attempt = if let Some(attempt) = unanswered {
+            if let Some((id, Some(expires))) = credit
+                && id == attempt.credit_id
+            {
+                attempt.expires_at = Some(expires);
             }
-            Err(err) => return Err(err),
-        };
-        if let Some(u) = unanswered.as_ref()
-            && credits
-                .iter()
-                .any(|c| c["id"] == u.credit_id.as_str() && c["status"] == "redeemed")
-        {
-            *unanswered = None;
-            return Ok(ResetOutcome::Reset);
-        }
-        let now = Utc::now();
-        let soonest = || {
-            credits
-                .iter()
-                .filter(|c| c["status"] == "available")
-                .filter(|c| c["reset_type"].as_str().is_none_or(|t| t == "codex_rate_limits"))
-                .filter(|c| c["is_supported_by_plan"] != false)
-                .filter_map(|c| {
-                    let expires = c["expires_at"].as_str().and_then(parse_reset);
-                    let id = c["id"].as_str()?;
-                    expires
-                        .is_none_or(|t| t > now)
-                        .then(|| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), id))
-                })
-                .min()
-                .map(|(_, id)| UnansweredReset {
-                    credit_id: id.to_string(),
-                    request_id: uuid::Uuid::new_v4().to_string(),
-                })
-        };
-        let retrying = unanswered.is_some();
-        let Some(attempt) = unanswered.clone().or_else(soonest) else {
-            return Ok(ResetOutcome::NoCredit);
-        };
-        if retrying {
             tracing::info!(account = %e.id, credit = %attempt.credit_id, "sending a reset that got no answer again");
-        }
-        *unanswered = Some(attempt.clone());
+            attempt
+        } else {
+            let Some((id, expires_at)) = credit else {
+                return Ok(ResetOutcome::NoCredit);
+            };
+            unanswered.insert(UnansweredReset {
+                credit_id: id.to_string(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                expires_at,
+            })
+        };
         let resp = self
             .codex_request(reqwest::Method::POST, "wham/rate-limit-reset-credits/consume", e)
             .json(&json!({ "redeem_request_id": attempt.request_id, "credit_id": attempt.credit_id }))
@@ -846,6 +935,9 @@ impl Usage {
                     && let Err(err) = self.poll(&e).await
                 {
                     tracing::warn!(account = %e.id, "usage poll failed: {err}");
+                }
+                if round_due && e.provider == Provider::Codex && self.get(&e.id).reset_credits > 0 {
+                    tokio::spawn(self.clone().check_expiring_reset(store.clone(), e));
                 }
             }
             if round_due {

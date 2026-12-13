@@ -8,7 +8,7 @@ Some commands change only the machine you run them on. The account commands send
 
 An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux status` lists them.
 
-- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `enable`, `disable`, `overage`, `remove`
+- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
@@ -76,7 +76,15 @@ Providers decide when to charge credits. Conflux sees usage after requests, so a
 
 Uses one of a Codex account's banked resets now. Codex refills the account's usage windows. conflux uses the reset that expires first. A used reset cannot be given back. `status` shows how many resets each account has banked, and the dashboard offers the same action in the account's menu.
 
-Codex refills the windows within about 30 seconds of the reset, so `status` can show the old numbers until then. conflux never uses a reset on its own.
+Codex refills the windows within about 30 seconds of the reset, so `status` can show the old numbers until then.
+
+### `conflux auto-reset <account> on|off`
+
+Choose **Use expiring resets automatically** in a Codex account's dashboard menu or run `conflux auto-reset <account> on`. It's off by default. The setting covers current and future banked resets on that account. The dashboard and `conflux status` show `auto-reset on` when enabled.
+
+The hub checks when you turn it on and about every five minutes while the account is enabled. In the last 10 minutes before a reset expires, the hub tries to use it even if you still have quota. Codex keeps the reset if there's nothing to refill. The hub skips resets without a known expiry and retries a failed check once after a minute. It needs to be running, signed in and able to reach Codex during that window.
+
+You can still use a reset manually. This setting never turns on prepaid credits.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 

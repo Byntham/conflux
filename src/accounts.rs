@@ -90,6 +90,8 @@ pub struct Settings {
     pub allow_overage: bool,
     #[serde(default)]
     pub credit_mode: CreditMode,
+    #[serde(default)]
+    pub auto_reset: bool,
 }
 
 fn yes() -> bool {
@@ -102,6 +104,7 @@ impl Default for Settings {
             enabled: true,
             allow_overage: false,
             credit_mode: CreditMode::Off,
+            auto_reset: false,
         }
     }
 }

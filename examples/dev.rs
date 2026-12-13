@@ -322,7 +322,12 @@ async fn codex_reset_credits(State(pretend): State<Arc<Pretend>>, headers: Heade
     let Some((name, quota)) = pretend.caller(&headers) else {
         return unknown_account();
     };
-    let expires = (Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+    let lifetime = if name == "dev-c" {
+        chrono::Duration::minutes(8)
+    } else {
+        chrono::Duration::days(7)
+    };
+    let expires = (Utc::now() + lifetime).to_rfc3339();
     let credits: Vec<_> = (0..quota.banked_resets)
         .map(|n| json!({"id": format!("{name}-reset-{n}"), "status": "available", "expires_at": expires}))
         .collect();
