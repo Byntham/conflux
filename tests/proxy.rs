@@ -2221,13 +2221,43 @@ async fn requests_over_two_megabytes_pass_through() {
 }
 
 #[tokio::test]
-async fn requests_over_the_cap_are_refused() {
+async fn claude_accepts_128_mb_and_rejects_one_byte_more() {
     let h = Harness::new().await;
     h.add(Provider::Claude, "a").await;
-    let big = "x".repeat(33 * 1024 * 1024);
-    let r = h.claude(json!({"model": "m", "blob": big})).send().await.unwrap();
+    let limit = 128_000_000;
+    let mut body = Vec::with_capacity(limit + 1);
+    body.extend_from_slice(br#"{"messages":[{"role":"user","content":""#);
+    let end = br#""}],"model":"m","metadata":{"user_id":"user_session_large"}}"#;
+    body.resize(limit - end.len(), b'x');
+    body.extend_from_slice(end);
+    body.push(b' ');
+    let body = bytes::Bytes::from(body);
+    let r = h.claude(json!({})).body(body.slice(..limit)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(h.fake.bodies.lock().unwrap().pop().unwrap().1 == body[..limit]);
+    let row = &h.app.requests.recent()[0];
+    assert_eq!(row.model.as_deref(), Some("m"));
+    assert_eq!(row.session.as_deref(), Some("large"));
+    let r = h.claude(json!({})).body(body).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(h.hits_for("at-a"), 0);
+    let error: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(error["error"]["type"], "request_too_large");
+    assert!(error["error"]["message"].as_str().unwrap().contains("128 MB"));
+    assert_eq!(h.hits_for("at-a"), 1);
+}
+
+#[tokio::test]
+async fn grok_still_rejects_requests_over_32_mib() {
+    let h = Harness::new().await;
+    h.add(Provider::Grok, "g").await;
+    let r = grok(&h, "s")
+        .body(vec![b'x'; 32 * 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(r.text().await.unwrap().contains("32 MiB"));
+    assert_eq!(h.hits_for("at-g"), 0);
 }
 
 #[tokio::test]
