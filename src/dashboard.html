@@ -2944,9 +2944,8 @@ window.addEventListener("resize", () => {
   closeMenu();
   if (!latest) return;
   renderRequestsView(latest);
-  renderPools(latest);
   fitLedger();
-  if (window.innerWidth !== usageWidth) { usageWidth = window.innerWidth; renderUsage(); }
+  if (window.innerWidth !== usageWidth) { usageWidth = window.innerWidth; renderPools(latest); renderUsage(); }
 });
 $("usage-body").addEventListener("pointermove", showUsageTip);
 $("usage-body").addEventListener("pointerdown", showUsageTip);
