@@ -819,11 +819,16 @@ let toastTimer = null;
 let pollTimer = null;
 let menuAnchor = null;
 
-function setHtml(id, html, { isolateLayout = false } = {}) {
+function setHtml(id, html, { isolateLayout = false, holdHeight = false } = {}) {
   if (rendered.get(id) === html) return;
   rendered.set(id, html);
   const el = $(id);
   if (isolateLayout) el.getBoundingClientRect();
+  if (holdHeight && el.offsetHeight) {
+    el.style.minHeight = `${el.offsetHeight}px`;
+    cancelAnimationFrame(el.held);
+    el.held = requestAnimationFrame(() => { el.held = requestAnimationFrame(() => { el.style.minHeight = ""; }); });
+  }
   el.innerHTML = html;
   if (isolateLayout) el.getBoundingClientRect();
 }
@@ -1405,7 +1410,7 @@ function renderAccounts(d) {
   const groups = shown.map((p) => [p, d.accounts.filter((a) => a.provider === p).sort((x, y) => severity(x) - severity(y))]);
   const columns = groups.map(([, accounts]) => windowColumns(accounts));
   ledgerTracks = Math.max(1, ...columns.map((c) => c.length));
-  setHtml("accounts", groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join(""));
+  setHtml("accounts", groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join(""), { holdHeight: true });
   fitLedger();
 }
 
