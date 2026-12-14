@@ -77,7 +77,7 @@ claude_code_only = true
 | `CONFLUX_RELEASES` | Where `conflux update` looks for releases. |
 | `CONFLUX_PRICES` | Where the hub downloads API prices. Default is LiteLLM's `model_prices_and_context_window.json` on GitHub. |
 | `CONFLUX_HUB_PORT` | The port a node finds its hub on, and a waiting machine looks for one on. Default is the machine's own `port`. It lets a hub and a node run on one machine. |
-| `CONFLUX_HOSTNAME` | The name this machine reports, in place of its hostname. |
+| `CONFLUX_HOSTNAME` | Override the machine name shown by conflux. By default, the hub and nodes follow their short Tailscale names, falling back to the local hostname. The hub checks for renames every 30 seconds. |
 | `CONFLUX_SSH` | The program the hub runs in place of `ssh` to install conflux on another machine. |
 
 Only the hub reads the endpoint variables, because a node sends everything to the hub. The exception is `CONFLUX_RELEASES`, which every machine reads when it updates.

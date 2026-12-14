@@ -97,6 +97,13 @@ impl Caller {
     }
 }
 
+pub(crate) fn normalized_name(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(|s| s.trim_end_matches('.').to_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
 pub fn identify(tailscale: &Tailscale, caller: IpAddr) -> Caller {
     let whois = tailscale(&["whois", "--json", &caller.to_string()]);
     let Some((whois, node)) = whois.as_ref().and_then(|w| Some((w, w["Node"]["StableID"].as_str()?))) else {
@@ -116,10 +123,7 @@ pub fn identify(tailscale: &Tailscale, caller: IpAddr) -> Caller {
     let tagged = has_tags(&whois["Node"]);
     Caller::Peer(Identity {
         node: node.to_string(),
-        name: whois["Node"]["Name"]
-            .as_str()
-            .map(|n| n.trim_end_matches('.').to_lowercase())
-            .filter(|n| !n.is_empty()),
+        name: normalized_name(&whois["Node"]["Name"]),
         user: whois["UserProfile"]["LoginName"].as_str().map(str::to_string),
         tagged,
         owner: whois["UserProfile"]["ID"] == me["UserID"] && !tagged && !has_tags(&me),
@@ -157,16 +161,10 @@ impl TailnetSelf {
             .flatten()
             .filter_map(|ip| ip.as_str()?.parse().ok())
             .collect();
-        let s = |k: &str| {
-            me[k]
-                .as_str()
-                .map(|s| s.trim_end_matches('.').to_lowercase())
-                .filter(|s| !s.is_empty())
-        };
         Self {
             ips,
-            host_name: s("HostName"),
-            dns_name: s("DNSName"),
+            host_name: normalized_name(&me["HostName"]),
+            dns_name: normalized_name(&me["DNSName"]),
             owner: None,
         }
     }
@@ -230,9 +228,10 @@ pub async fn resolves_to_tailnet(host: &str, port: u16) -> bool {
 }
 
 pub fn hostname() -> String {
-    if let Ok(name) = std::env::var("CONFLUX_HOSTNAME") {
-        return name;
-    }
+    std::env::var("CONFLUX_HOSTNAME").unwrap_or_else(|_| local_hostname())
+}
+
+pub(crate) fn local_hostname() -> String {
     Command::new("hostname")
         .output()
         .ok()

@@ -271,7 +271,7 @@ pub async fn update_machine(
 ) -> ApiResult<Json<Value>> {
     let on = patch.routing;
     let done = json!({ "machine": hostname, "routing": on });
-    if hostname == app.hostname {
+    if hostname == app.machine_name() {
         let hub = app.clone();
         tokio::task::spawn_blocking(move || setup::set_routing(&hub.clients, &hub.paths.config_dir, hub.cfg.port, on))
             .await

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +24,8 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(75);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     pub hostname: String,
+    #[serde(default)]
+    pub use_tailnet_name: bool,
     pub version: String,
     #[serde(default)]
     pub routing: Option<bool>,
@@ -77,6 +79,21 @@ impl Entry {
         self.node.clone().unwrap_or_else(|| self.report.hostname.clone())
     }
 
+    fn sync_hostname(&mut self) -> bool {
+        if self.report.use_tailnet_name
+            && let Some(name) = self.tailnet_name.as_deref().and_then(|dns| dns.split('.').next())
+            && !name.is_empty()
+            && name != self.report.hostname
+        {
+            self.report.hostname = name.to_string();
+            if let Some(link) = &self.link {
+                let _ = link.commands.send(json!({ "type": "hostname", "hostname": name }));
+            }
+            return true;
+        }
+        false
+    }
+
     fn machine(&self) -> Machine {
         Machine {
             hostname: self.report.hostname.clone(),
@@ -128,7 +145,7 @@ impl Machines {
     ) -> (String, u64, mpsc::UnboundedReceiver<Value>) {
         let id = self.next_link.fetch_add(1, Ordering::SeqCst);
         let (commands, receiver) = mpsc::unbounded_channel();
-        let entry = Entry {
+        let mut entry = Entry {
             last_seen: Utc::now(),
             node: peer.map(|p| p.node.clone()),
             guest: peer.is_some_and(|p| !p.owner),
@@ -137,6 +154,7 @@ impl Machines {
             link: Some(Link { id, commands, address }),
             report,
         };
+        entry.sync_hostname();
         let key = entry.key();
         let mut map = self.map.lock().unwrap();
         if !entry.guest {
@@ -148,6 +166,24 @@ impl Machines {
         (key, id, receiver)
     }
 
+    pub(crate) fn refresh_names(&self, names: &HashMap<&str, String>) {
+        let mut map = self.map.lock().unwrap();
+        let mut renamed = HashSet::new();
+        for entry in map.values_mut() {
+            if let Some(dns) = entry.node.as_deref().and_then(|id| names.get(id))
+                && entry.tailnet_name.as_ref() != Some(dns)
+            {
+                entry.tailnet_name = Some(dns.clone());
+                if entry.sync_hostname() && entry.link.is_some() && !entry.guest {
+                    renamed.insert(entry.report.hostname.clone());
+                }
+            }
+        }
+        if !renamed.is_empty() {
+            map.retain(|_, e| e.link.is_some() || e.guest || !renamed.contains(&e.report.hostname));
+        }
+    }
+
     pub fn report(&self, key: &str, link: u64, report: Report) {
         let mut map = self.map.lock().unwrap();
         if let Some(entry) = map.get_mut(key)
@@ -155,6 +191,7 @@ impl Machines {
         {
             entry.report = Report {
                 hostname: entry.report.hostname.clone(),
+                use_tailnet_name: entry.report.use_tailnet_name,
                 ..report
             };
             entry.last_seen = Utc::now();

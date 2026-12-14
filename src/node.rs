@@ -49,7 +49,8 @@ pub struct Node {
     hub: RwLock<String>,
     paths: Paths,
     http: reqwest::Client,
-    hostname: String,
+    hostname: RwLock<String>,
+    use_tailnet_name: bool,
     has_battery: bool,
     allowed_hosts: Vec<String>,
     hub_link: Mutex<HubLink>,
@@ -112,7 +113,7 @@ pub fn hub_port(port: u16) -> u16 {
 impl Node {
     pub fn new(hub: String, port: u16, paths: Paths, clients: ClientPaths) -> Arc<Self> {
         Self::named(
-            tailnet::hostname(),
+            std::env::var("CONFLUX_HOSTNAME").ok(),
             hub,
             hub_port(port),
             port,
@@ -123,7 +124,7 @@ impl Node {
     }
 
     pub fn named(
-        hostname: String,
+        hostname: Option<String>,
         hub: String,
         hub_port: u16,
         port: u16,
@@ -137,7 +138,8 @@ impl Node {
             hub: RwLock::new(hub),
             paths,
             http: crate::app::proxy_client(),
-            hostname,
+            use_tailnet_name: hostname.is_none(),
+            hostname: RwLock::new(hostname.unwrap_or_else(tailnet::local_hostname)),
             has_battery: hubmove::is_laptop(),
             allowed_hosts: access::local_hosts(port),
             hub_link: Mutex::default(),
@@ -160,7 +162,7 @@ impl Node {
     }
 
     fn node_header(&self) -> HeaderValue {
-        HeaderValue::from_str(&self.hostname).unwrap_or(HeaderValue::from_static("unknown"))
+        HeaderValue::from_str(&self.hostname.read().unwrap()).unwrap_or(HeaderValue::from_static("unknown"))
     }
 
     fn hub_down(&self, path: &str, headers: &HeaderMap) -> Response {
@@ -191,7 +193,8 @@ impl Node {
     fn report(&self) -> Message {
         let cfg = Config::load(&self.paths).unwrap_or_default();
         let report = json!({
-            "hostname": self.hostname,
+            "hostname": *self.hostname.read().unwrap(),
+            "use_tailnet_name": self.use_tailnet_name,
             "version": update::CURRENT,
             "ask": cfg.ask,
             "routing": setup::routing(&self.paths.config_dir),
@@ -262,6 +265,12 @@ impl Node {
             command["hub"].as_str(),
             command["version"].as_str(),
         ) {
+            (Some("hostname"), _, _) if self.use_tailnet_name => {
+                if let Some(name) = command["hostname"].as_str() {
+                    *self.hostname.write().unwrap() = name.to_string();
+                }
+                false
+            }
             (Some("routing"), _, _) => {
                 if let Some(on) = command["on"].as_bool()
                     && let Err(e) = setup::set_routing(&self.clients, &self.paths.config_dir, self.port, on)
@@ -474,16 +483,17 @@ async fn dashboard_redirect(State(node): State<Arc<Node>>, uri: http::Uri) -> Re
 
 async fn node_status(State(node): State<Arc<Node>>) -> Json<Value> {
     let guest = node.is_guest();
+    let hostname = node.hostname.read().unwrap();
     Json(json!({
         "role": "node",
-        "hostname": node.hostname,
+        "hostname": *hostname,
         "hub": node.hub(),
         "port": node.port,
         "version": update::CURRENT,
         "pid": std::process::id(),
         "hub_link": node.hub_link.lock().unwrap().clone(),
         "guest": guest,
-        "guest_updates": guest.then(|| link::local_updates(&node.updater, &node.hostname, Role::Node)),
+        "guest_updates": guest.then(|| link::local_updates(&node.updater, &hostname, Role::Node)),
         "access": node.access.lock().unwrap().clone(),
         "update": node.updater.status(),
     }))
@@ -535,7 +545,7 @@ async fn update(State(node): State<Arc<Node>>, req: Request) -> Response {
     };
     let lifecycle = node.lifecycle.clone();
     let updater = node.updater.clone();
-    let hostname = node.hostname.clone();
+    let hostname = node.hostname.read().unwrap().clone();
     Json(link::update_this_machine(
         &updater, &lifecycle, node, &hostname, &version, &asked,
     ))
