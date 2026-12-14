@@ -32,6 +32,18 @@ The node is running but can't reach the hub. Check that the hub machine is on, t
 
 To keep working until the hub is back, run `conflux off` and restart your session. Run `conflux on` when the hub is back. If `off` fails because it can't read `~/.grok/config.toml` or `~/.config/muse/settings.json`, fix or move that file and run `conflux off` again. conflux changes no tool's settings until it can read all of them.
 
+### A request fails with HTTP 413
+
+If the error says `conflux: request body is over ...`, the hub rejected the upload before it reached the provider. These limits apply to the HTTP body as sent, including any images in the conversation.
+
+| Request | Hub limit |
+| --- | --- |
+| Claude Messages and Token Counting | [128 MB](https://platform.claude.com/docs/en/api/errors#request-size-limits) (128,000,000 bytes) |
+| Codex | 64 MiB |
+| Grok Build, Muse Code and other routes through the provider proxy | 32 MiB |
+
+The provider can also set its own limit. Retrying the same request won't make it smaller. Compact the conversation or start a new one with fewer attachments.
+
 ### Requests don't show up on the Requests tab
 
 - Restart the session. Sessions that were open before `conflux join` keep their old settings.

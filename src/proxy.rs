@@ -1,14 +1,17 @@
 use std::collections::HashSet;
+use std::io::{BufReader, Read};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{Request, State};
 use axum::response::Response;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use futures_util::{Stream, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use serde::Deserializer;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 
 use crate::accounts::{AccountEntry, Provider};
@@ -18,6 +21,7 @@ use crate::requests::{self, BodyScanner, RequestRecord, ResponseTap, TokenUsage}
 use crate::router::{self, NoAccount, RouteRequest};
 
 pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
+const MAX_CLAUDE_REQUEST_BODY: usize = 128_000_000;
 pub(crate) const MAX_CODEX_REQUEST_BODY: usize = 64 * 1024 * 1024;
 const MAX_REJECTION_BODY: usize = 1024 * 1024;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -242,16 +246,57 @@ fn header_or_cache_key(h: &HeaderMap, header: &str, body: &Value) -> Option<Stri
         .or_else(|| body["prompt_cache_key"].as_str().map(str::to_string))
 }
 
-fn request_body_limit(provider: Provider) -> usize {
+fn request_body_limit(provider: Provider, path: &str) -> usize {
     match provider {
+        Provider::Claude if matches!(path.trim_end_matches('/'), "/v1/messages" | "/v1/messages/count_tokens") => {
+            MAX_CLAUDE_REQUEST_BODY
+        }
         Provider::Codex => MAX_CODEX_REQUEST_BODY,
         _ => MAX_REQUEST_BODY,
     }
 }
 
-pub fn route_request(provider: Provider, h: &HeaderMap, body: &[u8]) -> RouteRequest {
-    let plain = requests::decompressed(header_str(h, "content-encoding"), body, request_body_limit(provider));
-    let json: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+struct RouteFields;
+
+impl<'de> Visitor<'de> for RouteFields {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a request object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if matches!(key.as_str(), "model" | "metadata" | "prompt_cache_key") {
+                fields.insert(key, map.next_value()?);
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(Value::Object(fields))
+    }
+}
+
+fn route_fields<'de>(mut json: serde_json::Deserializer<impl serde_json::de::Read<'de>>) -> serde_json::Result<Value> {
+    let fields = json.deserialize_map(RouteFields)?;
+    json.end()?;
+    Ok(fields)
+}
+
+pub fn route_request(provider: Provider, h: &HeaderMap, body: &[u8], limit: usize) -> RouteRequest {
+    let raw = || route_fields(serde_json::Deserializer::from_slice(body));
+    let json = match requests::decompressor(header_str(h, "content-encoding"), body) {
+        Some(reader) => {
+            let mut decoded = BufReader::new(reader.take(limit as u64));
+            match std::io::BufRead::fill_buf(&mut decoded) {
+                Ok(bytes) if !bytes.is_empty() => route_fields(serde_json::Deserializer::from_reader(decoded)),
+                _ => raw(),
+            }
+        }
+        None => raw(),
+    }
+    .unwrap_or(Value::Null);
     RouteRequest {
         provider,
         model: json["model"].as_str().map(str::to_string),
@@ -501,18 +546,25 @@ async fn read_limited(resp: reqwest::Response, limit: usize) -> Bytes {
 }
 
 async fn read_request_body(body: Body, limit: usize) -> Option<Bytes> {
+    let oversized = body.size_hint().lower() > limit as u64;
     let mut out = Vec::new();
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.ok()?;
-        if out.len() + chunk.len() > limit {
-            let mut discarded = out.len() + chunk.len();
+        let needed = out.len() + chunk.len();
+        if oversized || needed > limit {
+            let mut discarded = needed;
+            drop(out);
             while discarded <= 2 * limit
                 && let Some(Ok(chunk)) = stream.next().await
             {
                 discarded += chunk.len();
             }
             return None;
+        }
+        if needed > out.capacity() {
+            let target = (2 * out.capacity()).max(needed).min(limit);
+            out.reserve_exact(target - out.len());
         }
         out.extend_from_slice(&chunk);
     }
@@ -603,20 +655,24 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             "conflux: Claude subscription accounts only serve Claude Code",
         );
     }
-    let limit = request_body_limit(provider);
+    let limit = request_body_limit(provider, &path);
     let body = match read_request_body(body, limit).await {
         Some(b) => b,
         None => {
+            let size = match limit {
+                MAX_CLAUDE_REQUEST_BODY => format!("{} MB", limit / 1_000_000),
+                _ => format!("{} MiB", limit / (1024 * 1024)),
+            };
             return provider_error(
                 provider,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request_too_large",
-                &format!("conflux: request body is over {} MiB", limit / (1024 * 1024)),
+                &format!("conflux: request body is over {size}"),
             );
         }
     };
     let inference = is_inference(provider, &path);
-    let route = route_request(provider, &parts.headers, if inference { &body } else { &[] });
+    let route = route_request(provider, &parts.headers, if inference { &body } else { &[] }, limit);
     let machine = machine_name(&app, &parts.headers);
     let started = Instant::now();
     let logged = inference && parts.method == http::Method::POST && !path.ends_with("/count_tokens");
@@ -837,21 +893,65 @@ mod tests {
 
     #[test]
     fn sessions() {
+        let session = |provider, h: HeaderMap, body: Value| {
+            route_request(provider, &h, &serde_json::to_vec(&body).unwrap(), MAX_REQUEST_BODY).session
+        };
         let h = hm(&[("x-claude-code-session-id", "s-hdr")]);
-        assert_eq!(claude_session(&h, &Value::Null).as_deref(), Some("s-hdr"));
+        assert_eq!(session(Provider::Claude, h, Value::Null).as_deref(), Some("s-hdr"));
         let body = json!({"metadata": {"user_id": "{\"device_id\":\"d\",\"session_id\":\"s-json\"}"}});
-        assert_eq!(claude_session(&HeaderMap::new(), &body).as_deref(), Some("s-json"));
-        let body = json!({"metadata": {"user_id": "user_abc_account_def_session_s-legacy"}});
-        assert_eq!(claude_session(&HeaderMap::new(), &body).as_deref(), Some("s-legacy"));
-        let h = hm(&[("x-codex-turn-metadata", "{\"session_id\":\"cx\"}")]);
-        assert_eq!(codex_session(&h, &Value::Null).as_deref(), Some("cx"));
         assert_eq!(
-            codex_session(&hm(&[("session_id", "a")]), &Value::Null).as_deref(),
-            Some("a")
+            session(Provider::Claude, HeaderMap::new(), body).as_deref(),
+            Some("s-json")
+        );
+        let body = json!({"metadata": {"user_id": "user_abc_account_def_session_s-legacy"}});
+        assert_eq!(
+            session(Provider::Claude, HeaderMap::new(), body).as_deref(),
+            Some("s-legacy")
+        );
+        let body = json!({"prompt_cache_key": "pk"});
+        let h = hm(&[("x-codex-turn-metadata", "{\"session_id\":\"cx\"}")]);
+        assert_eq!(session(Provider::Codex, h, body.clone()).as_deref(), Some("cx"));
+        for (provider, header) in [
+            (Provider::Codex, "session_id"),
+            (Provider::Grok, "x-grok-session-id"),
+            (Provider::Muse, "x-tbh-session-id"),
+        ] {
+            assert_eq!(
+                session(provider, hm(&[(header, "a")]), body.clone()).as_deref(),
+                Some("a")
+            );
+            assert_eq!(session(provider, HeaderMap::new(), body.clone()).as_deref(), Some("pk"));
+        }
+    }
+
+    #[test]
+    fn routing_uses_only_top_level_fields_and_keeps_the_last_value() {
+        let route = |body: &[u8]| route_request(Provider::Codex, &HeaderMap::new(), body, MAX_CODEX_REQUEST_BODY);
+        let request =
+            route(br#"{"model":"first","input":[{"model":"nested"}],"model":"last","prompt_cache_key":"pk"}"#);
+        assert_eq!(request.model.as_deref(), Some("last"));
+        assert_eq!(request.session.as_deref(), Some("pk"));
+        assert!(route(br#"["model",null,"pk"]"#).model.is_none());
+        assert!(route(br#"{"model":"m"}bad"#).model.is_none());
+    }
+
+    #[test]
+    fn request_limits_follow_the_endpoint() {
+        assert_eq!(
+            request_body_limit(Provider::Claude, "/v1/messages/count_tokens"),
+            128_000_000
         );
         assert_eq!(
-            codex_session(&HeaderMap::new(), &json!({"prompt_cache_key": "pk"})).as_deref(),
-            Some("pk")
+            request_body_limit(Provider::Claude, "/v1/messages/other"),
+            32 * 1024 * 1024
+        );
+        assert_eq!(
+            request_body_limit(Provider::Grok, "/grok/v1/responses"),
+            32 * 1024 * 1024
+        );
+        assert_eq!(
+            request_body_limit(Provider::Muse, "/muse/v1/responses"),
+            32 * 1024 * 1024
         );
     }
 
@@ -861,7 +961,12 @@ mod tests {
         body.resize(32 * 1024 * 1024, b'x');
         body.extend_from_slice(br#"","model":"m","prompt_cache_key":"session-one"}"#);
         let compressed = zstd::encode_all(body.as_slice(), 1).unwrap();
-        let route = route_request(Provider::Codex, &hm(&[("content-encoding", "zstd")]), &compressed);
+        let route = route_request(
+            Provider::Codex,
+            &hm(&[("content-encoding", "zstd")]),
+            &compressed,
+            request_body_limit(Provider::Codex, "/v1/responses"),
+        );
         assert_eq!(route.model.as_deref(), Some("m"));
         assert_eq!(route.session.as_deref(), Some("session-one"));
     }

@@ -360,16 +360,20 @@ impl Decoder {
     }
 }
 
-pub fn decompressed<'a>(encoding: Option<&str>, body: &'a [u8], limit: usize) -> Cow<'a, [u8]> {
+pub(crate) fn decompressor<'a>(encoding: Option<&str>, body: &'a [u8]) -> Option<Box<dyn Read + 'a>> {
     let reader: Box<dyn Read + 'a> = match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
         Some("gzip") => Box::new(flate2::read::GzDecoder::new(body)),
         Some("deflate") => Box::new(flate2::read::ZlibDecoder::new(body)),
         Some("br") => Box::new(brotli::Decompressor::new(body, 4096)),
-        Some("zstd") => match zstd::stream::read::Decoder::new(body) {
-            Ok(d) => Box::new(d),
-            Err(_) => return Cow::Borrowed(body),
-        },
-        _ => return Cow::Borrowed(body),
+        Some("zstd") => Box::new(zstd::stream::read::Decoder::new(body).ok()?),
+        _ => return None,
+    };
+    Some(reader)
+}
+
+pub fn decompressed<'a>(encoding: Option<&str>, body: &'a [u8], limit: usize) -> Cow<'a, [u8]> {
+    let Some(reader) = decompressor(encoding, body) else {
+        return Cow::Borrowed(body);
     };
     let mut plain = Vec::new();
     let _ = reader.take(limit as u64).read_to_end(&mut plain);
