@@ -179,6 +179,33 @@ async fn client_credentials_stop_at_the_node() {
 }
 
 #[tokio::test]
+async fn codex_http_stream_without_content_type_records_usage() {
+    let hub = Harness::new().await;
+    hub.add(Provider::Codex, "c").await;
+    let n = start_node(hub.port).await;
+    let completed = json!({"type": "response.completed", "response": {"usage": {
+        "input_tokens": 1234, "input_tokens_details": {"cached_tokens": 900}, "output_tokens": 56
+    }}});
+    let stream = format!("event: response.completed\ndata: {completed}\n\n");
+    hub.reply("at-c", common::Reply::Raw(vec![], stream.as_bytes().to_vec()));
+    let reply = n
+        .http
+        .post(format!("{}/v1/responses", n.base))
+        .header("user-agent", "codex_cli_rs/0.200.0")
+        .json(&json!({"model": "m", "stream": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.text().await.unwrap(), stream);
+    let usage = eventually(|| {
+        let record = hub.app.requests.recent().into_iter().next()?;
+        (!record.streaming).then_some(record.usage)
+    })
+    .await;
+    assert_eq!((usage.input, usage.cache_read, usage.output), (334, 900, 56));
+}
+
+#[tokio::test]
 async fn large_codex_frame_flows_through_node_and_hub() {
     let hub = Harness::new().await;
     hub.add(Provider::Codex, "c").await;
