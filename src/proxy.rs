@@ -18,7 +18,7 @@ use crate::requests::{self, BodyScanner, RequestRecord, ResponseTap, TokenUsage}
 use crate::router::{self, NoAccount, RouteRequest};
 
 pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
-const MAX_DISCARDED_BODY: usize = 2 * MAX_REQUEST_BODY;
+pub(crate) const MAX_CODEX_REQUEST_BODY: usize = 64 * 1024 * 1024;
 const MAX_REJECTION_BODY: usize = 1024 * 1024;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
@@ -242,8 +242,15 @@ fn header_or_cache_key(h: &HeaderMap, header: &str, body: &Value) -> Option<Stri
         .or_else(|| body["prompt_cache_key"].as_str().map(str::to_string))
 }
 
+fn request_body_limit(provider: Provider) -> usize {
+    match provider {
+        Provider::Codex => MAX_CODEX_REQUEST_BODY,
+        _ => MAX_REQUEST_BODY,
+    }
+}
+
 pub fn route_request(provider: Provider, h: &HeaderMap, body: &[u8]) -> RouteRequest {
-    let plain = requests::decompressed(header_str(h, "content-encoding"), body, MAX_REQUEST_BODY);
+    let plain = requests::decompressed(header_str(h, "content-encoding"), body, request_body_limit(provider));
     let json: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
     RouteRequest {
         provider,
@@ -493,14 +500,14 @@ async fn read_limited(resp: reqwest::Response, limit: usize) -> Bytes {
     Bytes::from(out)
 }
 
-async fn read_request_body(body: Body) -> Option<Bytes> {
+async fn read_request_body(body: Body, limit: usize) -> Option<Bytes> {
     let mut out = Vec::new();
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.ok()?;
-        if out.len() + chunk.len() > MAX_REQUEST_BODY {
+        if out.len() + chunk.len() > limit {
             let mut discarded = out.len() + chunk.len();
-            while discarded <= MAX_DISCARDED_BODY
+            while discarded <= 2 * limit
                 && let Some(Ok(chunk)) = stream.next().await
             {
                 discarded += chunk.len();
@@ -596,14 +603,15 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             "conflux: Claude subscription accounts only serve Claude Code",
         );
     }
-    let body = match read_request_body(body).await {
+    let limit = request_body_limit(provider);
+    let body = match read_request_body(body, limit).await {
         Some(b) => b,
         None => {
             return provider_error(
                 provider,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request_too_large",
-                "conflux: request body is over 32 MB",
+                &format!("conflux: request body is over {} MiB", limit / (1024 * 1024)),
             );
         }
     };
@@ -845,6 +853,17 @@ mod tests {
             codex_session(&HeaderMap::new(), &json!({"prompt_cache_key": "pk"})).as_deref(),
             Some("pk")
         );
+    }
+
+    #[test]
+    fn compressed_codex_history_keeps_routing_fields_beyond_32_mib() {
+        let mut body = br#"{"input":""#.to_vec();
+        body.resize(32 * 1024 * 1024, b'x');
+        body.extend_from_slice(br#"","model":"m","prompt_cache_key":"session-one"}"#);
+        let compressed = zstd::encode_all(body.as_slice(), 1).unwrap();
+        let route = route_request(Provider::Codex, &hm(&[("content-encoding", "zstd")]), &compressed);
+        assert_eq!(route.model.as_deref(), Some("m"));
+        assert_eq!(route.session.as_deref(), Some("session-one"));
     }
 
     #[test]
