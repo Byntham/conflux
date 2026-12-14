@@ -2395,12 +2395,18 @@ function currentView() {
 
 function render(d) {
   const firstLoad = !latest;
+  const page = $("view-overview"), height = page.offsetHeight;
+  if (height) {
+    page.style.minHeight = `${height}px`;
+    clearTimeout(page.held);
+    page.held = setTimeout(() => { page.style.minHeight = ""; }, 250);
+  }
   latest = d;
   document.body.classList.add("loaded");
   document.body.classList.toggle("guest", d.guest);
   $("hub-line").textContent = `v${d.hub.version}`;
   setHtml("top-line", masked(d.hub.name));
-  $("view-overview").classList.toggle("first-run", !d.accounts.length);
+  page.classList.toggle("first-run", !d.accounts.length);
   renderAlerts(d);
   renderPools(d);
   renderAccounts(d);
@@ -2938,9 +2944,8 @@ window.addEventListener("resize", () => {
   closeMenu();
   if (!latest) return;
   renderRequestsView(latest);
-  renderPools(latest);
   fitLedger();
-  if (window.innerWidth !== usageWidth) { usageWidth = window.innerWidth; renderUsage(); }
+  if (window.innerWidth !== usageWidth) { usageWidth = window.innerWidth; renderPools(latest); renderUsage(); }
 });
 $("usage-body").addEventListener("pointermove", showUsageTip);
 $("usage-body").addEventListener("pointerdown", showUsageTip);
