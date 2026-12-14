@@ -2406,7 +2406,7 @@ function render(d) {
   document.body.classList.toggle("guest", d.guest);
   $("hub-line").textContent = `v${d.hub.version}`;
   setHtml("top-line", masked(d.hub.name));
-  $("view-overview").classList.toggle("first-run", !d.accounts.length);
+  page.classList.toggle("first-run", !d.accounts.length);
   renderAlerts(d);
   renderPools(d);
   renderAccounts(d);
