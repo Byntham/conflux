@@ -32,12 +32,21 @@ async fn start_node(hub_port: u16) -> NodeHarness {
 }
 
 async fn start_node_on(hub_port: u16, tailscale: Tailscale, releases: &str) -> NodeHarness {
+    start_named_node(hub_port, tailscale, releases, Some("node-one".into())).await
+}
+
+async fn start_named_node(
+    hub_port: u16,
+    tailscale: Tailscale,
+    releases: &str,
+    hostname: Option<String>,
+) -> NodeHarness {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let clients = ClientPaths::under(dir.path());
     let mut node = Node::named(
-        "node-one".into(),
+        hostname,
         "127.0.0.1".into(),
         hub_port,
         port,
@@ -387,6 +396,44 @@ fn online_named(hub: &Harness, name: &str) -> Vec<(bool, Option<bool>)> {
 
 fn fleet_routing(hub: &Harness) -> Vec<(String, Option<bool>)> {
     hub.app.fleet().iter().map(|m| (m.role.clone(), m.routing)).collect()
+}
+
+#[tokio::test]
+async fn the_dashboard_follows_a_tailnet_rename_on_the_same_connection() {
+    let tailnet = Tailnet::new();
+    let hub = hub_on(&tailnet).await;
+    tailnet.calls_from(&hub, whois(1, &[]));
+    let node = start_named_node(hub.port, tailnet.fake(), &hub.app.ep.releases, None).await;
+    let _control = connect(&hub, &node).await;
+    let (first, link) = hub.app.machines.find("peer").unwrap();
+    assert_eq!(first.id.as_deref(), Some("n1"));
+
+    let status = json!({"Peer": {
+        "key": {"ID": "n1", "DNSName": "Studio.example.ts.net."},
+        "other": {"ID": "n2", "DNSName": "peer.example.ts.net."}
+    }});
+    hub.app.machines.refresh_names(&status);
+    assert_eq!(hub.app.machines.find("studio").unwrap().1, link);
+    assert_eq!(set_routing(&hub, "peer", true).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(set_routing(&hub, "studio", true).await.status(), StatusCode::OK);
+    let local: Value = node
+        .http
+        .get(format!("{}/conflux/node", node.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(local["hostname"], "studio");
+    let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+    let rows = dashboard["machines"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["hostname"], "studio");
+    assert_eq!(rows[1]["tailnet_name"], "studio.example.ts.net");
+    assert_eq!(rows[1]["id"], "n1");
+    assert_eq!(rows[1]["online"], true);
+    assert_eq!(rows[1]["routing"], true);
 }
 
 #[tokio::test]
@@ -953,6 +1000,10 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         ..Default::default()
     };
     hub.app.guests.set("n2", approved).unwrap();
+    hub.app.machines.refresh_names(&json!({"Peer": {
+        "guest": {"ID": "n2", "DNSName": "renamed.example.ts.net."},
+        "other": {"ID": "n3", "DNSName": "peer.example.ts.net."}
+    }}));
     let (status, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(dashboard["guest"], true);

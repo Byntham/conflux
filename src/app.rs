@@ -174,6 +174,10 @@ impl App {
         *self.tailnet.write().unwrap() = tailnet;
     }
 
+    pub fn machine_name(&self) -> String {
+        std::env::var("CONFLUX_HOSTNAME").unwrap_or_else(|_| self.network_name())
+    }
+
     pub fn network_name(&self) -> String {
         self.tailnet
             .read()
@@ -199,9 +203,14 @@ impl App {
     async fn watch_tailnet(self: Arc<Self>, mut bound: HashSet<IpAddr>) {
         let mut warned = false;
         loop {
-            let found = tokio::task::spawn_blocking(TailnetSelf::detect)
+            let tailscale = self.tailscale.clone();
+            let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
                 .await
+                .ok()
+                .flatten()
                 .unwrap_or_default();
+            self.machines.refresh_names(&status);
+            let found = TailnetSelf::from_status(&status);
             if found.ips.is_empty() && !warned {
                 tracing::warn!("Tailscale was not detected; the hub is only reachable from this machine for now");
                 warned = true;
@@ -275,7 +284,7 @@ impl App {
     pub fn fleet(&self) -> Vec<Machine> {
         let latest = self.updater.latest();
         let hub = Machine {
-            hostname: self.hostname.clone(),
+            hostname: self.machine_name(),
             version: update::CURRENT.to_string(),
             role: "hub".into(),
             last_seen: None,

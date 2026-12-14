@@ -596,8 +596,8 @@ impl Attempt<'_> {
 
 pub fn machine_name(app: &App, h: &HeaderMap) -> String {
     header_str(h, crate::node::NODE_HEADER)
-        .unwrap_or(&app.hostname)
-        .to_string()
+        .map(str::to_string)
+        .unwrap_or_else(|| app.machine_name())
 }
 
 pub fn log_attempt(

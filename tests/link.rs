@@ -64,7 +64,7 @@ async fn connects_as_a_node(hub: &Harness, machine: &mut Machine, name: &str) {
     tokio::spawn(async move { axum::serve(hub_on_tailnet, routes).await.unwrap() });
     let node_port = machine.base.rsplit(':').next().unwrap().parse().unwrap();
     let node = Node::named(
-        name.into(),
+        Some(name.into()),
         hub_host,
         hub_port,
         node_port,

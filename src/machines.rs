@@ -24,6 +24,8 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(75);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     pub hostname: String,
+    #[serde(default)]
+    pub use_tailnet_name: bool,
     pub version: String,
     #[serde(default)]
     pub routing: Option<bool>,
@@ -77,6 +79,19 @@ impl Entry {
         self.node.clone().unwrap_or_else(|| self.report.hostname.clone())
     }
 
+    fn sync_hostname(&mut self) {
+        if self.report.use_tailnet_name
+            && let Some(name) = self.tailnet_name.as_deref().and_then(|dns| dns.split('.').next())
+            && !name.is_empty()
+            && name != self.report.hostname
+        {
+            self.report.hostname = name.to_string();
+            if let Some(link) = &self.link {
+                let _ = link.commands.send(json!({ "type": "hostname", "hostname": name }));
+            }
+        }
+    }
+
     fn machine(&self) -> Machine {
         Machine {
             hostname: self.report.hostname.clone(),
@@ -128,7 +143,7 @@ impl Machines {
     ) -> (String, u64, mpsc::UnboundedReceiver<Value>) {
         let id = self.next_link.fetch_add(1, Ordering::SeqCst);
         let (commands, receiver) = mpsc::unbounded_channel();
-        let entry = Entry {
+        let mut entry = Entry {
             last_seen: Utc::now(),
             node: peer.map(|p| p.node.clone()),
             guest: peer.is_some_and(|p| !p.owner),
@@ -137,6 +152,7 @@ impl Machines {
             link: Some(Link { id, commands, address }),
             report,
         };
+        entry.sync_hostname();
         let key = entry.key();
         let mut map = self.map.lock().unwrap();
         if !entry.guest {
@@ -148,6 +164,23 @@ impl Machines {
         (key, id, receiver)
     }
 
+    pub fn refresh_names(&self, status: &Value) {
+        let Some(peers) = status["Peer"].as_object() else {
+            return;
+        };
+        let mut map = self.map.lock().unwrap();
+        for peer in peers.values() {
+            if let Some(id) = peer["ID"].as_str()
+                && let Some(entry) = map.get_mut(id)
+                && entry.node.is_some()
+                && let Some(dns) = crate::tailnet::TailnetSelf::from_peer(peer).dns_name
+            {
+                entry.tailnet_name = Some(dns);
+                entry.sync_hostname();
+            }
+        }
+    }
+
     pub fn report(&self, key: &str, link: u64, report: Report) {
         let mut map = self.map.lock().unwrap();
         if let Some(entry) = map.get_mut(key)
@@ -155,6 +188,7 @@ impl Machines {
         {
             entry.report = Report {
                 hostname: entry.report.hostname.clone(),
+                use_tailnet_name: entry.report.use_tailnet_name,
                 ..report
             };
             entry.last_seen = Utc::now();

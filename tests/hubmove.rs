@@ -526,7 +526,7 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
     .unwrap();
     let clients = ClientPaths::under(dir.path());
     let node = Node::named(
-        "node-one".into(),
+        Some("node-one".into()),
         "127.0.0.1".into(),
         h.port,
         0,
@@ -582,7 +582,7 @@ async fn a_node_refuses_to_become_the_hub_it_cannot_safely_be() {
             std::fs::write(new_paths.accounts_dir().join("mine.json"), "{}").unwrap();
         }
         let mut node = Node::named(
-            "node-one".into(),
+            Some("node-one".into()),
             "127.0.0.1".into(),
             h.port,
             0,
@@ -688,7 +688,7 @@ async fn node_with_an_unfinished_move(h: &Harness, bundle: &Bundle) -> (tempfile
     .unwrap();
     hubmove::import_bundle(&p, bundle, "127.0.0.1", h.port).unwrap();
     let node = Node::named(
-        "node-one".into(),
+        Some("node-one".into()),
         "127.0.0.1".into(),
         h.port,
         0,

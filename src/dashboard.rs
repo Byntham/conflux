@@ -171,10 +171,10 @@ pub async fn data(
             account.allow_overage = false;
         }
         let own = match &caller {
-            Caller::Peer(identity) => identity.name.clone(),
+            Caller::Peer(identity) => Some(&identity.node),
             Caller::Local | Caller::Unknown => None,
         };
-        machines.retain(|m| m.role == "hub" || (own.is_some() && m.tailnet_name == own));
+        machines.retain(|m| m.role == "hub" || (own.is_some() && m.id.as_ref() == own));
         for m in &mut machines {
             m.outdated &= m.role != "hub";
         }
