@@ -56,6 +56,7 @@ pub struct App {
     pub guests: Guests,
     pub tailnet: RwLock<TailnetSelf>,
     pub hostname: String,
+    use_tailnet_name: bool,
     pub paths: Paths,
     pub hub_state: HubStateStore,
     pub ws_shutdown: tokio::sync::watch::Sender<bool>,
@@ -135,6 +136,7 @@ impl App {
         let mut allowed_hosts = access::local_hosts(cfg.port);
         allowed_hosts.extend(tailnet.host_headers(cfg.port));
         let updater = Updater::new(&ep.releases);
+        let hostname = std::env::var("CONFLUX_HOSTNAME").ok();
         Ok(Arc::new(Self {
             cfg,
             ep,
@@ -149,7 +151,8 @@ impl App {
             machines: Machines::default(),
             guests: Guests::load(&guests::guests_file(paths))?,
             tailnet: RwLock::new(tailnet),
-            hostname: tailnet::hostname(),
+            use_tailnet_name: hostname.is_none(),
+            hostname: hostname.unwrap_or_else(tailnet::local_hostname),
             paths: paths.clone(),
             hub_state,
             ws_shutdown: tokio::sync::watch::channel(moving).0,
@@ -175,7 +178,11 @@ impl App {
     }
 
     pub fn machine_name(&self) -> String {
-        std::env::var("CONFLUX_HOSTNAME").unwrap_or_else(|_| self.network_name())
+        if self.use_tailnet_name {
+            self.network_name()
+        } else {
+            self.hostname.clone()
+        }
     }
 
     pub fn network_name(&self) -> String {
@@ -200,6 +207,24 @@ impl App {
         });
     }
 
+    pub fn refresh_names(&self, status: &Value) {
+        let Some(peers) = status["Peer"].as_object() else {
+            return;
+        };
+        let names: HashMap<_, _> = peers
+            .values()
+            .filter_map(|peer| Some((peer["ID"].as_str()?, tailnet::normalized_name(&peer["DNSName"])?)))
+            .collect();
+        for (_, caller) in self.identities.lock().unwrap().values_mut() {
+            if let Caller::Peer(peer) = caller
+                && let Some(name) = names.get(peer.node.as_str())
+            {
+                peer.name = Some(name.clone());
+            }
+        }
+        self.machines.refresh_names(&names);
+    }
+
     async fn watch_tailnet(self: Arc<Self>, mut bound: HashSet<IpAddr>) {
         let mut warned = false;
         loop {
@@ -209,7 +234,7 @@ impl App {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            self.machines.refresh_names(&status);
+            self.refresh_names(&status);
             let found = TailnetSelf::from_status(&status);
             if found.ips.is_empty() && !warned {
                 tracing::warn!("Tailscale was not detected; the hub is only reachable from this machine for now");

@@ -139,7 +139,7 @@ impl Node {
             paths,
             http: crate::app::proxy_client(),
             use_tailnet_name: hostname.is_none(),
-            hostname: RwLock::new(hostname.unwrap_or_else(tailnet::hostname)),
+            hostname: RwLock::new(hostname.unwrap_or_else(tailnet::local_hostname)),
             has_battery: hubmove::is_laptop(),
             allowed_hosts: access::local_hosts(port),
             hub_link: Mutex::default(),

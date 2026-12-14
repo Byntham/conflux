@@ -408,11 +408,18 @@ async fn the_dashboard_follows_a_tailnet_rename_on_the_same_connection() {
     let (first, link) = hub.app.machines.find("peer").unwrap();
     assert_eq!(first.id.as_deref(), Some("n1"));
 
+    hub.app.machines.import(&json!([{
+        "node": "n0", "report": {"hostname": "studio", "version": "0.1.0"},
+        "last_seen": "2026-01-01T00:00:00Z"
+    }, {
+        "node": "n2", "guest": true, "report": {"hostname": "studio", "version": "0.1.0"},
+        "last_seen": "2026-01-01T00:00:00Z"
+    }]));
     let status = json!({"Peer": {
         "key": {"ID": "n1", "DNSName": "Studio.example.ts.net."},
         "other": {"ID": "n2", "DNSName": "peer.example.ts.net."}
     }});
-    hub.app.machines.refresh_names(&status);
+    hub.app.refresh_names(&status);
     assert_eq!(hub.app.machines.find("studio").unwrap().1, link);
     assert_eq!(set_routing(&hub, "peer", true).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(set_routing(&hub, "studio", true).await.status(), StatusCode::OK);
@@ -428,12 +435,20 @@ async fn the_dashboard_follows_a_tailnet_rename_on_the_same_connection() {
     assert_eq!(local["hostname"], "studio");
     let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
     let rows = dashboard["machines"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["guest"], true);
+    assert_eq!(rows[2]["hostname"], "studio");
     assert_eq!(rows[1]["hostname"], "studio");
     assert_eq!(rows[1]["tailnet_name"], "studio.example.ts.net");
     assert_eq!(rows[1]["id"], "n1");
     assert_eq!(rows[1]["online"], true);
     assert_eq!(rows[1]["routing"], true);
+
+    let caller = hub.app.identify("127.0.0.1".parse().unwrap()).await;
+    let conflux::tailnet::Caller::Peer(peer) = caller else {
+        panic!("missing peer")
+    };
+    assert_eq!(peer.name.as_deref(), Some("studio.example.ts.net"));
 }
 
 #[tokio::test]
@@ -1000,10 +1015,11 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
         ..Default::default()
     };
     hub.app.guests.set("n2", approved).unwrap();
-    hub.app.machines.refresh_names(&json!({"Peer": {
+    hub.app.refresh_names(&json!({"Peer": {
         "guest": {"ID": "n2", "DNSName": "renamed.example.ts.net."},
         "other": {"ID": "n3", "DNSName": "peer.example.ts.net."}
     }}));
+    tailnet.calls_from(&hub, whois(2, &[]));
     let (status, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(dashboard["guest"], true);

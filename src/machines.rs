@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -79,7 +79,7 @@ impl Entry {
         self.node.clone().unwrap_or_else(|| self.report.hostname.clone())
     }
 
-    fn sync_hostname(&mut self) {
+    fn sync_hostname(&mut self) -> bool {
         if self.report.use_tailnet_name
             && let Some(name) = self.tailnet_name.as_deref().and_then(|dns| dns.split('.').next())
             && !name.is_empty()
@@ -89,7 +89,9 @@ impl Entry {
             if let Some(link) = &self.link {
                 let _ = link.commands.send(json!({ "type": "hostname", "hostname": name }));
             }
+            return true;
         }
+        false
     }
 
     fn machine(&self) -> Machine {
@@ -164,20 +166,21 @@ impl Machines {
         (key, id, receiver)
     }
 
-    pub fn refresh_names(&self, status: &Value) {
-        let Some(peers) = status["Peer"].as_object() else {
-            return;
-        };
+    pub(crate) fn refresh_names(&self, names: &HashMap<&str, String>) {
         let mut map = self.map.lock().unwrap();
-        for peer in peers.values() {
-            if let Some(id) = peer["ID"].as_str()
-                && let Some(entry) = map.get_mut(id)
-                && entry.node.is_some()
-                && let Some(dns) = crate::tailnet::TailnetSelf::from_peer(peer).dns_name
+        let mut renamed = HashSet::new();
+        for entry in map.values_mut() {
+            if let Some(dns) = entry.node.as_deref().and_then(|id| names.get(id))
+                && entry.tailnet_name.as_ref() != Some(dns)
             {
-                entry.tailnet_name = Some(dns);
-                entry.sync_hostname();
+                entry.tailnet_name = Some(dns.clone());
+                if entry.sync_hostname() && entry.link.is_some() && !entry.guest {
+                    renamed.insert(entry.report.hostname.clone());
+                }
             }
+        }
+        if !renamed.is_empty() {
+            map.retain(|_, e| e.link.is_some() || e.guest || !renamed.contains(&e.report.hostname));
         }
     }
 
