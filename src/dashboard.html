@@ -198,13 +198,18 @@
   .acct-head .email { display: block; text-overflow: ellipsis; }
   .acct-head small { flex: none; font-size: 12.5px; color: var(--muted); max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
   .banked { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 6px; margin: -6px; outline-offset: -4px; border: 0; background: none; }
-  .banked:hover, .banked b { color: var(--fg); font-weight: 500; }
+  .banked:hover, .banked b { color: var(--fg); }
+  .banked b { font-weight: 500; }
   .banked svg { transition: transform .18s ease-in-out; }
   .banked[aria-expanded=true] svg { transform: rotate(180deg); }
+  @container (max-width: 300px) {
+    .pill + * :is(.long, .bank-when) { display: none; }
+    .pill + .banked { gap: 2px; font-size: 12.5px; }
+  }
   @container (max-width: 225px) {
     .acct-head .long, .acct-sub .long { display: none; }
   }
-  @container (max-width: 172px) {
+  @container (max-width: 190px) {
     .acct-head .plan, .bank-when { display: none; }
     .acct-sub { font-size: 12.5px; }
     .banked { gap: 2px; }
@@ -595,6 +600,7 @@
     .update-all { height: 40px; margin-left: 4px; }
     .update-all.check { width: 40px; }
     #menu button { min-height: 44px; }
+    .banked { padding: 11px 6px; margin: -11px -6px; }
     .nav { flex: 1; flex-direction: row; justify-content: space-around; }
     .nav a { flex: 1; flex-direction: column; gap: 1px; padding: 9px 2px 7px; font-size: 12.5px; }
     .nav a:is(:hover, [aria-current="page"]) { background: none; }
@@ -1042,6 +1048,11 @@ function bankedResets(usage) {
   return { times, unknown, count, label: `${count} reset${count === 1 ? "" : "s"}` };
 }
 
+function resetCountdown(date) {
+  const left = until(date);
+  return left === "now" ? left : `in ${left}`;
+}
+
 function resetNote(a) {
   const { count, times, label } = bankedResets(a.usage);
   if (!count) return "";
@@ -1049,7 +1060,7 @@ function resetNote(a) {
   if (!times.length) return `<span>${banked}</span>`;
   const first = new Date(times[0]);
   const urgent = (!a.enabled || a.auto_reset === false) && first - Date.now() < 24 * HOUR_MS;
-  const next = `<span class="note${urgent ? "" : " quiet"}"><span class="bank-when">${count > 1 ? "next" : "expires"} </span>in ${until(first)}</span>`;
+  const next = `<span class="note${urgent ? "" : " quiet"}"><span class="bank-when">${count > 1 ? "next" : "expires"} </span>${resetCountdown(first)}</span>`;
   if (count === 1) return `<span title="${esc(first.toLocaleString())}">${banked} · ${next}</span>`;
   return `<button class="banked" id="bank-${esc(a.id)}" data-focus="bank-${esc(a.id)}" aria-expanded="false" aria-controls="expiries" aria-haspopup="dialog"><b>${banked}</b> · ${next}${icon("down")}</button>`;
 }
@@ -1061,17 +1072,19 @@ function showExpiries(button) {
   const items = times.map((at) => {
     const date = new Date(at);
     const day = date.toDateString() === new Date().toDateString() ? "Today" : shortDay(date);
-    return `<li><time datetime="${esc(at)}">${esc(day)}, ${esc(shortHour(date))}</time>in ${until(date)}</li>`;
+    return `<li><time datetime="${esc(at)}">${esc(day)}, ${esc(shortHour(date))}</time>${resetCountdown(date)}</li>`;
   });
   if (unknown > 0) items.push(`<li>${unknown} with unknown expiry</li>`);
   setHtml("expiry-list", items.join(""));
   const pop = $("expiries");
   const rect = button.getBoundingClientRect();
   if (rect.bottom < 0 || rect.top > innerHeight) return closeMenu();
-  const above = rect.top - 12, below = innerHeight - rect.bottom - 12;
+  const bar = document.querySelector(".topbar").offsetHeight;
+  const above = rect.top - bar - 12;
+  const below = innerHeight - rect.bottom - 12 - (bar && document.querySelector(".sidebar").offsetHeight);
   pop.style.maxHeight = `${Math.floor(Math.max(above, below))}px`;
   pop.style.left = `${Math.max(8, Math.min(rect.left + 6, innerWidth - pop.offsetWidth - 8))}px`;
-  const up = below < pop.offsetHeight || (above >= pop.offsetHeight && $("accounts").classList.contains("stack"));
+  const up = (above > below && below < pop.offsetHeight) || (bar && above >= pop.offsetHeight);
   pop.style.top = `${up ? rect.top - pop.offsetHeight - 4 : rect.bottom + 4}px`;
   button.setAttribute("aria-expanded", "true");
   menuAnchor = button;
@@ -1473,6 +1486,7 @@ function renderAccounts(d) {
   ledgerTracks = Math.max(1, ...columns.map((c) => c.length));
   const focus = focusedIn("accounts");
   setHtml("accounts", groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join(""));
+  if (!$("expiries").inert) currentAnchor()?.setAttribute("aria-expanded", "true");
   refocus("accounts", focus);
   fitLedger();
   if (!$("expiries").inert) showExpiries(currentAnchor());
