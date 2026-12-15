@@ -1001,7 +1001,7 @@ async fn dashboard_lists_usable_reset_expiries_even_with_auto_reset_off() {
         {"id":"unknown","status":"available"}
     ]}));
     reply(json!({"code":"reset"}));
-    usage(2);
+    usage(3);
     let r = h
         .http
         .post(format!("{}/conflux/api/accounts/{id}/reset", h.base))
@@ -1010,7 +1010,12 @@ async fn dashboard_lists_usable_reset_expiries_even_with_auto_reset_off() {
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
-    assert_eq!(dashboard().await["reset_expiries"], json!([later]));
+    let remaining = dashboard().await;
+    assert_eq!(
+        remaining["reset_credits"], 2,
+        "the first usage reply still counts the spent reset"
+    );
+    assert_eq!(remaining["reset_expiries"], json!([later]));
     usage(0);
     h.app.usage.poll(&e).await.unwrap();
     assert!(dashboard().await.get("reset_expiries").is_none());

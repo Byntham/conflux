@@ -767,14 +767,24 @@ impl Usage {
     }
 
     fn cache_reset_expiries(&self, e: &AccountEntry, credits: &[Value], spent: Option<&str>, started: DateTime<Utc>) {
-        let mut expiries: Vec<_> = available_resets(credits, Utc::now())
-            .filter(|(id, _)| Some(*id) != spent)
-            .filter_map(|(_, at)| at)
-            .collect();
+        let mut expiries = Vec::new();
+        let mut listed = 0;
+        let mut includes_spent = false;
+        for (id, expires) in available_resets(credits, Utc::now()) {
+            listed += 1;
+            if Some(id) == spent {
+                includes_spent = true;
+            } else {
+                expiries.extend(expires);
+            }
+        }
         expiries.sort_unstable();
         if let Some(s) = self.snaps.write().unwrap().get_mut(&e.id)
             && s.polled_at.is_none_or(|at| at <= started)
         {
+            if includes_spent && s.reset_credits == listed {
+                s.reset_credits -= 1;
+            }
             expiries.truncate(s.reset_credits as usize);
             s.reset_expiries = expiries;
         }
@@ -982,13 +992,14 @@ impl Usage {
                 if !round_due && self.get(&e.id).updated_at.is_some() {
                     continue;
                 }
-                if let Err(err) = self.poll(&e).await {
+                let poll = self.poll(&e).await;
+                if let Err(err) = &poll {
                     tracing::warn!(account = %e.id, "usage poll failed: {err}");
                 }
                 if e.provider == Provider::Codex && self.get(&e.id).reset_credits > 0 {
                     if round_due && self.auto_reset_enabled(&store, &e) {
                         tokio::spawn(self.clone().check_expiring_reset(store.clone(), e));
-                    } else {
+                    } else if poll.is_ok() {
                         let usage = self.clone();
                         tokio::spawn(async move { usage.poll_reset_expiries(&e).await });
                     }
