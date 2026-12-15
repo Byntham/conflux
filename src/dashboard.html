@@ -194,6 +194,26 @@
   .note { color: var(--warn); font-weight: 600; }
   .note.bad { color: var(--bad); }
   .note.quiet { font-weight: 420; color: var(--muted); }
+  .reset-bank { flex: 1 0 100%; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; white-space: nowrap; }
+  .reset-bank button { grid-area: 1 / 1; display: flex; align-items: center; gap: 5px; padding: 0; background: none; border: 0; color: var(--fg-2); min-height: 36px; }
+  .reset-bank svg { transition: transform .18s ease-in-out; }
+  .reset-bank [aria-expanded=true] svg { transform: rotate(180deg); }
+  .reset-next, .reset-list { grid-area: 1 / 2; margin: 0 0 0 10px; justify-self: start; }
+  .reset-next { transition: opacity .06s .15s; }
+  .reset-bank [aria-expanded=true] + .reset-next { opacity: 0; transition-delay: 0s; }
+  .reset-list { min-width: 0; max-width: calc(100% - 10px); display: flex; overflow-x: auto; scrollbar-width: thin; list-style: none; padding: 0; line-height: 1.3; clip-path: inset(0 100% 0 0); transition: clip-path .18s ease-in-out; }
+  .reset-list:not([inert]) { clip-path: inset(0); }
+  .reset-list:focus-visible { outline-offset: -2px; }
+  .reset-list li { padding: 0 16px; border-left: 1px solid var(--line); color: var(--fg-2); }
+  .reset-list time { display: block; color: var(--muted); font-size: 12.5px; }
+  @media (max-width: 560px) {
+    .reset-bank button { flex-direction: row-reverse; gap: 8px; }
+    .reset-bank button span { transition: opacity .06s .15s; }
+    .reset-bank [aria-expanded=true] span { opacity: 0; transition-delay: 0s; }
+    .reset-list { grid-column: 1 / -1; margin-left: 26px; max-width: calc(100% - 26px); }
+    .reset-list li { padding: 0 8px; }
+    .reset-list li:first-child { padding-left: 0; border: 0; }
+  }
   .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 18px; }
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
   .ledger.snug .email wbr { display: none; }
@@ -649,6 +669,7 @@
   <symbol id="i-requests" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
   <symbol id="i-machines" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.6"/><rect x="3" y="13" width="18" height="7" rx="1.6"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-3.9L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 3.9L20 15M20 20v-5h-5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.500A1.5 1.5 0 0 1 15 5v.5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></symbol>
@@ -1007,8 +1028,7 @@ function renderNotes(a) {
     const when = { off: "Skip at plan limit", pool: "Use after pool limit", account: "Use after account limit" };
     notes.push(`<span class="note quiet">${creditBalance(a)} · ${when[a.credit_mode]}</span>`);
   }
-  if (a.usage.reset_credits) notes.push(`<span class="note quiet">${resetsBanked(a)}</span>`);
-  if (a.auto_reset) notes.push('<span class="note quiet">Auto-reset on</span>');
+  if (a.usage.reset_credits) notes.push(resetNote(a));
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
   return notes;
@@ -1018,11 +1038,40 @@ function resetsBanked(a) {
   return a.usage.reset_credits === 1 ? "1 reset banked" : `${a.usage.reset_credits} resets banked`;
 }
 
+function resetNote(a) {
+  const banked = resetsBanked(a);
+  const now = new Date();
+  const times = (a.usage.reset_expiries || []).filter((at) => Date.parse(at) > now);
+  if (!times.length) return `<span class="note quiet">${banked}</span>`;
+  const first = new Date(times[0]);
+  const urgent = a.auto_reset === false && first - now < 24 * HOUR_MS;
+  const next = `<span class="note${urgent ? "" : " quiet"}" title="${esc(first.toLocaleString())}">${a.usage.reset_credits > 1 ? "next " : ""}expires in ${until(first)}</span>`;
+  if (a.usage.reset_credits === 1) return `<span class="note quiet">${banked} · ${next}</span>`;
+  const items = times.map((at) => {
+    const date = new Date(at);
+    const day = date.toDateString() === now.toDateString() ? "Today" : shortDay(date);
+    return `<li>in ${until(date)}<time datetime="${esc(at)}" title="${esc(date.toLocaleString())}">${esc(day)}, ${esc(shortHour(date))}</time></li>`;
+  });
+  const unknown = a.usage.reset_credits - times.length;
+  if (unknown > 0) items.push(`<li>${unknown} with unknown expiry</li>`);
+  const id = `exp-${esc(a.id)}`;
+  return `<div class="reset-bank note quiet">
+    <button aria-expanded="false" aria-controls="${id}" data-focus="toggle-${id}"><span>${banked}</span>${icon("right")}</button>
+    <span class="reset-next">${next}</span>
+    <ol class="reset-list" id="${id}" data-focus="${id}" tabindex="0" aria-label="Reset expiry times" inert>${items.join("")}</ol>
+  </div>`;
+}
+
+function setResetOpen(button, open) {
+  button.setAttribute("aria-expanded", String(open));
+  button.nextElementSibling.inert = open;
+  $(button.getAttribute("aria-controls")).inert = !open;
+}
+
 function accountMeta(a) {
-  const parts = [];
-  if (a.plan) parts.push(esc(titleCase(a.plan)));
-  if (a.cache_hit != null) parts.push(`cache hit ${a.cache_hit}%`);
-  return parts.length ? `<span title="${parts.join(", ")}">${parts.join(", ")}</span>` : "";
+  const auto = a.auto_reset == null ? "" : `Auto-reset ${a.auto_reset ? "on" : "off"}`;
+  const meta = [esc(titleCase(a.plan)), auto].filter(Boolean).join(" · ");
+  return meta ? `<span>${meta}</span>` : "";
 }
 
 function renderAccount(a, columns, tracks) {
@@ -1405,7 +1454,19 @@ function renderAccounts(d) {
   const groups = shown.map((p) => [p, d.accounts.filter((a) => a.provider === p).sort((x, y) => severity(x) - severity(y))]);
   const columns = groups.map(([, accounts]) => windowColumns(accounts));
   ledgerTracks = Math.max(1, ...columns.map((c) => c.length));
-  setHtml("accounts", groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join(""));
+  const html = groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join("");
+  if (rendered.get("accounts") !== html) {
+    const focus = focusedIn("accounts");
+    const open = [...$("accounts").querySelectorAll(".reset-list:not([inert])")].map((list) => [list.id, list.scrollLeft]);
+    setHtml("accounts", html);
+    for (const [id, left] of open) {
+      const list = $(id);
+      if (!list) continue;
+      setResetOpen(list.parentElement.querySelector("button"), true);
+      list.scrollLeft = left;
+    }
+    refocus("accounts", focus);
+  }
   fitLedger();
 }
 
@@ -3021,6 +3082,8 @@ document.addEventListener("click", (ev) => {
     return;
   }
   if (menuAnchor && !ev.target.closest("#menu")) closeMenu();
+  const reset = ev.target.closest(".reset-bank button");
+  if (reset) return setResetOpen(reset, reset.getAttribute("aria-expanded") !== "true");
   const copy = ev.target.closest("[data-copy], [data-copy-text]");
   if (copy) return copyText(copy.dataset.copyText ?? $(copy.dataset.copy).textContent).then(() => toast("Copied"), showError);
   if (ev.target.closest("[data-close]")) return closeModal();

@@ -394,6 +394,7 @@ mod tests {
             ],
             overage_in_use: false,
             reset_credits: 0,
+            reset_expiries: vec![],
             credits: None,
             extra_usage: None,
             updated_at: Some(now),

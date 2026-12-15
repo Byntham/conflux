@@ -550,6 +550,7 @@ pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>)
 pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
     app.usage.poll(&e).await?;
+    app.usage.poll_reset_expiries(&e).await;
     Ok(Json(account_view(&app, &e)))
 }
 
