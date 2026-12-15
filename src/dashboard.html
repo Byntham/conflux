@@ -164,7 +164,7 @@
   .acct-pool { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 750; color: var(--fg); }
   .acct-pool small { font-size: 13.5px; font-weight: 420; color: var(--muted); }
   .acct { padding-top: 10px; padding-bottom: 12px; border-top: 1px solid var(--line); row-gap: 8px; }
-  .acct-id { min-width: 0; }
+  .acct-id { min-width: 0; container-type: inline-size; }
   .email { font-weight: 600; overflow: hidden; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .acct-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; margin-top: 1px; font-size: 13.5px; color: var(--muted); }
   .acct-menu { justify-self: end; }
@@ -194,28 +194,26 @@
   .note { color: var(--warn); font-weight: 600; }
   .note.bad { color: var(--bad); }
   .note.quiet { font-weight: 420; color: var(--muted); }
-  .reset-bank { flex: 1 0 100%; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; white-space: nowrap; }
-  .reset-bank button { grid-area: 1 / 1; display: flex; align-items: center; gap: 5px; padding: 0; background: none; border: 0; color: var(--fg-2); min-height: 36px; }
-  .reset-bank svg { transition: transform .18s ease-in-out; }
-  .reset-bank [aria-expanded=true] svg { transform: rotate(180deg); }
-  .reset-next, .reset-list { grid-area: 1 / 2; margin: 0 0 0 10px; justify-self: start; }
-  .reset-next { white-space: normal; text-wrap: balance; transition: opacity .06s .15s; }
-  .reset-bank [aria-expanded=true] + .reset-next { opacity: 0; transition-delay: 0s; }
-  .reset-list { min-width: 0; max-width: calc(100% - 10px); display: flex; overflow-x: auto; scrollbar-width: thin; list-style: none; padding: 0; line-height: 1.3; clip-path: inset(0 100% 0 0); transition: clip-path .18s ease-in-out; }
-  .reset-list:not([inert]) { clip-path: inset(0); }
-  .reset-list:focus-visible { outline-offset: -2px; }
-  .reset-list li { padding: 0 16px; border-left: 1px solid var(--line); color: var(--fg-2); }
-  .reset-list time { display: block; color: var(--muted); font-size: 12.5px; }
-  @media (max-width: 560px) {
-    .reset-bank button { flex-direction: row-reverse; justify-content: flex-end; min-height: 44px; gap: 8px; padding-left: 10px; margin-left: -10px; }
-    .reset-bank [aria-expanded=true] { width: 44px; outline-offset: -2px; }
-    .reset-bank [aria-expanded=true] + .reset-next { transition: none; }
-    .reset-bank button span { pointer-events: none; transition: opacity .06s .15s; }
-    .reset-bank [aria-expanded=true] span { opacity: 0; transition-delay: 0s; }
-    .reset-list { grid-column: 1 / -1; margin-left: 36px; max-width: calc(100% - 36px); }
-    .reset-list li { padding: 0 8px; }
-    .reset-list li:first-child { padding-left: 0; border: 0; }
+  .acct-head { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+  .acct-head .email { display: block; text-overflow: ellipsis; }
+  .acct-head small { flex: none; font-size: 12.5px; color: var(--muted); max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+  .banked { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 6px; margin: -6px; outline-offset: -4px; border: 0; background: none; }
+  .banked:hover, .banked b { color: var(--fg); font-weight: 500; }
+  .banked svg { transition: transform .18s ease-in-out; }
+  .banked[aria-expanded=true] svg { transform: rotate(180deg); }
+  @container (max-width: 225px) {
+    .acct-head .long, .acct-sub .long { display: none; }
   }
+  @container (max-width: 172px) {
+    .acct-head .plan, .bank-when { display: none; }
+    .acct-sub { font-size: 12.5px; }
+    .banked { gap: 2px; }
+  }
+  #expiries { position: fixed; z-index: 30; width: min(250px, calc(100vw - 16px)); overflow: auto; overscroll-behavior: contain; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; transition: opacity .16s, transform .16s; }
+  #expiries[inert] { visibility: hidden; opacity: 0; transform: translateY(-4px); transition: opacity .16s, transform .16s, visibility 0s .16s; }
+  #expiries ol { margin: 6px 0 0; padding: 0; list-style: none; }
+  #expiries li { display: flex; justify-content: space-between; gap: 8px; line-height: 1.8; color: var(--muted); }
+  #expiries time { color: var(--fg); }
   .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 18px; }
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
   .ledger.snug .email wbr { display: none; }
@@ -671,7 +669,7 @@
   <symbol id="i-requests" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
   <symbol id="i-machines" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.6"/><rect x="3" y="13" width="18" height="7" rx="1.6"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-3.9L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 3.9L20 15M20 20v-5h-5"/></symbol>
-  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.500A1.5 1.5 0 0 1 15 5v.5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></symbol>
@@ -784,6 +782,7 @@
   </div>
 </div>
 <div id="menu" role="menu" hidden></div>
+<div id="expiries" role="dialog" aria-labelledby="expiry-title" tabindex="-1" inert><strong id="expiry-title">Reset expiries</strong><ol id="expiry-list"></ol></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status" hidden></div>
 <dialog id="modal"><div class="modal" id="modal-body"></div></dialog>
@@ -1030,7 +1029,6 @@ function renderNotes(a) {
     const when = { off: "Skip at plan limit", pool: "Use after pool limit", account: "Use after account limit" };
     notes.push(`<span class="note quiet">${creditBalance(a)} · ${when[a.credit_mode]}</span>`);
   }
-  if (a.usage.reset_credits) notes.push(resetNote(a));
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
   return notes;
@@ -1041,51 +1039,65 @@ function bankedResets(usage) {
   const times = known.filter((at) => Date.parse(at) > Date.now());
   const unknown = (usage.reset_credits || 0) - known.length;
   const count = times.length + unknown;
-  return { times, unknown, count, banked: count === 1 ? "1 reset banked" : `${count} resets banked` };
+  return { times, unknown, count, label: `${count} reset${count === 1 ? "" : "s"}` };
 }
 
 function resetNote(a) {
-  const { times, unknown, count, banked } = bankedResets(a.usage);
+  const { count, times, label } = bankedResets(a.usage);
   if (!count) return "";
-  const now = new Date();
-  if (!times.length) return `<span class="note quiet">${banked}</span>`;
+  const banked = `${label}<span class="long"> banked</span>`;
+  if (!times.length) return `<span>${banked}</span>`;
   const first = new Date(times[0]);
-  const urgent = (!a.enabled || a.auto_reset === false) && first - now < 24 * HOUR_MS;
-  const next = `<span class="note${urgent ? "" : " quiet"}" title="${esc(first.toLocaleString())}">${count > 1 ? "next " : ""}expires in ${until(first)}</span>`;
-  if (count === 1) return `<span class="note quiet">${banked} · ${next}</span>`;
-  const items = times.map((at) => {
-    const date = new Date(at);
-    const day = date.toDateString() === now.toDateString() ? "Today" : shortDay(date);
-    return `<li>in ${until(date)}<time datetime="${esc(at)}" title="${esc(date.toLocaleString())}">${esc(day)}, ${esc(shortHour(date))}</time></li>`;
-  });
-  if (unknown > 0) items.push(`<li>${unknown} with unknown expiry</li>`);
-  const id = `exp-${esc(a.id)}`;
-  return `<div class="reset-bank note quiet">
-    <button aria-expanded="false" aria-controls="${id}" data-focus="toggle-${id}"><span>${banked}</span>${icon("right")}</button>
-    <span class="reset-next">${next}</span>
-    <ol class="reset-list" id="${id}" data-focus="${id}" tabindex="0" aria-label="Reset expiry times" inert>${items.join("")}</ol>
-  </div>`;
+  const urgent = (!a.enabled || a.auto_reset === false) && first - Date.now() < 24 * HOUR_MS;
+  const next = `<span class="note${urgent ? "" : " quiet"}"><span class="bank-when">${count > 1 ? "next" : "expires"} </span>in ${until(first)}</span>`;
+  if (count === 1) return `<span title="${esc(first.toLocaleString())}">${banked} · ${next}</span>`;
+  return `<button class="banked" id="bank-${esc(a.id)}" data-focus="bank-${esc(a.id)}" aria-expanded="false" aria-controls="expiries" aria-haspopup="dialog"><b>${banked}</b> · ${next}${icon("down")}</button>`;
 }
 
-function setResetOpen(button, open) {
-  button.setAttribute("aria-expanded", String(open));
-  button.nextElementSibling.inert = open;
-  $(button.getAttribute("aria-controls")).inert = !open;
+function showExpiries(button) {
+  const a = latest.accounts.find((x) => `bank-${x.id}` === button?.id);
+  if (!a) return closeMenu();
+  const { times, unknown } = bankedResets(a.usage);
+  const items = times.map((at) => {
+    const date = new Date(at);
+    const day = date.toDateString() === new Date().toDateString() ? "Today" : shortDay(date);
+    return `<li><time datetime="${esc(at)}">${esc(day)}, ${esc(shortHour(date))}</time>in ${until(date)}</li>`;
+  });
+  if (unknown > 0) items.push(`<li>${unknown} with unknown expiry</li>`);
+  setHtml("expiry-list", items.join(""));
+  const pop = $("expiries");
+  const rect = button.getBoundingClientRect();
+  if (rect.bottom < 0 || rect.top > innerHeight) return closeMenu();
+  const above = rect.top - 12, below = innerHeight - rect.bottom - 12;
+  pop.style.maxHeight = `${Math.floor(Math.max(above, below))}px`;
+  pop.style.left = `${Math.max(8, Math.min(rect.left + 6, innerWidth - pop.offsetWidth - 8))}px`;
+  const up = below < pop.offsetHeight || (above >= pop.offsetHeight && $("accounts").classList.contains("stack"));
+  pop.style.top = `${up ? rect.top - pop.offsetHeight - 4 : rect.bottom + 4}px`;
+  button.setAttribute("aria-expanded", "true");
+  menuAnchor = button;
+  if (pop.inert) {
+    pop.inert = false;
+    pop.scrollTop = 0;
+    pop.focus({ preventScroll: true });
+  }
 }
 
 function accountMeta(a) {
-  const auto = a.auto_reset == null ? "" : `Auto-reset ${a.auto_reset ? "on" : "off"}`;
-  const meta = [esc(titleCase(a.plan)), auto].filter(Boolean).join(" · ");
-  return meta ? `<span>${meta}</span>` : "";
+  const plan = esc(titleCase(a.plan));
+  if (a.auto_reset == null) return plan;
+  return `${plan ? `<span class="plan">${plan} · </span>` : ""}Auto<span class="long">-reset</span> ${a.auto_reset ? "on" : "off"}`;
 }
 
 function renderAccount(a, columns, tracks) {
   const name = mask(a.email || a.id);
   const more = renderNotes(a).join("");
+  const reset = resetNote(a);
+  const meta = accountMeta(a);
+  const email = `<div class="email" title="${esc(name)}">${reset ? esc(name) : breakableEmail(name)}</div>`;
   return `<div class="acct ${a.enabled ? "" : "off"} ${a.billing_blocked ? "blocked" : ""}">
     <div class="acct-id">
-      <div class="email" title="${esc(name)}">${breakableEmail(name)}</div>
-      <div class="acct-sub">${statusPill(a)}${accountMeta(a)}</div>
+      ${reset ? `<div class="acct-head">${email}<small>${meta}</small></div>` : email}
+      <div class="acct-sub">${statusPill(a)}${reset || (meta && `<span>${meta}</span>`)}</div>
     </div>
     ${renderMeters(a, columns, tracks)}
     <div class="acct-menu"><button class="icon-btn" data-menu="${esc(a.id)}" title="More actions" aria-label="More actions for ${esc(name)}" aria-haspopup="menu">${icon("more")}</button></div>
@@ -1459,19 +1471,11 @@ function renderAccounts(d) {
   const groups = shown.map((p) => [p, d.accounts.filter((a) => a.provider === p).sort((x, y) => severity(x) - severity(y))]);
   const columns = groups.map(([, accounts]) => windowColumns(accounts));
   ledgerTracks = Math.max(1, ...columns.map((c) => c.length));
-  const html = groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join("");
-  if (rendered.get("accounts") !== html) {
-    const focus = focusedIn("accounts");
-    const open = [...$("accounts").querySelectorAll(".reset-list:not([inert])")].map((list) => [list.id, list.scrollLeft]);
-    setHtml("accounts", html);
-    for (const [id] of open) {
-      const list = $(id);
-      if (list) setResetOpen(list.parentElement.querySelector("button"), true);
-    }
-    for (const [id, left] of open) if (left && $(id)) $(id).scrollLeft = left;
-    refocus("accounts", focus);
-  }
+  const focus = focusedIn("accounts");
+  setHtml("accounts", groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join(""));
+  refocus("accounts", focus);
   fitLedger();
+  if (!$("expiries").inert) showExpiries(currentAnchor());
 }
 
 let ledgerTracks = 1;
@@ -2702,6 +2706,7 @@ async function loginDevice(provider, email) {
 
 function currentAnchor() {
   if (!menuAnchor || menuAnchor.isConnected) return menuAnchor;
+  if (menuAnchor.matches(".banked")) return $(menuAnchor.id);
   if (menuAnchor.hasAttribute("data-add-menu")) return [...document.querySelectorAll("[data-add-menu]")].find((b) => b.offsetParent) || null;
   const key = ["data-guest-id", "data-machine", "data-menu"].find((k) => menuAnchor.getAttribute(k));
   return key ? document.querySelector(`[data-menu][${key}="${CSS.escape(menuAnchor.getAttribute(key))}"]`) : null;
@@ -2709,7 +2714,10 @@ function currentAnchor() {
 
 function closeMenu() {
   $("menu").hidden = true;
-  currentAnchor()?.removeAttribute("aria-expanded");
+  $("expiries").inert = true;
+  const anchor = currentAnchor();
+  if (anchor?.matches(".banked")) anchor.setAttribute("aria-expanded", "false");
+  else anchor?.removeAttribute("aria-expanded");
   menuAnchor = null;
 }
 
@@ -2721,9 +2729,9 @@ function accountMenu(a) {
   const usage = a.needs_login
     ? `<button role="menuitem" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button><hr>`
     : `<button role="menuitem" data-act="usage" data-id="${id}">Check usage now${a.usage.updated_at ? `<span class="menu-sub">Checked ${esc(minutesAgo(a.usage.updated_at))}</span>` : ""}</button><hr>`;
-  const { count, banked } = bankedResets(a.usage);
+  const { count, label } = bankedResets(a.usage);
   const reset = count && !a.needs_login
-    ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${banked}</span></button><hr>`
+    ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${label} banked</span></button><hr>`
     : "";
   const autoReset = a.auto_reset != null
     ? `<button role="menuitem" data-act="auto-reset" data-id="${id}" data-on="${!a.auto_reset}">${a.auto_reset ? "Turn off auto-reset" : "Use expiring resets automatically"}<span class="menu-sub">In the last 10 minutes before expiry</span></button>`
@@ -3049,7 +3057,7 @@ $("menu").addEventListener("keydown", (ev) => {
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") $("tip").hidden = true;
-  if (ev.key !== "Escape" || !menuAnchor) return;
+  if (!menuAnchor || !(ev.key === "Escape" || ev.key === "Tab" && !$("expiries").inert)) return;
   const anchor = currentAnchor();
   closeMenu();
   anchor?.focus();
@@ -3079,16 +3087,16 @@ document.addEventListener("focusin", (ev) => { if (ev.target.matches?.(":focus-v
 document.addEventListener("focusout", (ev) => { if (tipFor && tipFor === ev.target.closest?.("[data-tip]")) $("tip").hidden = true; });
 
 document.addEventListener("click", (ev) => {
-  const menuButton = ev.target.closest("[data-menu]");
+  const menuButton = ev.target.closest("[data-menu], .banked");
   if (menuButton) {
     const reopen = currentAnchor() !== menuButton;
     closeMenu();
-    if (reopen) openMenu(menuButton);
+    if (!reopen) return;
+    if (menuButton.matches(".banked")) return showExpiries(menuButton);
+    openMenu(menuButton);
     return;
   }
-  if (menuAnchor && !ev.target.closest("#menu")) closeMenu();
-  const reset = ev.target.closest(".reset-bank button");
-  if (reset) return setResetOpen(reset, reset.getAttribute("aria-expanded") !== "true");
+  if (menuAnchor && !ev.target.closest("#menu, #expiries")) closeMenu();
   const copy = ev.target.closest("[data-copy], [data-copy-text]");
   if (copy) return copyText(copy.dataset.copyText ?? $(copy.dataset.copy).textContent).then(() => toast("Copied"), showError);
   if (ev.target.closest("[data-close]")) return closeModal();
