@@ -830,6 +830,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
     let view: serde_json::Value = r.json().await.unwrap();
     assert_eq!(view["usage"]["reset_credits"], 1);
+    assert_eq!(view["usage"]["reset_expiries"].as_array().unwrap().len(), 1);
     assert_eq!(view["usage"]["windows"][0]["used_pct"], 0.0);
     assert!(h.app.router.cooldowns(&id).is_empty());
 
@@ -994,6 +995,22 @@ async fn dashboard_lists_usable_reset_expiries_even_with_auto_reset_off() {
     assert_eq!(snapshot["reset_credits"], 3);
     assert_eq!(snapshot["reset_expiries"], json!([soon, later]));
     assert_eq!(h.hits_for("at-c"), 2, "listing an expiring reset must not spend it");
+    reply(json!({"credits":[
+        {"id":"later","status":"available","expires_at":later},
+        {"id":"soon","status":"available","expires_at":soon},
+        {"id":"unknown","status":"available"}
+    ]}));
+    reply(json!({"code":"reset"}));
+    usage(2);
+    let r = h
+        .http
+        .post(format!("{}/conflux/api/accounts/{id}/reset", h.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(dashboard().await["reset_expiries"], json!([later]));
     usage(0);
     h.app.usage.poll(&e).await.unwrap();
     assert!(dashboard().await.get("reset_expiries").is_none());

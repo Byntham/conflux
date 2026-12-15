@@ -736,8 +736,10 @@ impl Usage {
                 snap.reset_expiries = std::mem::take(&mut old.reset_expiries);
             }
         }
-        self.record(&e.id, snap.windows.iter(), now);
+        let windows = snap.windows.clone();
         snaps.insert(e.id.clone(), snap);
+        drop(snaps);
+        self.record(&e.id, windows.iter(), now);
         Ok(())
     }
 
@@ -760,7 +762,13 @@ impl Usage {
         let started = Utc::now();
         let v = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
         let credits = v["credits"].as_array().cloned().unwrap_or_default();
-        let mut expiries: Vec<_> = available_resets(&credits, Utc::now())
+        self.cache_reset_expiries(e, &credits, None, started);
+        Ok(credits)
+    }
+
+    fn cache_reset_expiries(&self, e: &AccountEntry, credits: &[Value], spent: Option<&str>, started: DateTime<Utc>) {
+        let mut expiries: Vec<_> = available_resets(credits, Utc::now())
+            .filter(|(id, _)| Some(*id) != spent)
             .filter_map(|(_, at)| at)
             .collect();
         expiries.sort_unstable();
@@ -770,7 +778,6 @@ impl Usage {
             expiries.truncate(s.reset_credits as usize);
             s.reset_expiries = expiries;
         }
-        Ok(credits)
     }
 
     pub async fn poll_reset_expiries(&self, e: &AccountEntry) {
@@ -843,6 +850,7 @@ impl Usage {
         } else {
             (manual, automatic)
         };
+        let mut spent = None;
         let outcome = if let Some(u) = unanswered.as_ref()
             && credits
                 .iter()
@@ -874,6 +882,10 @@ impl Usage {
             {
                 *unanswered = other.take();
             }
+            spent = unanswered
+                .as_ref()
+                .map(|u| u.credit_id.clone())
+                .or_else(|| soonest.map(|(id, _)| id.to_owned()));
             self.consume_reset(e, unanswered, soonest).await
         };
         if matches!(outcome, Ok(ResetOutcome::Reset))
@@ -891,6 +903,9 @@ impl Usage {
             });
         }
         self.poll_after_reset(e).await;
+        if matches!(outcome, Ok(ResetOutcome::Reset)) {
+            self.cache_reset_expiries(e, &credits, spent.as_deref(), Utc::now());
+        }
         outcome
     }
 
@@ -964,13 +979,14 @@ impl Usage {
                 if e.credentials().generation == 0 || e.needs_login().is_some() {
                     continue;
                 }
-                if (round_due || self.get(&e.id).updated_at.is_none())
-                    && let Err(err) = self.poll(&e).await
-                {
+                if !round_due && self.get(&e.id).updated_at.is_some() {
+                    continue;
+                }
+                if let Err(err) = self.poll(&e).await {
                     tracing::warn!(account = %e.id, "usage poll failed: {err}");
                 }
-                if round_due && e.provider == Provider::Codex && self.get(&e.id).reset_credits > 0 {
-                    if self.auto_reset_enabled(&store, &e) {
+                if e.provider == Provider::Codex && self.get(&e.id).reset_credits > 0 {
+                    if round_due && self.auto_reset_enabled(&store, &e) {
                         tokio::spawn(self.clone().check_expiring_reset(store.clone(), e));
                     } else {
                         let usage = self.clone();
