@@ -164,6 +164,7 @@ pub async fn data(
         for account in &mut accounts {
             account.email = None;
             account.usage.credits = None;
+            account.usage.reset_expiries.clear();
             account.usage.extra_usage = None;
             account.usage.overage_in_use = false;
             account.credit_mode = None;

@@ -830,6 +830,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
     let view: serde_json::Value = r.json().await.unwrap();
     assert_eq!(view["usage"]["reset_credits"], 1);
+    assert_eq!(view["usage"]["reset_expiries"].as_array().unwrap().len(), 1);
     assert_eq!(view["usage"]["windows"][0]["used_pct"], 0.0);
     assert!(h.app.router.cooldowns(&id).is_empty());
 
@@ -947,6 +948,80 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
 }
 
 #[tokio::test]
+async fn dashboard_lists_usable_reset_expiries_even_with_auto_reset_off() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Codex, "c").await;
+    let e = h.app.store.get(&id).unwrap();
+    e.update_settings(|s| s.auto_reset = false).unwrap();
+    let reply = |v: serde_json::Value| h.reply("at-c", Reply::Json(200, vec![], v.to_string()));
+    let usage = |n| reply(json!({"rate_limit_reset_credits":{"available_count":n}}));
+    let now = Utc::now().timestamp();
+    let soon = chrono::DateTime::from_timestamp(now + 300, 0).unwrap();
+    let later = chrono::DateTime::from_timestamp(now + 32400, 0).unwrap();
+    usage(3);
+    reply(json!({"credits":[
+        {"id":"later","status":"available","expires_at":later},
+        {"id":"unknown","status":"available"},
+        {"id":"used","status":"redeemed","expires_at":now+120},
+        {"id":"other","status":"available","reset_type":"other","expires_at":now+120},
+        {"id":"lapsed","status":"available","expires_at":now-1},
+        {"id":"unsupported","status":"available","is_supported_by_plan":false,"expires_at":now+120},
+        {"id":"soon","status":"available","expires_at":soon.timestamp()}
+    ]}));
+    let poller = tokio::spawn(h.app.usage.clone().run_poller(h.app.store.clone()));
+    let dashboard = || async {
+        h.http
+            .get(format!("{}/conflux/api/dashboard", h.base))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["accounts"][0]["usage"]
+            .clone()
+    };
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snap = dashboard().await;
+            if snap["reset_expiries"].is_array() {
+                break snap;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    poller.abort();
+    assert_eq!(snapshot["reset_credits"], 3);
+    assert_eq!(snapshot["reset_expiries"], json!([soon, later]));
+    assert_eq!(h.hits_for("at-c"), 2, "listing an expiring reset must not spend it");
+    reply(json!({"credits":[
+        {"id":"later","status":"available","expires_at":later},
+        {"id":"soon","status":"available","expires_at":soon},
+        {"id":"unknown","status":"available"}
+    ]}));
+    reply(json!({"code":"reset"}));
+    usage(3);
+    let r = h
+        .http
+        .post(format!("{}/conflux/api/accounts/{id}/reset", h.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let remaining = dashboard().await;
+    assert_eq!(
+        remaining["reset_credits"], 2,
+        "the first usage reply still counts the spent reset"
+    );
+    assert_eq!(remaining["reset_expiries"], json!([later]));
+    usage(0);
+    h.app.usage.poll(&e).await.unwrap();
+    assert!(dashboard().await.get("reset_expiries").is_none());
+}
+
+#[tokio::test]
 async fn codex_poller_uses_expiring_resets_unless_disabled() {
     let h = Harness::new().await;
     let id = h.add(Provider::Codex, "c").await;
@@ -993,6 +1068,9 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
         after_failure + 1,
         "even a retry needs a confirmed expiry"
     );
+    let expiries = h.app.usage.get(&id).reset_expiries;
+    assert_eq!(expiries.len(), 2);
+    assert!(expiries[0] < expiries[1]);
 
     h.reply("at-c", usage(2));
     h.reply("at-c", credits(7));

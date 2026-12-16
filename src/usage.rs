@@ -130,6 +130,8 @@ pub struct Snapshot {
     pub overage_in_use: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reset_credits: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reset_expiries: Vec<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<Credits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,13 +429,13 @@ async fn codex_answer(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     Ok(resp.json().await?)
 }
 
-fn soonest_reset(credits: &[Value], now: DateTime<Utc>) -> Option<(&str, Option<DateTime<Utc>>)> {
+fn available_resets(credits: &[Value], now: DateTime<Utc>) -> impl Iterator<Item = (&str, Option<DateTime<Utc>>)> {
     credits
         .iter()
         .filter(|c| c["status"] == "available")
         .filter(|c| c["reset_type"].as_str().is_none_or(|t| t == "codex_rate_limits"))
         .filter(|c| c["is_supported_by_plan"] != false)
-        .filter_map(|c| {
+        .filter_map(move |c| {
             let expires = match &c["expires_at"] {
                 Value::String(raw) => parse_reset(raw),
                 Value::Number(n) => parse_reset(&n.to_string()),
@@ -442,7 +444,6 @@ fn soonest_reset(credits: &[Value], now: DateTime<Utc>) -> Option<(&str, Option<
             let id = c["id"].as_str().filter(|id| !id.trim().is_empty())?;
             expires.is_none_or(|t| t > now).then_some((id, expires))
         })
-        .min_by_key(|(id, expires)| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), *id))
 }
 
 type History = HashMap<String, Vec<Sample>>;
@@ -715,7 +716,8 @@ impl Usage {
             }
             anyhow::bail!("the {} usage response has no usage", e.provider.display_name());
         }
-        if let Some(old) = self.snaps.read().unwrap().get(&e.id) {
+        let mut snaps = self.snaps.write().unwrap();
+        if let Some(old) = snaps.get_mut(&e.id) {
             if e.provider == Provider::Codex {
                 for w in old
                     .shared_windows()
@@ -730,9 +732,14 @@ impl Usage {
             if body["rate_limit_reset_credits"]["available_count"].is_null() {
                 snap.reset_credits = old.reset_credits;
             }
+            if snap.reset_credits == old.reset_credits {
+                snap.reset_expiries = std::mem::take(&mut old.reset_expiries);
+            }
         }
-        self.record(&e.id, snap.windows.iter(), now);
-        self.snaps.write().unwrap().insert(e.id.clone(), snap);
+        let windows = snap.windows.clone();
+        snaps.insert(e.id.clone(), snap);
+        drop(snaps);
+        self.record(&e.id, windows.iter(), now);
         Ok(())
     }
 
@@ -749,6 +756,47 @@ impl Usage {
             r = r.header("Chatgpt-Account-Id", acct);
         }
         r
+    }
+
+    async fn list_resets(&self, e: &AccountEntry) -> anyhow::Result<Vec<Value>> {
+        let started = Utc::now();
+        let v = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
+        let credits = v["credits"].as_array().cloned().unwrap_or_default();
+        self.cache_reset_expiries(e, &credits, None, started);
+        Ok(credits)
+    }
+
+    fn cache_reset_expiries(&self, e: &AccountEntry, credits: &[Value], spent: Option<&str>, started: DateTime<Utc>) {
+        let mut expiries = Vec::new();
+        let mut listed = 0;
+        let mut includes_spent = false;
+        for (id, expires) in available_resets(credits, Utc::now()) {
+            listed += 1;
+            if Some(id) == spent {
+                includes_spent = true;
+            } else {
+                expiries.extend(expires);
+            }
+        }
+        expiries.sort_unstable();
+        if let Some(s) = self.snaps.write().unwrap().get_mut(&e.id)
+            && s.polled_at.is_none_or(|at| at <= started)
+        {
+            if includes_spent && s.reset_credits == listed {
+                s.reset_credits -= 1;
+            }
+            expiries.truncate(s.reset_credits as usize);
+            s.reset_expiries = expiries;
+        }
+    }
+
+    pub async fn poll_reset_expiries(&self, e: &AccountEntry) {
+        if e.provider != Provider::Codex || self.get(&e.id).reset_credits == 0 || self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(err) = self.list_resets(e).await {
+            tracing::warn!(account = %e.id, "could not list Codex reset expiries: {err}");
+        }
     }
 
     pub async fn redeem_codex_reset(self: &Arc<Self>, e: &Arc<AccountEntry>) -> anyhow::Result<ResetOutcome> {
@@ -793,9 +841,8 @@ impl Usage {
         let Ok(mut pending) = slot.try_lock_owned() else {
             return Ok(ResetOutcome::Busy);
         };
-        let listed = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await;
-        let credits = match listed {
-            Ok(v) => v["credits"].as_array().cloned().unwrap_or_default(),
+        let credits = match self.list_resets(e).await {
+            Ok(credits) => credits,
             Err(err) if auto.is_none() && pending.manual.is_some() => {
                 tracing::warn!(account = %e.id, "could not list Codex resets, so the unanswered one is sent again: {err}");
                 Vec::new()
@@ -813,6 +860,7 @@ impl Usage {
         } else {
             (manual, automatic)
         };
+        let mut spent = None;
         let outcome = if let Some(u) = unanswered.as_ref()
             && credits
                 .iter()
@@ -822,7 +870,8 @@ impl Usage {
             Ok(ResetOutcome::Reset)
         } else {
             let now = Utc::now();
-            let soonest = soonest_reset(&credits, now);
+            let soonest = available_resets(&credits, now)
+                .min_by_key(|(id, expires)| (expires.unwrap_or(DateTime::<Utc>::MAX_UTC), *id));
             if let Some(store) = auto {
                 let Some((id, Some(expires))) = soonest else {
                     return Ok(ResetOutcome::NoCredit);
@@ -843,21 +892,30 @@ impl Usage {
             {
                 *unanswered = other.take();
             }
+            spent = unanswered
+                .as_ref()
+                .map(|u| u.credit_id.clone())
+                .or_else(|| soonest.map(|(id, _)| id.to_owned()));
             self.consume_reset(e, unanswered, soonest).await
         };
         if matches!(outcome, Ok(ResetOutcome::Reset))
             && let Some(s) = self.snaps.write().unwrap().get_mut(&e.id)
         {
             s.reset_credits = 0;
+            s.reset_expiries.clear();
         }
         if matches!(outcome, Ok(ResetOutcome::Reset)) || unanswered.is_some() {
             let (usage, e) = (self.clone(), e.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(CODEX_APPLIES_A_RESET_WITHIN).await;
                 usage.poll_after_reset(&e).await;
+                usage.poll_reset_expiries(&e).await;
             });
         }
         self.poll_after_reset(e).await;
+        if matches!(outcome, Ok(ResetOutcome::Reset)) {
+            self.cache_reset_expiries(e, &credits, spent.as_deref(), Utc::now());
+        }
         outcome
     }
 
@@ -931,13 +989,20 @@ impl Usage {
                 if e.credentials().generation == 0 || e.needs_login().is_some() {
                     continue;
                 }
-                if (round_due || self.get(&e.id).updated_at.is_none())
-                    && let Err(err) = self.poll(&e).await
-                {
+                if !round_due && self.get(&e.id).updated_at.is_some() {
+                    continue;
+                }
+                let poll = self.poll(&e).await;
+                if let Err(err) = &poll {
                     tracing::warn!(account = %e.id, "usage poll failed: {err}");
                 }
-                if round_due && e.provider == Provider::Codex && self.get(&e.id).reset_credits > 0 {
-                    tokio::spawn(self.clone().check_expiring_reset(store.clone(), e));
+                if e.provider == Provider::Codex && self.get(&e.id).reset_credits > 0 {
+                    if round_due && self.auto_reset_enabled(&store, &e) {
+                        tokio::spawn(self.clone().check_expiring_reset(store.clone(), e));
+                    } else if poll.is_ok() {
+                        let usage = self.clone();
+                        tokio::spawn(async move { usage.poll_reset_expiries(&e).await });
+                    }
                 }
             }
             if round_due {

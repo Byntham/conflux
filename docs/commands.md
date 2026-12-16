@@ -74,7 +74,7 @@ Providers decide when to charge credits. Conflux sees usage after requests, so a
 
 ### `conflux reset <account>`
 
-Uses one of a Codex account's banked resets now. Codex refills the account's usage windows. conflux uses the reset that expires first. A used reset cannot be given back. `status` shows how many resets each account has banked, and the dashboard offers the same action in the account's menu.
+Uses one of a Codex account's banked resets now. Codex refills the account's usage windows. conflux uses the reset that expires first. A used reset cannot be given back. `status` shows how many resets each account has banked, and the dashboard offers the same action in the account's menu. When Codex reports expiry times, the dashboard shows the next one. If you have several resets, select the count to open a popover with their local expiry times.
 
 Codex refills the windows within about 30 seconds of the reset, so `status` can show the old numbers until then.
 

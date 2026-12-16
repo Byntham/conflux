@@ -164,7 +164,7 @@
   .acct-pool { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 750; color: var(--fg); }
   .acct-pool small { font-size: 13.5px; font-weight: 420; color: var(--muted); }
   .acct { padding-top: 10px; padding-bottom: 12px; border-top: 1px solid var(--line); row-gap: 8px; }
-  .acct-id { min-width: 0; }
+  .acct-id { min-width: 0; container-type: inline-size; }
   .email { font-weight: 600; overflow: hidden; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .acct-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; margin-top: 1px; font-size: 13.5px; color: var(--muted); }
   .acct-menu { justify-self: end; }
@@ -194,6 +194,31 @@
   .note { color: var(--warn); font-weight: 600; }
   .note.bad { color: var(--bad); }
   .note.quiet { font-weight: 420; color: var(--muted); }
+  .acct-head { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+  .acct-head .email { display: block; text-overflow: ellipsis; }
+  .acct-head small { flex: none; font-size: 12.5px; color: var(--muted); max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+  .banked { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 6px; margin: -6px; outline-offset: -4px; border: 0; background: none; }
+  .banked:hover, .banked b { color: var(--fg); }
+  .banked b { font-weight: 500; }
+  .banked svg { transition: transform .18s ease-in-out; }
+  .banked[aria-expanded=true] svg { transform: rotate(180deg); }
+  @container (max-width: 300px) {
+    .pill + * :is(.long, .bank-when) { display: none; }
+    .pill + .banked { gap: 2px; font-size: 12.5px; }
+  }
+  @container (max-width: 225px) {
+    .acct-head .long, .acct-sub .long { display: none; }
+  }
+  @container (max-width: 190px) {
+    .acct-head .plan, .bank-when { display: none; }
+    .acct-sub { font-size: 12.5px; }
+    .banked { gap: 2px; }
+  }
+  #expiries { position: fixed; z-index: 30; width: min(250px, calc(100vw - 16px)); overflow: auto; overscroll-behavior: contain; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; transition: opacity .16s, transform .16s; }
+  #expiries[inert] { visibility: hidden; opacity: 0; transform: translateY(-4px); transition: opacity .16s, transform .16s, visibility 0s .16s; }
+  #expiries ol { margin: 6px 0 0; padding: 0; list-style: none; }
+  #expiries li { display: flex; justify-content: space-between; gap: 8px; line-height: 1.8; color: var(--muted); }
+  #expiries time { color: var(--fg); }
   .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 18px; }
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
   .ledger.snug .email wbr { display: none; }
@@ -575,6 +600,7 @@
     .update-all { height: 40px; margin-left: 4px; }
     .update-all.check { width: 40px; }
     #menu button { min-height: 44px; }
+    .banked { padding: 11px 6px; margin: -11px -6px; }
     .nav { flex: 1; flex-direction: row; justify-content: space-around; }
     .nav a { flex: 1; flex-direction: column; gap: 1px; padding: 9px 2px 7px; font-size: 12.5px; }
     .nav a:is(:hover, [aria-current="page"]) { background: none; }
@@ -649,6 +675,7 @@
   <symbol id="i-requests" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
   <symbol id="i-machines" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.6"/><rect x="3" y="13" width="18" height="7" rx="1.6"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-3.9L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 3.9L20 15M20 20v-5h-5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.500A1.5 1.5 0 0 1 15 5v.5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 10 17 19 7"/></symbol>
@@ -761,6 +788,7 @@
   </div>
 </div>
 <div id="menu" role="menu" hidden></div>
+<div id="expiries" role="dialog" aria-labelledby="expiry-title" tabindex="-1" inert><strong id="expiry-title">Reset expiries</strong><ol id="expiry-list"></ol></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status" hidden></div>
 <dialog id="modal"><div class="modal" id="modal-body"></div></dialog>
@@ -1007,31 +1035,82 @@ function renderNotes(a) {
     const when = { off: "Skip at plan limit", pool: "Use after pool limit", account: "Use after account limit" };
     notes.push(`<span class="note quiet">${creditBalance(a)} · ${when[a.credit_mode]}</span>`);
   }
-  if (a.usage.reset_credits) notes.push(`<span class="note quiet">${resetsBanked(a)}</span>`);
-  if (a.auto_reset) notes.push('<span class="note quiet">Auto-reset on</span>');
   if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
   return notes;
 }
 
-function resetsBanked(a) {
-  return a.usage.reset_credits === 1 ? "1 reset banked" : `${a.usage.reset_credits} resets banked`;
+function bankedResets(usage) {
+  const known = usage.reset_expiries || [];
+  const times = known.filter((at) => Date.parse(at) > Date.now());
+  const unknown = (usage.reset_credits || 0) - known.length;
+  const count = times.length + unknown;
+  return { times, unknown, count, label: `${count} reset${count === 1 ? "" : "s"}` };
+}
+
+function resetCountdown(date) {
+  const left = until(date);
+  return left === "now" ? left : `in ${left}`;
+}
+
+function resetNote(a) {
+  const { count, times, label } = bankedResets(a.usage);
+  if (!count) return "";
+  const banked = `${label}<span class="long"> banked</span>`;
+  if (!times.length) return `<span>${banked}</span>`;
+  const first = new Date(times[0]);
+  const urgent = (!a.enabled || a.auto_reset === false) && first - Date.now() < 24 * HOUR_MS;
+  const next = `<span class="note${urgent ? "" : " quiet"}"><span class="bank-when">${count > 1 ? "next" : "expires"} </span>${resetCountdown(first)}</span>`;
+  if (count === 1) return `<span title="${esc(first.toLocaleString())}">${banked} · ${next}</span>`;
+  return `<button class="banked" id="bank-${esc(a.id)}" data-focus="bank-${esc(a.id)}" aria-expanded="false" aria-controls="expiries" aria-haspopup="dialog"><b>${banked}</b> · ${next}${icon("down")}</button>`;
+}
+
+function showExpiries(button) {
+  const a = latest.accounts.find((x) => `bank-${x.id}` === button?.id);
+  if (!a) return closeMenu();
+  const { times, unknown } = bankedResets(a.usage);
+  const items = times.map((at) => {
+    const date = new Date(at);
+    const day = date.toDateString() === new Date().toDateString() ? "Today" : shortDay(date);
+    return `<li><time datetime="${esc(at)}">${esc(day)}, ${esc(shortHour(date))}</time>${resetCountdown(date)}</li>`;
+  });
+  if (unknown > 0) items.push(`<li>${unknown} with unknown expiry</li>`);
+  setHtml("expiry-list", items.join(""));
+  const pop = $("expiries");
+  const rect = button.getBoundingClientRect();
+  if (rect.bottom < 0 || rect.top > innerHeight) return closeMenu();
+  const bar = document.querySelector(".topbar").offsetHeight;
+  const above = rect.top - bar - 12;
+  const below = innerHeight - rect.bottom - 12 - (bar && document.querySelector(".sidebar").offsetHeight);
+  pop.style.maxHeight = `${Math.floor(Math.max(above, below))}px`;
+  pop.style.left = `${Math.max(8, Math.min(rect.left + 6, innerWidth - pop.offsetWidth - 8))}px`;
+  const up = (above > below && below < pop.offsetHeight) || (bar && above >= pop.offsetHeight);
+  pop.style.top = `${up ? rect.top - pop.offsetHeight - 4 : rect.bottom + 4}px`;
+  button.setAttribute("aria-expanded", "true");
+  menuAnchor = button;
+  if (pop.inert) {
+    pop.inert = false;
+    pop.scrollTop = 0;
+    pop.focus({ preventScroll: true });
+  }
 }
 
 function accountMeta(a) {
-  const parts = [];
-  if (a.plan) parts.push(esc(titleCase(a.plan)));
-  if (a.cache_hit != null) parts.push(`cache hit ${a.cache_hit}%`);
-  return parts.length ? `<span title="${parts.join(", ")}">${parts.join(", ")}</span>` : "";
+  const plan = esc(titleCase(a.plan));
+  if (a.auto_reset == null) return plan;
+  return `${plan ? `<span class="plan">${plan} · </span>` : ""}Auto<span class="long">-reset</span> ${a.auto_reset ? "on" : "off"}`;
 }
 
 function renderAccount(a, columns, tracks) {
   const name = mask(a.email || a.id);
   const more = renderNotes(a).join("");
+  const reset = resetNote(a);
+  const meta = accountMeta(a);
+  const email = `<div class="email" title="${esc(name)}">${reset ? esc(name) : breakableEmail(name)}</div>`;
   return `<div class="acct ${a.enabled ? "" : "off"} ${a.billing_blocked ? "blocked" : ""}">
     <div class="acct-id">
-      <div class="email" title="${esc(name)}">${breakableEmail(name)}</div>
-      <div class="acct-sub">${statusPill(a)}${accountMeta(a)}</div>
+      ${reset ? `<div class="acct-head">${email}<small>${meta}</small></div>` : email}
+      <div class="acct-sub">${statusPill(a)}${reset || (meta && `<span>${meta}</span>`)}</div>
     </div>
     ${renderMeters(a, columns, tracks)}
     <div class="acct-menu"><button class="icon-btn" data-menu="${esc(a.id)}" title="More actions" aria-label="More actions for ${esc(name)}" aria-haspopup="menu">${icon("more")}</button></div>
@@ -1405,8 +1484,12 @@ function renderAccounts(d) {
   const groups = shown.map((p) => [p, d.accounts.filter((a) => a.provider === p).sort((x, y) => severity(x) - severity(y))]);
   const columns = groups.map(([, accounts]) => windowColumns(accounts));
   ledgerTracks = Math.max(1, ...columns.map((c) => c.length));
+  const focus = focusedIn("accounts");
   setHtml("accounts", groups.map(([p, accounts], i) => renderAccountGroup(p, accounts, columns[i], ledgerTracks)).join(""));
+  if (!$("expiries").inert) currentAnchor()?.setAttribute("aria-expanded", "true");
+  refocus("accounts", focus);
   fitLedger();
+  if (!$("expiries").inert) showExpiries(currentAnchor());
 }
 
 let ledgerTracks = 1;
@@ -2637,6 +2720,7 @@ async function loginDevice(provider, email) {
 
 function currentAnchor() {
   if (!menuAnchor || menuAnchor.isConnected) return menuAnchor;
+  if (menuAnchor.matches(".banked")) return $(menuAnchor.id);
   if (menuAnchor.hasAttribute("data-add-menu")) return [...document.querySelectorAll("[data-add-menu]")].find((b) => b.offsetParent) || null;
   const key = ["data-guest-id", "data-machine", "data-menu"].find((k) => menuAnchor.getAttribute(k));
   return key ? document.querySelector(`[data-menu][${key}="${CSS.escape(menuAnchor.getAttribute(key))}"]`) : null;
@@ -2644,7 +2728,10 @@ function currentAnchor() {
 
 function closeMenu() {
   $("menu").hidden = true;
-  currentAnchor()?.removeAttribute("aria-expanded");
+  $("expiries").inert = true;
+  const anchor = currentAnchor();
+  if (anchor?.matches(".banked")) anchor.setAttribute("aria-expanded", "false");
+  else anchor?.removeAttribute("aria-expanded");
   menuAnchor = null;
 }
 
@@ -2656,8 +2743,9 @@ function accountMenu(a) {
   const usage = a.needs_login
     ? `<button role="menuitem" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button><hr>`
     : `<button role="menuitem" data-act="usage" data-id="${id}">Check usage now${a.usage.updated_at ? `<span class="menu-sub">Checked ${esc(minutesAgo(a.usage.updated_at))}</span>` : ""}</button><hr>`;
-  const reset = a.usage.reset_credits && !a.needs_login
-    ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${resetsBanked(a)}</span></button><hr>`
+  const { count, label } = bankedResets(a.usage);
+  const reset = count && !a.needs_login
+    ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${label} banked</span></button><hr>`
     : "";
   const autoReset = a.auto_reset != null
     ? `<button role="menuitem" data-act="auto-reset" data-id="${id}" data-on="${!a.auto_reset}">${a.auto_reset ? "Turn off auto-reset" : "Use expiring resets automatically"}<span class="menu-sub">In the last 10 minutes before expiry</span></button>`
@@ -2983,7 +3071,7 @@ $("menu").addEventListener("keydown", (ev) => {
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") $("tip").hidden = true;
-  if (ev.key !== "Escape" || !menuAnchor) return;
+  if (!menuAnchor || !(ev.key === "Escape" || ev.key === "Tab" && !$("expiries").inert)) return;
   const anchor = currentAnchor();
   closeMenu();
   anchor?.focus();
@@ -3013,14 +3101,16 @@ document.addEventListener("focusin", (ev) => { if (ev.target.matches?.(":focus-v
 document.addEventListener("focusout", (ev) => { if (tipFor && tipFor === ev.target.closest?.("[data-tip]")) $("tip").hidden = true; });
 
 document.addEventListener("click", (ev) => {
-  const menuButton = ev.target.closest("[data-menu]");
+  const menuButton = ev.target.closest("[data-menu], .banked");
   if (menuButton) {
     const reopen = currentAnchor() !== menuButton;
     closeMenu();
-    if (reopen) openMenu(menuButton);
+    if (!reopen) return;
+    if (menuButton.matches(".banked")) return showExpiries(menuButton);
+    openMenu(menuButton);
     return;
   }
-  if (menuAnchor && !ev.target.closest("#menu")) closeMenu();
+  if (menuAnchor && !ev.target.closest("#menu, #expiries")) closeMenu();
   const copy = ev.target.closest("[data-copy], [data-copy-text]");
   if (copy) return copyText(copy.dataset.copyText ?? $(copy.dataset.copy).textContent).then(() => toast("Copied"), showError);
   if (ev.target.closest("[data-close]")) return closeModal();
