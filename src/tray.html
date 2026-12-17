@@ -851,15 +851,11 @@ function row(title, action, { trailing = "", help = "" } = {}) {
 function actionsView() {
   const parts = [];
   const kind = state.phase.kind;
-  const guest = !!(state.node && state.node.guest);
   const showsDashboard = kind === "ready" || kind === "hubUnreachable";
   const showsRestart = state.local && state.local.serviceInstalled && kind !== "notRunning";
   const showsUpdateCheck = kind === "ready" || kind === "waiting";
   const rows = [];
-  if (showsDashboard) {
-    rows.push(row("Open dashboard", "openDashboard"));
-    if (!guest) rows.push(row("Add account…", "openDashboard"));
-  }
+  if (showsDashboard) rows.push(row("Open dashboard", "openDashboard"));
   if (showsUpdateCheck) {
     const version = upToDate() ? "Up to date" : state.local && state.local.version ? `v${state.local.version}` : "";
     rows.push(row("Check for updates", "checkForUpdates", { trailing: version ? `<span class="caption muted">${esc(version)}</span>` : "" }));

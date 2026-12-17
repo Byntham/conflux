@@ -523,9 +523,6 @@ struct Actions: View {
             let showsUpdateCheck = [.ready, .waiting].contains(model.phase)
             if showsDashboard {
                 MenuRow(title: "Open dashboard", action: model.openDashboard)
-                if model.node?.guest != true {
-                    MenuRow(title: "Add account…", action: model.openDashboard)
-                }
             }
             if showsUpdateCheck {
                 MenuRow(title: "Check for updates", action: model.checkForUpdates) {
