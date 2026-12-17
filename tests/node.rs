@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+const LARGE_CODEX_HISTORY: usize = 88 * 1024 * 1024;
+
 struct NodeHarness {
     node: Arc<Node>,
     base: String,
@@ -188,36 +190,26 @@ async fn client_credentials_stop_at_the_node() {
 }
 
 #[tokio::test]
-async fn codex_http_accepts_64_mib_and_rejects_one_byte_more() {
+async fn codex_http_history_over_64_mib_reaches_the_provider() {
     let hub = Harness::new().await;
     hub.add(Provider::Codex, "c").await;
     let n = start_node(hub.port).await;
-    let limit = 64 * 1024 * 1024;
-    let mut body = Vec::with_capacity(limit + 1);
-    body.extend_from_slice(br#"{"model":"m","input":""#);
-    body.resize(limit - 2, b'x');
-    body.extend_from_slice(b"\"} ");
+    let mut body = br#"{"input":""#.to_vec();
+    body.resize(LARGE_CODEX_HISTORY, b'x');
+    body.extend_from_slice(br#"","model":"m"}"#);
     let body = bytes::Bytes::from(body);
-    let post = |payload: bytes::Bytes| {
-        n.http
-            .post(format!("{}/v1/responses", n.base))
-            .header("user-agent", "codex_cli_rs/0.200.0")
-            .header("content-type", "application/json")
-            .body(payload)
-            .send()
-    };
-
-    let reply = post(body.slice(..limit)).await.unwrap();
+    let reply = n
+        .http
+        .post(format!("{}/v1/responses", n.base))
+        .header("user-agent", "codex_cli_rs/0.200.0")
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
-    assert!(hub.fake.bodies.lock().unwrap()[0].1 == body[..limit]);
+    assert!(hub.fake.bodies.lock().unwrap()[0].1 == body);
     assert_eq!(hub.app.requests.recent()[0].model.as_deref(), Some("m"));
-
-    let reply = post(body).await.unwrap();
-    assert_eq!(reply.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    let error: Value = reply.json().await.unwrap();
-    assert_eq!(error["error"]["type"], "request_too_large");
-    assert!(error["error"]["message"].as_str().unwrap().contains("64 MiB"));
-    assert_eq!(hub.hits_for("at-c"), 1);
 }
 
 #[tokio::test]
@@ -258,10 +250,10 @@ async fn large_codex_frame_flows_through_node_and_hub() {
     req.headers_mut()
         .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-    let history = "x".repeat(20 * 1024 * 1024);
+    let history = "x".repeat(LARGE_CODEX_HISTORY);
     let request = format!(r#"{{"type":"response.create","model":"m","input":"{history}"}}"#);
     ws.send(Message::Text(request.into())).await.unwrap();
-    let first = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    let first = tokio::time::timeout(Duration::from_secs(60), ws.next())
         .await
         .unwrap()
         .unwrap()

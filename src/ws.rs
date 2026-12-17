@@ -21,7 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::accounts::{AccountEntry, Provider};
 use crate::app::App;
 use crate::guests::ApprovedGuest;
-use crate::proxy::{self, MAX_CODEX_REQUEST_BODY, Rejection};
+use crate::proxy::{self, MAX_REQUEST_BODY, Rejection};
 use crate::refresh::RefreshResult;
 use crate::requests::{self, RequestRecord};
 use crate::router::{self, NoAccount, RouteRequest};
@@ -35,8 +35,8 @@ pub(crate) async fn client_upgrade(
 ) -> Result<WebSocketUpgrade, WebSocketUpgradeRejection> {
     let upgrade = WebSocketUpgrade::from_request_parts(parts, &()).await?;
     Ok(upgrade
-        .max_frame_size(MAX_CODEX_REQUEST_BODY)
-        .max_message_size(MAX_CODEX_REQUEST_BODY))
+        .max_frame_size(MAX_REQUEST_BODY)
+        .max_message_size(MAX_REQUEST_BODY))
 }
 
 pub async fn handle(app: Arc<App>, mut parts: http::request::Parts, upstream: String) -> Response {

@@ -34,15 +34,9 @@ To keep working until the hub is back, run `conflux off` and restart your sessio
 
 ### A request fails with HTTP 413
 
-If the error says `conflux: request body is over ...`, the hub rejected the upload before it reached the provider. These limits apply to the HTTP body as sent, including any images in the conversation.
+The provider sets the size limit, and it counts the request as sent, including any images in the conversation. Retrying the same request won't make it smaller. Compact the conversation or start a new one with fewer attachments.
 
-| Request | Hub limit |
-| --- | --- |
-| Claude Messages and Token Counting | [128 MB](https://platform.claude.com/docs/en/api/errors#request-size-limits) (128,000,000 bytes) |
-| Codex | 64 MiB |
-| Grok Build, Muse Code and other routes through the provider proxy | 32 MiB |
-
-The provider can also set its own limit. Retrying the same request won't make it smaller. Compact the conversation or start a new one with fewer attachments.
+The hub only rejects a request over 1 GiB, to protect its own memory. That error says `conflux: request body is over 1 GiB`.
 
 ### Requests don't show up on the Requests tab
 

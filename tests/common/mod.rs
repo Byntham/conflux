@@ -167,7 +167,8 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
     let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
         .await
         .unwrap()
-        .max_frame_size(64 * 1024 * 1024);
+        .max_frame_size(128 * 1024 * 1024)
+        .max_message_size(128 * 1024 * 1024);
     let mut response = upgrade.on_upgrade(move |mut socket| async move {
         let mut n = 0;
         while let Some(Ok(msg)) = socket.recv().await {
