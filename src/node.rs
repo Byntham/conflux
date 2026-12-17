@@ -611,7 +611,7 @@ async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_q
     req.headers_mut().insert(NODE_HEADER, node.node_header());
     let in_flight = node.lifecycle.in_flight();
     let drain = node.lifecycle.watch_drain();
-    match tokio_tungstenite::connect_async(req).await {
+    match ws::dial(req).await {
         Ok((upstream, _)) => upgrade.on_upgrade(move |client| pipe(client, upstream, drain, in_flight)),
         Err(tungstenite::Error::Http(resp)) => {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);

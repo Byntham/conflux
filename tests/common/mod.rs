@@ -55,6 +55,7 @@ pub enum WsScript {
     ErroredTurn,
     RestartedTurn,
     CutTurn,
+    LargeEvent(usize),
     RejectHandshake429(i64),
     RejectHandshake401,
 }
@@ -236,6 +237,7 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                         "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
                     }),
                 ],
+                WsScript::LargeEvent(size) => vec![json!({"type": "response.output_item.done", "item": "x".repeat(size)})],
                 WsScript::CutTurn => vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}})],
                 WsScript::ErroredTurn if n == 1 => vec![
                     json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),

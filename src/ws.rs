@@ -39,6 +39,15 @@ pub(crate) async fn client_upgrade(
         .max_message_size(MAX_REQUEST_BODY))
 }
 
+pub(crate) async fn dial(
+    req: tungstenite::handshake::client::Request,
+) -> Result<(Upstream, tungstenite::handshake::client::Response), tungstenite::Error> {
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_frame_size(Some(MAX_REQUEST_BODY))
+        .max_message_size(Some(MAX_REQUEST_BODY));
+    tokio_tungstenite::connect_async_with_config(req, Some(config), false).await
+}
+
 pub async fn handle(app: Arc<App>, mut parts: http::request::Parts, upstream: String) -> Response {
     let upgrade = match client_upgrade(&mut parts).await {
         Ok(u) => u,
@@ -219,7 +228,7 @@ async fn connect(
             req.headers_mut().insert(k, v);
         }
     }
-    match tokio_tungstenite::connect_async(req).await {
+    match dial(req).await {
         Ok((ws, resp)) => {
             app.usage.observe_headers(&account.id, Provider::Codex, resp.headers());
             Ok(ws)

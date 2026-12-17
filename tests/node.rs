@@ -17,6 +17,7 @@ use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 const LARGE_CODEX_HISTORY: usize = 88 * 1024 * 1024;
 
@@ -276,6 +277,33 @@ async fn large_codex_frame_flows_through_node_and_hub() {
         ["node-one"],
         "a Codex turn through a node is recorded under the node"
     );
+}
+
+#[tokio::test]
+async fn large_provider_event_flows_through_hub_and_node() {
+    let hub = Harness::new().await;
+    hub.add(Provider::Codex, "c").await;
+    let size = 20 * 1024 * 1024;
+    hub.ws_script("at-c", common::WsScript::LargeEvent(size));
+    let n = start_node(hub.port).await;
+    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
+    let config = WebSocketConfig::default().max_frame_size(None).max_message_size(None);
+    let (mut ws, _) = tokio_tungstenite::connect_async_with_config(req, Some(config), false)
+        .await
+        .unwrap();
+    ws.send(Message::Text(r#"{"type":"response.create","model":"m"}"#.into()))
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(60), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(event.len() > size);
 }
 
 #[tokio::test]
