@@ -980,10 +980,11 @@ function statusPill(a) {
   if (!a.enabled) return '<span class="pill">Disabled</span>';
   const cooling = accountCooldown(a);
   if (cooling) return `<span class="pill warn" title="${masked(cooling.reason)}">Cooling ${esc(until(cooling.until))}</span>`;
-  if (atPlanLimit(a)) return a.allow_overage ? '<span class="pill" title="The plan limit is reached. Requests here spend credits.">Credits only</span>' : '<span class="pill warn">Out of quota</span>';
-  if (!a.cooldowns.length) return "";
+  const limit = atPlanLimit(a);
+  if (limit && (!a.allow_overage || a.usage.extra_usage?.enabled === false)) return '<span class="pill warn">Out of quota</span>';
   const n = a.cooldowns.length;
-  return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
+  if (n) return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
+  return limit ? '<span class="pill" title="Requests here spend credits, not plan quota.">Credits only</span>' : "";
 }
 
 function windowTimeLeft(w) {
