@@ -947,12 +947,14 @@ function accountCooldown(a) {
   return a.cooldowns.find((c) => c.scope === "account");
 }
 
-function quotaExhausted(a) {
+function atPlanLimit(a) {
   const now = Date.now();
   const fresh = a.usage.updated_at && now - new Date(a.usage.updated_at) < STALE_USAGE_MS;
-  if (a.allow_overage || (!fresh && a.provider !== "codex" && a.provider !== "grok")) return false;
+  if (!fresh && a.provider !== "codex" && a.provider !== "grok") return false;
   return a.usage.overage_in_use || a.usage.windows.some((w) => !w.model_scope && w.used_pct >= 100 && (w.resets_at ? new Date(w.resets_at) > now : fresh));
 }
+
+const quotaExhausted = (a) => !a.allow_overage && atPlanLimit(a);
 
 function isReady(a) {
   return a.enabled && !a.needs_login && !a.billing_blocked && !accountCooldown(a) && !quotaExhausted(a);
@@ -978,10 +980,11 @@ function statusPill(a) {
   if (!a.enabled) return '<span class="pill">Disabled</span>';
   const cooling = accountCooldown(a);
   if (cooling) return `<span class="pill warn" title="${masked(cooling.reason)}">Cooling ${esc(until(cooling.until))}</span>`;
-  if (quotaExhausted(a)) return '<span class="pill warn">Out of quota</span>';
-  if (!a.cooldowns.length) return "";
+  const limit = atPlanLimit(a);
+  if (limit && (!a.allow_overage || (a.usage.extra_usage?.enabled === false && !a.usage.overage_in_use))) return '<span class="pill warn">Out of quota</span>';
   const n = a.cooldowns.length;
-  return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
+  if (n) return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
+  return limit ? '<span class="pill" title="Requests here spend credits, not plan quota.">Credits only</span>' : "";
 }
 
 function windowTimeLeft(w) {
