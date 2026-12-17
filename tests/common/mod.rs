@@ -55,6 +55,7 @@ pub enum WsScript {
     ErroredTurn,
     RestartedTurn,
     CutTurn,
+    LargeEvent(usize),
     RejectHandshake429(i64),
     RejectHandshake401,
 }
@@ -167,7 +168,8 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
     let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
         .await
         .unwrap()
-        .max_frame_size(64 * 1024 * 1024);
+        .max_frame_size(128 * 1024 * 1024)
+        .max_message_size(128 * 1024 * 1024);
     let mut response = upgrade.on_upgrade(move |mut socket| async move {
         let mut n = 0;
         while let Some(Ok(msg)) = socket.recv().await {
@@ -235,6 +237,7 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                         "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
                     }),
                 ],
+                WsScript::LargeEvent(size) => vec![json!({"type": "response.output_item.done", "item": "x".repeat(size)})],
                 WsScript::CutTurn => vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}})],
                 WsScript::ErroredTurn if n == 1 => vec![
                     json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),

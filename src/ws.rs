@@ -21,7 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::accounts::{AccountEntry, Provider};
 use crate::app::App;
 use crate::guests::ApprovedGuest;
-use crate::proxy::{self, MAX_CODEX_REQUEST_BODY, Rejection};
+use crate::proxy::{self, MAX_REQUEST_BODY, Rejection};
 use crate::refresh::RefreshResult;
 use crate::requests::{self, RequestRecord};
 use crate::router::{self, NoAccount, RouteRequest};
@@ -35,8 +35,17 @@ pub(crate) async fn client_upgrade(
 ) -> Result<WebSocketUpgrade, WebSocketUpgradeRejection> {
     let upgrade = WebSocketUpgrade::from_request_parts(parts, &()).await?;
     Ok(upgrade
-        .max_frame_size(MAX_CODEX_REQUEST_BODY)
-        .max_message_size(MAX_CODEX_REQUEST_BODY))
+        .max_frame_size(MAX_REQUEST_BODY)
+        .max_message_size(MAX_REQUEST_BODY))
+}
+
+pub(crate) async fn dial(
+    req: tungstenite::handshake::client::Request,
+) -> Result<(Upstream, tungstenite::handshake::client::Response), tungstenite::Error> {
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_frame_size(Some(MAX_REQUEST_BODY))
+        .max_message_size(Some(MAX_REQUEST_BODY));
+    tokio_tungstenite::connect_async_with_config(req, Some(config), false).await
 }
 
 pub async fn handle(app: Arc<App>, mut parts: http::request::Parts, upstream: String) -> Response {
@@ -219,7 +228,7 @@ async fn connect(
             req.headers_mut().insert(k, v);
         }
     }
-    match tokio_tungstenite::connect_async(req).await {
+    match dial(req).await {
         Ok((ws, resp)) => {
             app.usage.observe_headers(&account.id, Provider::Codex, resp.headers());
             Ok(ws)

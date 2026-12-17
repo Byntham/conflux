@@ -20,10 +20,9 @@ use crate::refresh::RefreshResult;
 use crate::requests::{self, BodyScanner, RequestRecord, ResponseTap, TokenUsage};
 use crate::router::{self, NoAccount, RouteRequest};
 
-pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
-const MAX_CLAUDE_REQUEST_BODY: usize = 128_000_000;
-pub(crate) const MAX_CODEX_REQUEST_BODY: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BODY: usize = 1024 * 1024 * 1024;
 const MAX_REJECTION_BODY: usize = 1024 * 1024;
+const MAX_DECODED_REJECTION: usize = 32 * 1024 * 1024;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
 pub const HUB_NOT_ACTIVE: &str = "conflux: the hub is moving to another machine. Try again in a minute.";
@@ -246,16 +245,6 @@ fn header_or_cache_key(h: &HeaderMap, header: &str, body: &Value) -> Option<Stri
         .or_else(|| body["prompt_cache_key"].as_str().map(str::to_string))
 }
 
-fn request_body_limit(provider: Provider, path: &str) -> usize {
-    match provider {
-        Provider::Claude if matches!(path.trim_end_matches('/'), "/v1/messages" | "/v1/messages/count_tokens") => {
-            MAX_CLAUDE_REQUEST_BODY
-        }
-        Provider::Codex => MAX_CODEX_REQUEST_BODY,
-        _ => MAX_REQUEST_BODY,
-    }
-}
-
 struct RouteFields;
 
 impl<'de> Visitor<'de> for RouteFields {
@@ -284,11 +273,11 @@ fn route_fields<'de>(mut json: serde_json::Deserializer<impl serde_json::de::Rea
     Ok(fields)
 }
 
-pub fn route_request(provider: Provider, h: &HeaderMap, body: &[u8], limit: usize) -> RouteRequest {
+pub fn route_request(provider: Provider, h: &HeaderMap, body: &[u8]) -> RouteRequest {
     let raw = || route_fields(serde_json::Deserializer::from_slice(body));
     let json = match requests::decompressor(header_str(h, "content-encoding"), body) {
         Some(reader) => {
-            let mut decoded = BufReader::new(reader.take(limit as u64));
+            let mut decoded = BufReader::new(reader.take(MAX_REQUEST_BODY as u64));
             match std::io::BufRead::fill_buf(&mut decoded) {
                 Ok(bytes) if !bytes.is_empty() => route_fields(serde_json::Deserializer::from_reader(decoded)),
                 _ => raw(),
@@ -434,7 +423,7 @@ pub fn classify_responses_429(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Rejection {
-    let plain = requests::decompressed(header_str(h, "content-encoding"), body, MAX_REQUEST_BODY);
+    let plain = requests::decompressed(header_str(h, "content-encoding"), body, MAX_DECODED_REJECTION);
     let v: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
     if is_usage_limit(provider, &v) {
         let until = codex_reset(&v, now)
@@ -655,24 +644,19 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             "conflux: Claude subscription accounts only serve Claude Code",
         );
     }
-    let limit = request_body_limit(provider, &path);
-    let body = match read_request_body(body, limit).await {
+    let body = match read_request_body(body, MAX_REQUEST_BODY).await {
         Some(b) => b,
         None => {
-            let size = match limit {
-                MAX_CLAUDE_REQUEST_BODY => format!("{} MB", limit / 1_000_000),
-                _ => format!("{} MiB", limit / (1024 * 1024)),
-            };
             return provider_error(
                 provider,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request_too_large",
-                &format!("conflux: request body is over {size}"),
+                "conflux: request body is over 1 GiB",
             );
         }
     };
     let inference = is_inference(provider, &path);
-    let route = route_request(provider, &parts.headers, if inference { &body } else { &[] }, limit);
+    let route = route_request(provider, &parts.headers, if inference { &body } else { &[] });
     let machine = machine_name(&app, &parts.headers);
     let started = Instant::now();
     let logged = inference && parts.method == http::Method::POST && !path.ends_with("/count_tokens");
@@ -894,7 +878,7 @@ mod tests {
     #[test]
     fn sessions() {
         let session = |provider, h: HeaderMap, body: Value| {
-            route_request(provider, &h, &serde_json::to_vec(&body).unwrap(), MAX_REQUEST_BODY).session
+            route_request(provider, &h, &serde_json::to_vec(&body).unwrap()).session
         };
         let h = hm(&[("x-claude-code-session-id", "s-hdr")]);
         assert_eq!(session(Provider::Claude, h, Value::Null).as_deref(), Some("s-hdr"));
@@ -926,7 +910,7 @@ mod tests {
 
     #[test]
     fn routing_uses_only_top_level_fields_and_keeps_the_last_value() {
-        let route = |body: &[u8]| route_request(Provider::Codex, &HeaderMap::new(), body, MAX_CODEX_REQUEST_BODY);
+        let route = |body: &[u8]| route_request(Provider::Codex, &HeaderMap::new(), body);
         let request =
             route(br#"{"model":"first","input":[{"model":"nested"}],"model":"last","prompt_cache_key":"pk"}"#);
         assert_eq!(request.model.as_deref(), Some("last"));
@@ -935,24 +919,21 @@ mod tests {
         assert!(route(br#"{"model":"m"}bad"#).model.is_none());
     }
 
-    #[test]
-    fn request_limits_follow_the_endpoint() {
-        assert_eq!(
-            request_body_limit(Provider::Claude, "/v1/messages/count_tokens"),
-            128_000_000
-        );
-        assert_eq!(
-            request_body_limit(Provider::Claude, "/v1/messages/other"),
-            32 * 1024 * 1024
-        );
-        assert_eq!(
-            request_body_limit(Provider::Grok, "/grok/v1/responses"),
-            32 * 1024 * 1024
-        );
-        assert_eq!(
-            request_body_limit(Provider::Muse, "/muse/v1/responses"),
-            32 * 1024 * 1024
-        );
+    #[tokio::test]
+    async fn request_body_stops_one_byte_over_the_limit() {
+        let chunked = |size: usize| {
+            let chunks = vec![b'x'; size]
+                .chunks(3)
+                .map(|c| Ok::<_, std::io::Error>(Bytes::copy_from_slice(c)))
+                .collect::<Vec<_>>();
+            Body::from_stream(futures_util::stream::iter(chunks))
+        };
+        for body in [Body::from(vec![b'x'; 10]), chunked(10)] {
+            assert_eq!(read_request_body(body, 10).await.unwrap().len(), 10);
+        }
+        for body in [Body::from(vec![b'x'; 11]), chunked(11)] {
+            assert!(read_request_body(body, 10).await.is_none());
+        }
     }
 
     #[test]
@@ -961,12 +942,7 @@ mod tests {
         body.resize(32 * 1024 * 1024, b'x');
         body.extend_from_slice(br#"","model":"m","prompt_cache_key":"session-one"}"#);
         let compressed = zstd::encode_all(body.as_slice(), 1).unwrap();
-        let route = route_request(
-            Provider::Codex,
-            &hm(&[("content-encoding", "zstd")]),
-            &compressed,
-            request_body_limit(Provider::Codex, "/v1/responses"),
-        );
+        let route = route_request(Provider::Codex, &hm(&[("content-encoding", "zstd")]), &compressed);
         assert_eq!(route.model.as_deref(), Some("m"));
         assert_eq!(route.session.as_deref(), Some("session-one"));
     }
