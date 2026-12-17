@@ -36,7 +36,7 @@ To keep working until the hub is back, run `conflux off` and restart your sessio
 
 The provider sets the size limit, and it counts the request as sent, including any images in the conversation. Retrying the same request won't make it smaller. Compact the conversation or start a new one with fewer attachments.
 
-The hub only rejects a request over 1 GiB, to protect its own memory. That error says `conflux: request body is over 1 GiB`. Over a Codex WebSocket, the hub closes the connection without a message.
+The hub only rejects a request over 1 GiB, to protect its own memory. That error says `conflux: request body is over 1 GiB`. Over a Codex WebSocket, the connection closes without a message.
 
 ### Requests don't show up on the Requests tab
 

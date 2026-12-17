@@ -303,7 +303,7 @@ async fn large_provider_event_flows_through_hub_and_node() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(event.len() > size);
+    assert!(matches!(event, Message::Text(text) if text.len() > size));
 }
 
 #[tokio::test]
