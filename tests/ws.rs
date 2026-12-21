@@ -527,6 +527,73 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
 }
 
 #[tokio::test]
+async fn an_account_that_refuses_audio_hands_the_session_to_one_that_accepts_it() {
+    async fn turn(h: &Harness, session: &[(&str, &str)]) -> Vec<Value> {
+        let mut ws = open(h, session).await.unwrap();
+        ws.send(create("m")).await.unwrap();
+        let mut frames = Vec::new();
+        while let Some(frame) = next_json(&mut ws).await {
+            let last = matches!(frame["type"].as_str(), Some("response.completed" | "error"));
+            frames.push(frame);
+            if last {
+                break;
+            }
+        }
+        frames
+    }
+    let session = [("session_id", "voice")];
+    let refusal = common::audio_refusal(Some(400));
+
+    let h = Harness::new().await;
+    let a = h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+    h.ws_script(first, WsScript::RefuseAudio);
+    assert!(
+        turn(&h, &session).await.is_empty(),
+        "another account may accept the audio, so the socket closes and Codex retries"
+    );
+    let answered = turn(&h, &session).await;
+    assert_eq!(answered.last().unwrap()["response"]["token"], second);
+    assert_eq!((h.hits_for(first), h.hits_for(second)), (1, 1));
+    assert_eq!(turn(&h, &session).await.last().unwrap()["response"]["token"], second);
+    assert_eq!(
+        h.hits_for(first),
+        1,
+        "the session stays on the account that accepted it"
+    );
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "a").await;
+    h.add(Provider::Codex, "b").await;
+    h.ws_script("at-a", WsScript::RefuseAudio);
+    h.ws_script("at-b", WsScript::RefuseAudio);
+    assert!(turn(&h, &session).await.is_empty());
+    assert_eq!(
+        turn(&h, &session).await,
+        std::slice::from_ref(&refusal),
+        "every account refused, so Codex gets the provider's own error"
+    );
+    assert_eq!((h.hits_for("at-a"), h.hits_for("at-b")), (1, 1));
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "a").await;
+    h.add(Provider::Codex, "b").await;
+    h.ws_script("at-a", WsScript::RefuseAudio);
+    h.ws_script("at-b", WsScript::RefuseAudio);
+    assert_eq!(
+        turn(&h, &[]).await,
+        std::slice::from_ref(&refusal),
+        "without a session there is nothing to move"
+    );
+
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "only").await;
+    h.ws_script("at-only", WsScript::RefuseAudio);
+    assert_eq!(turn(&h, &session).await, [refusal]);
+}
+
+#[tokio::test]
 async fn a_draining_hub_closes_the_socket_only_after_the_turn_ends() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;

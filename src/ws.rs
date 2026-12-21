@@ -443,12 +443,18 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     let _ = client.send(ClientMsg::Close(None)).await;
                     break;
                 };
-                let mut quota_hit = false;
+                let mut verdict = Verdict::Relay;
                 if let UpstreamMsg::Text(t) = &msg {
-                    quota_hit = inspect_event(&app, &account, &route, &turn, t.as_str());
+                    verdict = inspect_event(&app, &account, &route, &turn, t.as_str());
                     turns.upstream_sent(t.as_str());
                 }
-                if quota_hit {
+                if verdict == Verdict::Refused && app.router.move_session(&route, &account.id) {
+                    tracing::info!(account = %account.id, "account refused the request; moving the session to another");
+                    let _ = client.send(ClientMsg::Close(None)).await;
+                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
+                    break;
+                }
+                if verdict == Verdict::QuotaHit {
                     let own = |frame: String| Some(ClientMsg::Text(frame.into()));
                     let spent = HashSet::from([account.id.clone()]);
                     let out = match (app.router.pick(&route, &spent), turn.streamed.get()) {
@@ -530,9 +536,16 @@ struct Turn {
     streamed: Cell<bool>,
 }
 
-fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: &Turn, text: &str) -> bool {
+#[derive(PartialEq)]
+enum Verdict {
+    Relay,
+    QuotaHit,
+    Refused,
+}
+
+fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: &Turn, text: &str) -> Verdict {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return false;
+        return Verdict::Relay;
     };
     let kind = v["type"].as_str();
     if requests::is_response_end(kind)
@@ -554,7 +567,7 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
                 app.requests.finish(&unfinished);
             }
             if turn.warmup {
-                return false;
+                return Verdict::Relay;
             }
             let record = proxy::log_attempt(
                 app,
@@ -567,11 +580,11 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
             );
             app.requests.set_transport(record.id, "ws");
             turn.record.set(Some(record));
-            false
+            Verdict::Relay
         }
         Some("codex.rate_limits") => {
             app.usage.observe_event(&account.id, Provider::Codex, &v);
-            false
+            Verdict::Relay
         }
         Some("error" | "response.failed") if proxy::is_codex_usage_limit(&v) => {
             let now = Utc::now();
@@ -582,9 +595,10 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
                 reason: "Codex usage limit".into(),
             };
             apply_rejection(app, account, &rejection);
-            true
+            Verdict::QuotaHit
         }
-        _ => false,
+        Some("error") if !turn.streamed.get() && proxy::is_account_refusal(&v) => Verdict::Refused,
+        _ => Verdict::Relay,
     }
 }
 

@@ -44,6 +44,7 @@ pub enum WsScript {
     CreditBalance,
     CreditsAtHandshake,
     QuotaMidStream,
+    RefuseAudio,
     QuotaAfterCreated,
     QuotaFailedAfterCreated,
     QuotaAfterError,
@@ -72,6 +73,17 @@ pub struct Fake {
     pub stream_dropped: Arc<AtomicBool>,
     pub release: Mutex<Option<(String, std::path::PathBuf)>>,
     pub prices: Mutex<Option<Value>>,
+}
+
+pub fn audio_refusal(ws_status: Option<u16>) -> Value {
+    let error = json!({
+        "message": "Audio input is not supported by this model.",
+        "type": "invalid_request_error", "param": "input", "code": "invalid_value"
+    });
+    match ws_status {
+        Some(status) => json!({"type": "error", "error": error, "status": status}),
+        None => json!({"error": error}),
+    }
 }
 
 struct DropFlag(Arc<AtomicBool>);
@@ -198,6 +210,7 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                     "type": "error", "status": 429,
                     "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
                 })],
+                WsScript::RefuseAudio => vec![audio_refusal(Some(400))],
                 WsScript::QuotaFailedAfterCreated => vec![
                     json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
                     json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {

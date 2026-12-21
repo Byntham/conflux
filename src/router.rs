@@ -83,7 +83,12 @@ fn has_room_since(snap: &Snapshot, since: DateTime<Utc>, now: DateTime<Utc>) -> 
 struct State {
     cooldowns: HashMap<String, HashMap<String, Cooldown>>,
     pins: HashMap<String, (String, DateTime<Utc>)>,
+    refusals: HashMap<String, (HashSet<String>, DateTime<Utc>)>,
     billing_blocked: HashMap<String, BillingBlock>,
+}
+
+fn pin_key(req: &RouteRequest) -> Option<String> {
+    req.session.as_ref().map(|s| format!("{}:{s}", req.provider.as_str()))
 }
 
 pub struct Router {
@@ -137,6 +142,7 @@ impl Router {
         let model = req.model.as_deref();
         let mut st = self.state.lock().unwrap();
         st.pins.retain(|_, (_, t)| now - *t < PIN_TTL);
+        st.refusals.retain(|_, (_, t)| now - *t < PIN_TTL);
 
         let mut any_configured = false;
         let mut soonest: Option<DateTime<Utc>> = None;
@@ -215,7 +221,7 @@ impl Router {
         }
 
         let find = |id: &str| eligible.iter().find(|e| e.id == id).cloned();
-        let pin_key = req.session.as_ref().map(|s| format!("{}:{s}", req.provider.as_str()));
+        let pin_key = pin_key(req);
 
         let pinned = pin_key.as_ref().and_then(|k| st.pins.get(k));
         let chosen = current
@@ -248,6 +254,24 @@ impl Router {
         }
         drop(st);
         Ok(chosen)
+    }
+
+    pub fn move_session(&self, req: &RouteRequest, refused_by: &str) -> bool {
+        let Some(key) = pin_key(req) else {
+            return false;
+        };
+        let refused = {
+            let mut st = self.state.lock().unwrap();
+            let (accounts, at) = st.refusals.entry(key.clone()).or_default();
+            accounts.insert(refused_by.to_string());
+            *at = Utc::now();
+            accounts.clone()
+        };
+        let moved = self.pick(req, &refused).is_ok();
+        if !moved {
+            self.state.lock().unwrap().refusals.remove(&key);
+        }
+        moved
     }
 
     pub fn export(&self) -> Value {

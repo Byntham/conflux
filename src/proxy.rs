@@ -398,6 +398,16 @@ fn is_usage_limit(provider: Provider, v: &Value) -> bool {
     })
 }
 
+pub fn is_account_refusal(v: &Value) -> bool {
+    codex_error_object(v).is_some_and(|e| {
+        e["type"] == "invalid_request_error"
+            && e["param"] == "input"
+            && e["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not supported by this model"))
+    })
+}
+
 pub fn is_codex_usage_limit(v: &Value) -> bool {
     is_usage_limit(Provider::Codex, v)
 }
@@ -765,6 +775,21 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             log(&account, 429);
             last_rejection = Some(buffered_response(StatusCode::TOO_MANY_REQUESTS, &headers, bytes));
             continue;
+        }
+
+        if provider == Provider::Codex && inference && resp.status() == StatusCode::BAD_REQUEST {
+            let headers = resp.headers().clone();
+            let bytes = read_limited(resp, MAX_REJECTION_BODY).await;
+            let plain = requests::decompressed(header_str(&headers, "content-encoding"), &bytes, MAX_DECODED_REJECTION);
+            let refused = serde_json::from_slice(&plain).is_ok_and(|v| is_account_refusal(&v));
+            log(&account, 400);
+            let rejection = buffered_response(StatusCode::BAD_REQUEST, &headers, bytes);
+            if refused && app.router.pick(&route, &tried).is_ok() {
+                tracing::info!(account = %account.id, "account refused the request; trying another");
+                last_rejection = Some(rejection);
+                continue;
+            }
+            return rejection;
         }
 
         let record = log(&account, resp.status().as_u16());
