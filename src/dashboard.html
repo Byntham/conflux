@@ -156,6 +156,10 @@
   .acct-group + .acct-group { border-top: 1px solid var(--card-line); }
   .acct-group :is(.acct-cols, .acct) { border-color: var(--card-line); }
   .acct-group .acct-cols { background: color-mix(in srgb, var(--series) 6%, var(--bg)); }
+  @media (prefers-color-scheme: dark) {
+    .acct-group .acct-cols { background: color-mix(in srgb, var(--series) 3%, var(--raised)); }
+    .acct-cols::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--tile) repeat 0 0 / 164px; opacity: .08; }
+  }
   .acct:hover, .acct:has(.disclose[aria-expanded=true]) { background: color-mix(in srgb, var(--series) 4%, transparent); }
   .acct-cols, .acct { display: grid; grid-template-columns: minmax(230px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 30px; align-items: center; padding: 0 12px 0 20px; }
   .acct-cols > span { white-space: nowrap; }
@@ -838,7 +842,7 @@ function setupGrain() {
   }
   ctx.putImageData(image, 0, 0);
   const grain = document.querySelector(".grain");
-  grain.style.setProperty("--tile", `url(${tile.toDataURL()})`);
+  document.body.style.setProperty("--tile", `url(${tile.toDataURL()})`);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const update = () => {
     const range = viewport.scrollHeight - viewport.clientHeight;
