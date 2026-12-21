@@ -97,6 +97,8 @@ pub struct AccountView {
     pub credit_mode: Option<CreditMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_reset: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_rolling: Option<bool>,
     pub needs_login: Option<String>,
     pub refresh: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
@@ -131,6 +133,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         allow_overage: usage.allows_overage(e.provider, &s),
         credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
         auto_reset: (e.provider == Provider::Codex).then_some(s.auto_reset),
+        keep_rolling: (e.provider == Provider::Claude).then_some(s.keep_rolling),
         needs_login: e.needs_login(),
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
@@ -489,6 +492,7 @@ pub struct SettingsPatch {
     allow_overage: Option<bool>,
     credit_mode: Option<CreditMode>,
     auto_reset: Option<bool>,
+    keep_rolling: Option<bool>,
 }
 
 pub async fn update_account(
@@ -515,7 +519,16 @@ pub async fn update_account(
             "only Codex accounts have banked resets".into(),
         ));
     }
+    if patch.keep_rolling.is_some() && e.provider != Provider::Claude {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only Claude accounts can keep their five-hour window rolling".into(),
+        ));
+    }
     let settings = e.update_settings(|s| {
+        if let Some(v) = patch.keep_rolling {
+            s.keep_rolling = v;
+        }
         if let Some(v) = patch.auto_reset {
             s.auto_reset = v;
         }

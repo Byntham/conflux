@@ -438,6 +438,7 @@ impl App {
         vec![
             tokio::spawn(self.refresher.clone().run_scheduler()),
             tokio::spawn(self.usage.clone().run_poller(self.store.clone())),
+            tokio::spawn(crate::keeprolling::run(self.clone())),
             tokio::spawn(self.clone().route_accounts()),
             tokio::spawn(self.prices.clone().run(crate::pricing::download_client())),
         ]

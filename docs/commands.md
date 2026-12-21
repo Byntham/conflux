@@ -8,7 +8,7 @@ Some commands change only the machine you run them on. The account commands send
 
 An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux status` lists them.
 
-- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `enable`, `disable`, `overage`, `remove`
+- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `keep-rolling`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
@@ -85,6 +85,12 @@ Conflux uses expiring resets by default on Codex accounts. A reset can move the 
 The hub checks when you turn it on and about every five minutes while the account is enabled. In the last 10 minutes before a reset expires, the hub tries to use it even if you still have quota. Codex keeps the reset if there's nothing to refill. The hub skips resets without a known expiry and retries a failed check once after a minute. It needs to be running, signed in and able to reach Codex during that window.
 
 You can still use a reset manually. This setting never turns on prepaid credits.
+
+### `conflux keep-rolling <account> on|off`
+
+A Claude account's five-hour window starts with its first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep the 5-hour window rolling** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset, with a one-token Haiku request. Your next reset then comes sooner.
+
+It's off by default and only for Claude accounts. The hub skips the account while it is disabled, needs a login, is cooling down, is at its weekly limit or is using extra usage, so the request never spends credits. A failed request is retried after 15 minutes. The hub needs to be running for this to work.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 
