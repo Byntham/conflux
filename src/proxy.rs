@@ -793,7 +793,6 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                 return rejection;
             }
             tracing::info!(account = %account.id, "account refused the request; trying another");
-            last_rejection = Some(rejection);
             continue;
         }
 

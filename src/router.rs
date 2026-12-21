@@ -138,17 +138,24 @@ impl Router {
         tried: &HashSet<String>,
         current: Option<&str>,
     ) -> Result<Arc<AccountEntry>, NoAccount> {
+        self.pick_locked(&mut self.state.lock().unwrap(), req, tried, current)
+    }
+
+    fn pick_locked(
+        &self,
+        st: &mut State,
+        req: &RouteRequest,
+        tried: &HashSet<String>,
+        current: Option<&str>,
+    ) -> Result<Arc<AccountEntry>, NoAccount> {
         let now = Utc::now();
         let model = req.model.as_deref();
-        let mut st = self.state.lock().unwrap();
         st.pins.retain(|_, (_, t)| now - *t < PIN_TTL);
         st.refusals.retain(|_, (_, t)| now - *t < PIN_TTL);
 
         let mut any_configured = false;
         let mut soonest: Option<DateTime<Utc>> = None;
-        let mut eligible = Vec::new();
-        let mut overage_pool = Vec::new();
-        let mut refusers = Vec::new();
+        let mut tiers: [Vec<Arc<AccountEntry>>; 4] = Default::default();
         let pin_key = pin_key(req);
         let refused = pin_key
             .as_ref()
@@ -192,7 +199,7 @@ impl Router {
             } else {
                 Some(Vec::new())
             };
-            let cooldowns: Vec<_> = Self::cooling(&st, &e.id, model, now).collect();
+            let cooldowns: Vec<_> = Self::cooling(st, &e.id, model, now).collect();
             let unauthorized = cooldowns.iter().any(|c| c.reason == UNAUTHORIZED);
             let cooled_until = cooldowns.iter().map(|c| c.until).max();
             let reset = windows
@@ -208,27 +215,17 @@ impl Router {
             if past_limit && !overage {
                 continue;
             }
-            if refused.contains(&e.id) {
-                refusers.push(e);
-            } else if past_limit && (!e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool) {
-                overage_pool.push(e);
-            } else {
-                eligible.push(e);
-            }
+            let pool = past_limit && (!e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool);
+            tiers[usize::from(pool) + 2 * usize::from(refused.contains(&e.id))].push(e);
         }
 
-        for fallback in [overage_pool, refusers] {
-            if eligible.is_empty() {
-                eligible = fallback;
-            }
-        }
-        if eligible.is_empty() {
+        let Some(eligible) = tiers.into_iter().find(|tier| !tier.is_empty()) else {
             return Err(if !any_configured {
                 NoAccount::NoneConfigured
             } else {
                 NoAccount::AllLimited(soonest)
             });
-        }
+        };
 
         let find = |id: &str| eligible.iter().find(|e| e.id == id).cloned();
 
@@ -261,7 +258,6 @@ impl Router {
         if let Some(k) = pin_key {
             st.pins.insert(k, (chosen.id.clone(), now));
         }
-        drop(st);
         Ok(chosen)
     }
 
@@ -273,17 +269,16 @@ impl Router {
     ) -> Option<Arc<AccountEntry>> {
         let mut avoid = tried.clone();
         avoid.insert(refused_by.to_string());
+        let mut st = self.state.lock().unwrap();
         if let Some(key) = pin_key(req) {
             let now = Utc::now();
-            let mut st = self.state.lock().unwrap();
             st.refusals.retain(|_, (_, t)| now - *t < PIN_TTL);
             let (accounts, at) = st.refusals.entry(key).or_default();
-            if accounts.insert(refused_by.to_string()) {
-                *at = now;
-            }
+            accounts.insert(refused_by.to_string());
+            *at = now;
             avoid.extend(accounts.iter().cloned());
         }
-        self.pick(req, &avoid).ok()
+        self.pick_locked(&mut st, req, &avoid, None).ok()
     }
 
     pub fn export(&self) -> Value {
