@@ -90,9 +90,9 @@ You can still use a reset manually. This setting never turns on prepaid credits.
 
 Claude, Codex and Muse plans can have a five-hour window that starts with the first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep rolling the 5-hour window** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset. Your next reset then comes sooner. It's off by default, and it does nothing on a plan without a five-hour window.
 
-The hub sends the smallest request it can: one token from Claude Haiku, or a one-word answer at low effort from Codex or Muse. For Codex and Muse it uses the model that account last used through conflux in the past week, or another account's, so an account waits until conflux has served that provider.
+The hub sends the smallest request it can: one token from Claude Haiku, or a one-word answer from Codex at low effort or from Muse. For Codex and Muse it uses the model that account last used through conflux in the past week, or another account's, so an account waits until conflux has served that provider.
 
-The hub skips the account while it is disabled, needs a login, is cooling down, is at a weekly limit or is using extra usage, and it acts only on usage checked in the last 30 minutes, so the request should never spend credits. After a failed request, the hub logs the provider's answer and waits 15 minutes, then twice as long after each further failure, up to 4 hours. The hub needs to be running for this to work.
+The hub skips the account while it is disabled, needs a login, is cooling down, is at a weekly limit or is using extra usage, and it acts only on usage checked in the last 30 minutes, so the request should never spend credits. If a model refuses the request, the hub tries the next one it knows. After a failed request, the hub logs the provider's answer and waits 15 minutes, then twice as long after each further failure, up to 4 hours. The hub needs to be running for this to work.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 

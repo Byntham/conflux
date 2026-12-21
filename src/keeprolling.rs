@@ -1,16 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use futures_util::StreamExt;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::{Value, json};
 
 use crate::accounts::{AccountEntry, Provider};
+use crate::analytics::Row;
 use crate::app::App;
 use crate::proxy::{self, Rejection};
 use crate::refresh::RefreshResult;
 use crate::router;
+use crate::usage::{Snapshot, Window};
 
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 const FIVE_HOURS: TimeDelta = TimeDelta::hours(5);
@@ -42,7 +45,29 @@ struct Tries {
     not_before: Option<DateTime<Utc>>,
     failures: u32,
     model: Option<String>,
+    refused: HashSet<String>,
+    waiting_for_model: bool,
 }
+
+impl Tries {
+    fn back_off(&mut self, now: DateTime<Utc>) -> TimeDelta {
+        let wait = (RETRY_AFTER * 2i32.pow(self.failures.min(8))).min(MAX_RETRY_AFTER);
+        self.not_before = Some(now + wait);
+        self.failures += 1;
+        wait
+    }
+}
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 pub async fn run(app: Arc<App>) {
     let mut state = State::default();
@@ -53,27 +78,50 @@ pub async fn run(app: Arc<App>) {
 }
 
 pub async fn check(app: &App, state: &mut State) {
+    let mut rows = None;
     for e in app.store.all() {
         let now = Utc::now();
         let tries = state.0.entry(e.id.clone()).or_default();
-        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, now) {
+        let snap = app.usage.get(&e.id);
+        if five_hour(&snap).is_some_and(|w| w.used_pct > 0.0 && w.resets_at.is_some_and(|r| r > now)) {
+            tries.failures = 0;
+        }
+        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, &snap, now) {
             continue;
         }
-        let Some(model) = model(app, &e, tries.model.as_deref(), now).await else {
+        if rows.is_none() {
+            rows = Some(ledger(app, now).await);
+        }
+        let Some(model) = model(app, &e, tries, rows.as_deref().unwrap_or_default(), now) else {
+            if !tries.refused.is_empty() {
+                tries.refused.clear();
+                tries.back_off(now);
+            } else {
+                if !std::mem::replace(&mut tries.waiting_for_model, true) {
+                    tracing::info!(account = %e.id, "keep-rolling waits until conflux serves a request on this provider");
+                }
+                tries.not_before = Some(now + RETRY_AFTER);
+            }
             continue;
         };
+        tries.waiting_for_model = false;
+        if !idle(app, &e, &app.usage.get(&e.id), Utc::now()) {
+            continue;
+        }
         match start_window(app, &e, &model).await {
             Ok(()) => {
                 tracing::info!(account = %e.id, %model, "started the next five-hour window");
-                let reset = five_hour_window(app, &e.id).and_then(|(_, reset)| reset);
+                let reset = five_hour(&app.usage.get(&e.id)).and_then(|w| w.resets_at);
                 tries.not_before = Some(reset.filter(|r| *r > now).unwrap_or(now + FIVE_HOURS));
                 tries.failures = 0;
                 tries.model = Some(model);
             }
+            Err(err) if err.is::<Refused>() => {
+                tracing::warn!(account = %e.id, %model, "the next five-hour window needs another model: {err:#}");
+                tries.refused.insert(model);
+            }
             Err(err) => {
-                let wait = (RETRY_AFTER * 2i32.pow(tries.failures.min(8))).min(MAX_RETRY_AFTER);
-                tries.not_before = Some(now + wait);
-                tries.failures += 1;
+                let wait = tries.back_off(now);
                 tracing::warn!(
                     account = %e.id, %model, retry_in_minutes = wait.num_minutes(),
                     "could not start the next five-hour window: {err:#}"
@@ -83,15 +131,12 @@ pub async fn check(app: &App, state: &mut State) {
     }
 }
 
-fn five_hour_window(app: &App, id: &str) -> Option<(f64, Option<DateTime<Utc>>)> {
-    app.usage
-        .get(id)
-        .shared_windows()
+fn five_hour(snap: &Snapshot) -> Option<&Window> {
+    snap.shared_windows()
         .find(|w| w.duration_secs == Some(FIVE_HOURS.num_seconds()))
-        .map(|w| (w.used_pct, w.resets_at))
 }
 
-fn idle(app: &App, e: &Arc<AccountEntry>, now: DateTime<Utc>) -> bool {
+fn idle(app: &App, e: &Arc<AccountEntry>, snap: &Snapshot, now: DateTime<Utc>) -> bool {
     let settings = e.settings();
     if !supported(e.provider)
         || !settings.keep_rolling
@@ -101,32 +146,39 @@ fn idle(app: &App, e: &Arc<AccountEntry>, now: DateTime<Utc>) -> bool {
         || !app.accepting_requests()
         || app.usage.is_paused()
         || app.router.blocked_account_wide(&e.id)
+        || app.router.cooldowns(&e.id).iter().any(|c| c.scope == router::ACCOUNT)
         || !app.store.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e))
+        || !snap.is_fresh(now)
+        || snap.exhausted(now)
+        || snap.overage_in_use
     {
         return false;
     }
-    let snap = app.usage.get(&e.id);
-    if !snap.is_fresh(now) || snap.exhausted(now) || snap.overage_in_use {
-        return false;
-    }
-    let floating = |reset: DateTime<Utc>| {
-        snap.updated_at
-            .is_some_and(|seen| reset - seen >= FIVE_HOURS - FLOATING_SLACK)
-    };
-    match five_hour_window(app, &e.id) {
-        Some((used, Some(reset))) => now - reset >= AFTER_RESET || (used == 0.0 && floating(reset)),
-        Some((used, None)) => used == 0.0,
+    let polled = snap.updated_at.filter(|seen| snap.polled_at == Some(*seen));
+    match five_hour(snap) {
+        Some(Window {
+            used_pct,
+            resets_at: Some(reset),
+            ..
+        }) => {
+            now - *reset >= AFTER_RESET
+                || (*used_pct == 0.0 && polled.is_some_and(|seen| *reset - seen >= FIVE_HOURS - FLOATING_SLACK))
+        }
+        Some(w) => w.used_pct == 0.0,
         None => false,
     }
 }
 
-async fn model(app: &App, e: &AccountEntry, worked: Option<&str>, now: DateTime<Utc>) -> Option<String> {
+async fn ledger(app: &App, now: DateTime<Utc>) -> Vec<Row> {
     let ledger = app.requests.ledger();
-    let rows = tokio::task::spawn_blocking(move || ledger.read(now - MODELS_FROM, now))
+    tokio::task::spawn_blocking(move || ledger.read(now - MODELS_FROM, now))
         .await
         .ok()
         .and_then(Result::ok)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn model(app: &App, e: &AccountEntry, tries: &Tries, rows: &[Row], now: DateTime<Utc>) -> Option<String> {
     let used = rows.iter().rev().filter(|r| r.provider == e.provider);
     let own = used
         .clone()
@@ -134,21 +186,19 @@ async fn model(app: &App, e: &AccountEntry, worked: Option<&str>, now: DateTime<
         .filter_map(|r| r.model.as_deref());
     let any = used.filter_map(|r| r.model.as_deref());
     let fallback = (e.provider == Provider::Claude).then_some(CLAUDE_MODEL);
-    own.chain(worked)
+    let mut seen = HashSet::new();
+    own.chain(tries.model.as_deref())
         .chain(any)
         .filter(|m| e.provider != Provider::Claude || m.contains("haiku"))
         .chain(fallback)
+        .filter(|m| seen.insert(*m) && !tries.refused.contains(*m))
         .find(|m| usable(app, e, m, now))
         .map(str::to_string)
 }
 
 fn usable(app: &App, e: &AccountEntry, model: &str, now: DateTime<Utc>) -> bool {
     let scope = router::model_scope(model);
-    let cooling = app
-        .router
-        .cooldowns(&e.id)
-        .iter()
-        .any(|c| c.scope == scope || c.scope == router::ACCOUNT);
+    let cooling = app.router.cooldowns(&e.id).iter().any(|c| c.scope == scope);
     let full = app
         .usage
         .get(&e.id)
@@ -209,6 +259,10 @@ fn request(app: &App, e: &AccountEntry, model: &str) -> anyhow::Result<(String, 
     Ok((url, h, body))
 }
 
+fn snippet(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned()
+}
+
 async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::Result<()> {
     let mut refreshed = false;
     let resp = loop {
@@ -237,38 +291,65 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
     app.usage.observe_headers(&e.id, e.provider, resp.headers());
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.bytes().await?;
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        bytes.extend_from_slice(&chunk?);
+        if bytes.len() > MAX_ANSWER {
+            break;
+        }
+    }
     let body = crate::requests::decompressed(
         headers.get("content-encoding").and_then(|v| v.to_str().ok()),
         &bytes,
         MAX_ANSWER,
     );
-    let snippet = || String::from_utf8_lossy(&body[..body.len().min(300)]).into_owned();
     let name = e.provider.display_name();
+    let now = Utc::now();
     if status == StatusCode::TOO_MANY_REQUESTS {
-        let now = Utc::now();
         match e.provider {
             Provider::Claude => proxy::classify_claude_429(&headers, Some(model), now),
-            _ => proxy::classify_responses_429(e.provider, &headers, &bytes, Some(model), now),
+            _ => proxy::classify_responses_429(e.provider, &headers, &body, Some(model), now),
         }
         .cool(app, &e.id);
     }
-    if !status.is_success() {
-        anyhow::bail!("{name} answered with HTTP {status}: {}", snippet());
+    let failure = format!("{name} answered with HTTP {status}: {}", snippet(&body));
+    match status {
+        StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+            return Err(Refused(failure).into());
+        }
+        s if !s.is_success() => anyhow::bail!(failure),
+        _ => {}
+    }
+    if e.provider == Provider::Claude {
+        let answer: Value = serde_json::from_slice(&body).unwrap_or_default();
+        if answer["type"] != "message" {
+            anyhow::bail!("{name} did not answer: {}", snippet(&body));
+        }
+        return Ok(());
     }
     for line in body.split(|b| *b == b'\n') {
-        let Some(data) = line.strip_prefix(b"data:") else {
+        let Some(data) = line.strip_prefix(b"data:").map(<[u8]>::trim_ascii) else {
             continue;
         };
-        let Ok(event) = serde_json::from_slice::<Value>(data.trim_ascii()) else {
+        let Ok(event) = serde_json::from_slice::<Value>(data) else {
             continue;
         };
         app.usage.observe_event(&e.id, e.provider, &event);
-        if matches!(event["type"].as_str(), Some("error" | "response.failed")) {
-            anyhow::bail!("{name} failed the request: {}", snippet());
+        match event["type"].as_str() {
+            Some("response.completed" | "response.incomplete") => return Ok(()),
+            Some("error" | "response.failed" | "response.cancelled") => {
+                if let rejection @ Rejection::Quota { .. } =
+                    proxy::classify_responses_429(e.provider, &HeaderMap::new(), data, Some(model), now)
+                {
+                    rejection.cool(app, &e.id);
+                }
+                anyhow::bail!("{name} failed the request: {}", snippet(data));
+            }
+            _ => {}
         }
     }
-    Ok(())
+    anyhow::bail!("{name} ended the answer early: {}", snippet(&body))
 }
 
 impl Rejection {
