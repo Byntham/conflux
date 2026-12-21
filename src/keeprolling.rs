@@ -49,12 +49,13 @@ struct Tries {
     waiting_for_model: bool,
     last_reset: Option<DateTime<Utc>>,
     probed: bool,
+    early: Option<DateTime<Utc>>,
     entry: Weak<AccountEntry>,
 }
 
 impl Tries {
     fn lapsed(&self, now: DateTime<Utc>) -> bool {
-        self.last_reset.is_some_and(|reset| now > reset) || !self.probed
+        self.last_reset.map_or(!self.probed, |reset| now > reset)
     }
 }
 
@@ -145,8 +146,11 @@ pub async fn check(app: &App, state: &mut State) {
                 tries.probed = true;
                 tries.not_before = Some(match reset {
                     Some(reset) if reset > now => reset,
-                    Some(_) => now + RETRY_AFTER,
-                    None => now + FIVE_HOURS,
+                    Some(reset) if tries.early != Some(reset) => {
+                        tries.early = Some(reset);
+                        now + RETRY_AFTER
+                    }
+                    _ => now + FIVE_HOURS,
                 });
                 tries.failures = 0;
                 tries.refused.clear();
@@ -185,7 +189,7 @@ fn idle(app: &App, e: &Arc<AccountEntry>, snap: &Snapshot, lapsed: bool, now: Da
         || app.router.cooldowns(&e.id).iter().any(|c| c.scope == router::ACCOUNT)
         || !app.store.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e))
         || !snap.is_fresh(now)
-        || snap.exhausted(now)
+        || snap.exhausted(now - AFTER_RESET)
         || snap.overage_in_use
     {
         return false;
@@ -239,7 +243,7 @@ fn usable(app: &App, e: &AccountEntry, model: &str, now: DateTime<Utc>) -> bool 
         .usage
         .get(&e.id)
         .model_window(model)
-        .is_some_and(|w| w.used_pct >= 100.0 && w.resets_at.is_none_or(|r| r > now));
+        .is_some_and(|w| w.used_pct >= 100.0 && w.resets_at.is_none_or(|r| r > now - AFTER_RESET));
     !cooling && !full
 }
 
@@ -332,8 +336,9 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
     let mut bytes = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        bytes.extend_from_slice(&chunk?);
-        if bytes.len() > MAX_ANSWER {
+        let chunk = chunk?;
+        bytes.extend_from_slice(&chunk[..chunk.len().min(MAX_ANSWER - bytes.len())]);
+        if bytes.len() == MAX_ANSWER {
             break;
         }
     }
