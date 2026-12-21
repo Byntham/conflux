@@ -65,6 +65,7 @@
   :root { --topbar: 64px; --gutter: clamp(16px, 4vw, 40px); }
   header, #viewport { overflow: hidden; scrollbar-width: thin; scrollbar-gutter: stable; }
   #viewport:focus-visible { outline-offset: -2px; }
+  header { position: fixed; inset: 0 0 auto; }
   #viewport { position: fixed; inset: var(--topbar) 0 0; overflow-y: auto; }
   .nav, main { max-width: 1200px; margin: auto; padding: 0 var(--gutter); }
   .nav { position: relative; display: flex; height: var(--topbar); align-items: center; gap: 24px; }
