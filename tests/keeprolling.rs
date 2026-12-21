@@ -284,6 +284,24 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
     );
     assert!(waits_at_most(&state, &codex, 15), "and checks again later");
 
+    let removed = h
+        .http
+        .delete(format!("{}/conflux/api/accounts/{codex}", h.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), 200);
+    assert_eq!(h.add(Provider::Codex, "c").await, codex);
+    assert_eq!(turn_on(&h, &codex).await.status(), 200);
+    seen(&h, &codex, Provider::Codex, codex_limits(40, -Duration::minutes(1)));
+    served(&h, Provider::Codex, &codex, "gpt-6.1-sol");
+    h.reply("at-c", Reply::Json(500, vec![], "{}".into()));
+    assert_eq!(
+        ticks(&h, "at-c", &mut state, 1).await,
+        1,
+        "an account added again starts over instead of waiting"
+    );
     served(&h, Provider::Codex, "codex-other", "gpt-6.3-astra");
     served(&h, Provider::Codex, &codex, "gpt-6.1-sol");
     let refused = json!({"error": {"type": "invalid_request_error", "message": "model not supported"}});
@@ -347,7 +365,7 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
         .usage
         .observe_event(&muse, Provider::Muse, &window(-Duration::minutes(1)));
     served(&h, Provider::Muse, &muse, "muse-wonder-1.0");
-    h.reply("at-m", stream(vec![], &[window(Duration::hours(5)), completed()]));
+    h.reply("at-m", stream(vec![], &[completed(), window(Duration::hours(5))]));
     assert_eq!(tick(&h, "at-m").await, 1);
     let (path, headers, body) = last_request(&h);
     assert_eq!(path, "/meta/v1/responses");

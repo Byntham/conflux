@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -48,6 +48,7 @@ struct Tries {
     refused: HashSet<String>,
     waiting_for_model: bool,
     last_reset: Option<DateTime<Utc>>,
+    entry: Weak<AccountEntry>,
 }
 
 impl Tries {
@@ -80,9 +81,17 @@ pub async fn run(app: Arc<App>) {
 
 pub async fn check(app: &App, state: &mut State) {
     let mut rows = None;
-    for e in app.store.all() {
+    let accounts = app.store.all();
+    state.0.retain(|id, _| accounts.iter().any(|e| e.id == *id));
+    for e in accounts {
         let now = Utc::now();
         let tries = state.0.entry(e.id.clone()).or_default();
+        if !Weak::ptr_eq(&tries.entry, &Arc::downgrade(&e)) {
+            *tries = Tries {
+                entry: Arc::downgrade(&e),
+                ..Tries::default()
+            };
+        }
         let snap = app.usage.get(&e.id);
         if let Some(w) = five_hour(&snap) {
             if w.used_pct > 0.0 && w.resets_at.is_some_and(|r| r > now) {
@@ -99,7 +108,11 @@ pub async fn check(app: &App, state: &mut State) {
         let Some(model) = model(app, &e, tries, rows.as_deref().unwrap_or_default(), now) else {
             if !tries.refused.is_empty() {
                 tries.refused.clear();
-                tries.back_off(now);
+                let wait = tries.back_off(now);
+                tracing::warn!(
+                    account = %e.id, retry_in_minutes = wait.num_minutes(),
+                    "every model keep-rolling knows was refused or is cooling down"
+                );
             } else {
                 if !std::mem::replace(&mut tries.waiting_for_model, true) {
                     tracing::info!(
@@ -119,6 +132,9 @@ pub async fn check(app: &App, state: &mut State) {
             Ok(()) => {
                 tracing::info!(account = %e.id, %model, "started the next five-hour window");
                 let reset = five_hour(&app.usage.get(&e.id)).and_then(|w| w.resets_at);
+                if reset.is_none() {
+                    tries.last_reset = None;
+                }
                 tries.not_before = Some(reset.filter(|r| *r > now).unwrap_or(now + FIVE_HOURS));
                 tries.failures = 0;
                 tries.refused.clear();
@@ -323,7 +339,7 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
     if status == StatusCode::TOO_MANY_REQUESTS {
         match e.provider {
             Provider::Claude => proxy::classify_claude_429(&headers, Some(model), now),
-            _ => proxy::classify_responses_429(e.provider, &headers, &body, Some(model), now),
+            _ => proxy::classify_responses_429(e.provider, &headers, &bytes, Some(model), now),
         }
         .cool(app, &e.id);
     }
@@ -342,6 +358,7 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
         }
         return Ok(());
     }
+    let mut finished = false;
     for line in body.split(|b| *b == b'\n') {
         let Some(data) = line.strip_prefix(b"data:").map(<[u8]>::trim_ascii) else {
             continue;
@@ -351,7 +368,7 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
         };
         app.usage.observe_event(&e.id, e.provider, &event);
         match event["type"].as_str() {
-            Some("response.completed" | "response.incomplete") => return Ok(()),
+            Some("response.completed" | "response.incomplete") => finished = true,
             Some("error" | "response.failed" | "response.cancelled") => {
                 if let rejection @ Rejection::Quota { .. } =
                     proxy::classify_responses_429(e.provider, &HeaderMap::new(), data, Some(model), now)
@@ -363,7 +380,10 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
             _ => {}
         }
     }
-    anyhow::bail!("{name} ended the answer early: {}", snippet(&body))
+    if !finished {
+        anyhow::bail!("{name} ended the answer early: {}", snippet(&body));
+    }
+    Ok(())
 }
 
 impl Rejection {
