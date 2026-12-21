@@ -8,7 +8,7 @@ Some commands change only the machine you run them on. The account commands send
 
 An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux status` lists them.
 
-- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `enable`, `disable`, `overage`, `remove`
+- [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `keep-rolling`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
@@ -85,6 +85,14 @@ Conflux uses expiring resets by default on Codex accounts. A reset can move the 
 The hub checks when you turn it on and about every five minutes while the account is enabled. In the last 10 minutes before a reset expires, the hub tries to use it even if you still have quota. Codex keeps the reset if there's nothing to refill. The hub skips resets without a known expiry and retries a failed check once after a minute. It needs to be running, signed in and able to reach Codex during that window.
 
 You can still use a reset manually. This setting never turns on prepaid credits.
+
+### `conflux keep-rolling <account> on|off`
+
+Claude, Codex and Muse plans can have a five-hour window that starts with the first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep rolling the 5-hour window** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset. Your next reset then comes sooner. It's off by default. On a plan without a five-hour window, the hub sends one request after it starts to check, then does nothing.
+
+The hub sends the smallest request it can: one token from Claude Haiku, or a one-word answer from Codex at low effort or from Muse. For Codex and Muse it uses the model that account last used through conflux in the past week, or another account's, so an account waits until conflux has served that provider.
+
+The hub skips the account while it is disabled, needs a login, is cooling down, is at a weekly limit or is using extra usage, and it acts only on usage checked in the last 30 minutes, so the request should never spend credits. If a model refuses the request, the hub tries the next one it knows. After a failed request, the hub logs the provider's answer and waits 15 minutes, then twice as long after each further failure, up to 4 hours. The hub needs to be running for this to work.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 

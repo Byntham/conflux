@@ -89,6 +89,7 @@ pub struct Settings {
     pub allow_overage: bool,
     pub credit_mode: CreditMode,
     pub auto_reset: bool,
+    pub keep_rolling: bool,
 }
 
 impl Default for Settings {
@@ -98,6 +99,7 @@ impl Default for Settings {
             allow_overage: false,
             credit_mode: CreditMode::Off,
             auto_reset: true,
+            keep_rolling: false,
         }
     }
 }

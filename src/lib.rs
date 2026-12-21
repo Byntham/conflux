@@ -10,6 +10,7 @@ pub mod fsutil;
 pub mod guests;
 pub mod hubmove;
 pub mod hubstate;
+pub mod keeprolling;
 pub mod lifecycle;
 pub mod link;
 pub mod machines;

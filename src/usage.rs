@@ -582,6 +582,10 @@ impl Usage {
         self.paused.store(paused, Ordering::SeqCst);
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
     pub fn invalidate(&self, id: &str) {
         if let Some(s) = self.snaps.write().unwrap().get_mut(id) {
             s.updated_at = None;

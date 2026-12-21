@@ -74,6 +74,19 @@ pub enum Command {
         account: String,
         setting: OnOff,
     },
+    #[command(
+        about = "Start an account's next five-hour window as soon as it resets (off by default)",
+        long_about = "Start a Claude, Codex or Muse account's next five-hour window as soon as it resets \
+                      (off by default).\n\n\
+                      When the window resets and nothing has used the account since, the hub sends a \
+                      tiny request, so the next reset comes five hours later instead of five hours \
+                      after your next request."
+    )]
+    KeepRolling {
+        #[arg(help = "Account ID, as shown by `conflux status`")]
+        account: String,
+        setting: OnOff,
+    },
     #[command(about = "Let conflux send requests to an account again")]
     Enable {
         #[arg(help = "Account ID, as shown by `conflux status`")]
@@ -533,6 +546,14 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Credits { account, mode } => patch(&daemon, &account, json!({ "credit_mode": mode })).await,
         Command::AutoReset { account, setting } => {
             patch(&daemon, &account, json!({ "auto_reset": matches!(setting, OnOff::On) })).await
+        }
+        Command::KeepRolling { account, setting } => {
+            patch(
+                &daemon,
+                &account,
+                json!({ "keep_rolling": matches!(setting, OnOff::On) }),
+            )
+            .await
         }
         Command::Overage { account, setting } => {
             patch(
@@ -1059,6 +1080,9 @@ fn print_status(v: &Value) -> Result<()> {
         }
         if a["auto_reset"] == true {
             status.push("auto-reset on".into());
+        }
+        if a["keep_rolling"] == true {
+            status.push("keep-rolling on".into());
         }
         if status.is_empty() {
             status.push("ok".into());

@@ -169,6 +169,7 @@ pub async fn data(
             account.usage.overage_in_use = false;
             account.credit_mode = None;
             account.auto_reset = None;
+            account.keep_rolling = None;
             account.allow_overage = false;
         }
         let own = match &caller {
