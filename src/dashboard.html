@@ -1291,7 +1291,7 @@ function readingOlder() {
 }
 
 function renderRequests(d, { now, live }) {
-  if (!now && (pressing === "request-log" || performance.now() - scrolledAt < 200)) return;
+  if (!now && shownRequests.length && (pressing === "request-log" || performance.now() - scrolledAt < 200)) return;
   const list = requestFilter === "failed" ? d.requests.filter((r) => r.status >= 400) : d.requests;
   shownRequests = shownRequests.length && !live && (now || readingOlder()) ? shownRequests.map((r) => requestRows.get(r.id) ?? r) : list.slice(0, REQUEST_ROWS);
   $("requests-sub").textContent = list.length > shownRequests.length ? `Showing ${shownRequests.length} of ${list.length} logged` : `${shownRequests.length} logged`;
