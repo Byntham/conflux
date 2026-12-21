@@ -684,8 +684,10 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
 
     let mut tried = HashSet::new();
     let mut last_rejection: Option<Response> = None;
+    let mut next: Option<Arc<AccountEntry>> = None;
     loop {
-        let account = match app.router.pick(&route, &tried) {
+        let picked = next.take().map_or_else(|| app.router.pick(&route, &tried), Ok);
+        let account = match picked {
             Ok(a) => a,
             Err(why) => {
                 return match last_rejection {
@@ -784,12 +786,15 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             let refused = serde_json::from_slice(&plain).is_ok_and(|v| is_account_refusal(&v));
             log(&account, 400);
             let rejection = buffered_response(StatusCode::BAD_REQUEST, &headers, bytes);
-            if refused && app.router.pick(&route, &tried).is_ok() {
-                tracing::info!(account = %account.id, "account refused the request; trying another");
-                last_rejection = Some(rejection);
-                continue;
+            next = refused
+                .then(|| app.router.move_session(&route, &account.id, &tried))
+                .flatten();
+            if next.is_none() {
+                return rejection;
             }
-            return rejection;
+            tracing::info!(account = %account.id, "account refused the request; trying another");
+            last_rejection = Some(rejection);
+            continue;
         }
 
         let record = log(&account, resp.status().as_u16());

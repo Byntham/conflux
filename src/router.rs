@@ -148,6 +148,13 @@ impl Router {
         let mut soonest: Option<DateTime<Utc>> = None;
         let mut eligible = Vec::new();
         let mut overage_pool = Vec::new();
+        let mut refusers = Vec::new();
+        let pin_key = pin_key(req);
+        let refused = pin_key
+            .as_ref()
+            .and_then(|k| st.refusals.get(k))
+            .map(|(accounts, _)| accounts.clone())
+            .unwrap_or_default();
 
         for e in self.store.all() {
             if req.provider != e.provider {
@@ -197,20 +204,23 @@ impl Router {
             if !cooldowns.is_empty() || tried.contains(&e.id) {
                 continue;
             }
-            if exhausted || (fresh && snap.overage_in_use) {
-                if !overage {
-                    continue;
-                }
-                if !e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool {
-                    overage_pool.push(e);
-                    continue;
-                }
+            let past_limit = exhausted || (fresh && snap.overage_in_use);
+            if past_limit && !overage {
+                continue;
             }
-            eligible.push(e);
+            if refused.contains(&e.id) {
+                refusers.push(e);
+            } else if past_limit && (!e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool) {
+                overage_pool.push(e);
+            } else {
+                eligible.push(e);
+            }
         }
 
-        if eligible.is_empty() {
-            eligible = overage_pool;
+        for fallback in [overage_pool, refusers] {
+            if eligible.is_empty() {
+                eligible = fallback;
+            }
         }
         if eligible.is_empty() {
             return Err(if !any_configured {
@@ -221,7 +231,6 @@ impl Router {
         }
 
         let find = |id: &str| eligible.iter().find(|e| e.id == id).cloned();
-        let pin_key = pin_key(req);
 
         let pinned = pin_key.as_ref().and_then(|k| st.pins.get(k));
         let chosen = current
@@ -256,22 +265,25 @@ impl Router {
         Ok(chosen)
     }
 
-    pub fn move_session(&self, req: &RouteRequest, refused_by: &str) -> bool {
-        let Some(key) = pin_key(req) else {
-            return false;
-        };
-        let refused = {
+    pub fn move_session(
+        &self,
+        req: &RouteRequest,
+        refused_by: &str,
+        tried: &HashSet<String>,
+    ) -> Option<Arc<AccountEntry>> {
+        let mut avoid = tried.clone();
+        avoid.insert(refused_by.to_string());
+        if let Some(key) = pin_key(req) {
+            let now = Utc::now();
             let mut st = self.state.lock().unwrap();
-            let (accounts, at) = st.refusals.entry(key.clone()).or_default();
-            accounts.insert(refused_by.to_string());
-            *at = Utc::now();
-            accounts.clone()
-        };
-        let moved = self.pick(req, &refused).is_ok();
-        if !moved {
-            self.state.lock().unwrap().refusals.remove(&key);
+            st.refusals.retain(|_, (_, t)| now - *t < PIN_TTL);
+            let (accounts, at) = st.refusals.entry(key).or_default();
+            if accounts.insert(refused_by.to_string()) {
+                *at = now;
+            }
+            avoid.extend(accounts.iter().cloned());
         }
-        moved
+        self.pick(req, &avoid).ok()
     }
 
     pub fn export(&self) -> Value {

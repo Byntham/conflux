@@ -448,7 +448,10 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     verdict = inspect_event(&app, &account, &route, &turn, t.as_str());
                     turns.upstream_sent(t.as_str());
                 }
-                if verdict == Verdict::Refused && app.router.move_session(&route, &account.id) {
+                if verdict == Verdict::Refused
+                    && route.session.is_some()
+                    && app.router.move_session(&route, &account.id, &HashSet::new()).is_some()
+                {
                     tracing::info!(account = %account.id, "account refused the request; moving the session to another");
                     let _ = client.send(ClientMsg::Close(None)).await;
                     let _ = up_tx.send(UpstreamMsg::Close(None)).await;

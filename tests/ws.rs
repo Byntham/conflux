@@ -588,6 +588,33 @@ async fn an_account_that_refuses_audio_hands_the_session_to_one_that_accepts_it(
     );
 
     let h = Harness::new().await;
+    h.add(Provider::Codex, "a").await;
+    let b = h.add(Provider::Codex, "b").await;
+    let usage = json!({
+        "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": Utc::now().timestamp() + 3600}},
+        "credits": {"has_credits": true, "unlimited": false, "balance": "61.50"}
+    });
+    h.reply("at-b", Reply::Json(200, vec![], usage.to_string()));
+    let account = format!("{}/conflux/api/accounts/{b}", h.base);
+    for request in [
+        h.http.post(format!("{account}/usage")).json(&json!({})),
+        h.http.patch(&account).json(&json!({"credit_mode": "pool"})),
+    ] {
+        assert_eq!(request.send().await.unwrap().status(), 200);
+    }
+    for _ in 0..3 {
+        h.ws_script("at-a", WsScript::RefuseAudio);
+    }
+    assert!(turn(&h, &session).await.is_empty());
+    for _ in 0..2 {
+        assert_eq!(
+            turn(&h, &session).await.last().unwrap()["response"]["token"],
+            "at-b",
+            "the session stays on pool credits while the account with quota refuses it"
+        );
+    }
+
+    let h = Harness::new().await;
     h.add(Provider::Codex, "only").await;
     h.ws_script("at-only", WsScript::RefuseAudio);
     assert_eq!(turn(&h, &session).await, [refusal]);

@@ -413,21 +413,28 @@ async fn codex_audio_refused_by_one_account_is_answered_by_another() {
     );
 
     h.reply(second, refusal());
-    h.reply(first, refusal());
     let r = post(&h).await.unwrap();
     assert_eq!(r.status(), 400);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v, common::audio_refusal(None), "every account refused");
-    assert_eq!((h.hits_for(first), h.hits_for(second)), (2, 3));
+    assert_eq!(v, common::audio_refusal(None));
+    assert_eq!(
+        (h.hits_for(first), h.hits_for(second)),
+        (1, 3),
+        "every account has refused this session, so none is asked again"
+    );
 
     let other = json!({"error": {"type": "invalid_request_error", "param": "input", "message": "Invalid input."}});
-    h.reply(first, Reply::Json(400, vec![], other.to_string()));
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c1").await;
+    h.add(Provider::Codex, "c2").await;
+    h.reply("at-c1", Reply::Json(400, vec![], other.to_string()));
+    h.reply("at-c2", Reply::Json(400, vec![], other.to_string()));
     let r = post(&h).await.unwrap();
     assert_eq!(r.status(), 400);
     assert_eq!(r.json::<serde_json::Value>().await.unwrap(), other);
     assert_eq!(
-        (h.hits_for(first), h.hits_for(second)),
-        (3, 3),
+        h.hits_for("at-c1") + h.hits_for("at-c2"),
+        1,
         "a request that no account would accept is not replayed"
     );
 }
