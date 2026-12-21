@@ -38,7 +38,7 @@ The provider sets the size limit, and it counts the request as sent, including a
 
 The hub only rejects a request over 1 GiB, to protect its own memory. That error says `conflux: request body is over 1 GiB`. Over a Codex WebSocket, the connection closes without a message.
 
-### Requests don't show up on the Requests tab
+### Requests don't show up on the Activity tab
 
 - Restart the session. Sessions that were open before `conflux join` keep their old settings.
 - Check that `~/.claude/settings.json` has `ANTHROPIC_BASE_URL` set to `http://127.0.0.1:<port>`, that `~/.codex/config.toml` has `model_provider = "conflux"`, that `~/.grok/config.toml` has `cli_chat_proxy_base_url` set to `http://127.0.0.1:<port>/grok/v1`, and that `~/.config/muse/settings.json` has `endpoint_transport.base_url` set to `http://127.0.0.1:<port>/muse/v1`. `<port>` is `port` in `config.toml`, which is 8317 by default.

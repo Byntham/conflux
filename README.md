@@ -19,10 +19,10 @@ One always-on machine, the **hub**, holds your Claude, ChatGPT, Grok, and Muse l
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-dark.png">
-  <img src="assets/dashboard-light.png" alt="Dashboard overview showing 51% of Claude quota and 70% of Codex quota left. Below the charts, four accounts show their usage limits, reset times, and credit details.">
+  <img src="assets/dashboard-light.png" alt="Dashboard overview showing 53% of Claude quota and 93% of Codex quota left. Below the charts, four accounts show their usage limits, reset times, and availability.">
 </picture>
 
-<p align="center"><sub>Two Claude and two Codex accounts across three machines. Solid lines show quota left over the past week. Dotted lines project the next week based on the last three hours of use. Each jump is a reset.</sub></p>
+<p align="center"><sub>Two Claude and two Codex accounts across two machines. Solid lines show quota left over the past week. Dashed lines project the next week based on the last three hours of use. Each jump is a reset.</sub></p>
 
 ## What you get
 
@@ -97,7 +97,7 @@ By default, conflux skips accounts that have reached a known plan limit. The acc
 
 Pick one way for each machine.
 
-**From the dashboard.** Open Machines and click "Find machines". Click "Install" for a Mac or Linux machine the hub can reach over ssh without a password or passphrase. If you already ran the installer on the machine, click "Link".
+**From the dashboard.** Open Machines, expand "Add a machine" and click "Find machines". Click "Install" for a Mac or Linux machine the hub can reach over ssh without a password or passphrase. If you already ran the installer on the machine, click "Link".
 
 **From the machine.** Run the installer from step 1 there, then:
 
@@ -111,7 +111,7 @@ The machine now appears under Machines. Each coding tool uses the hub only if yo
 
 ### 4. Restart and check
 
-Restart your coding tools on every machine that runs them, including the hub. Send a message. It shows up on the dashboard's Requests page. If it doesn't, see [Troubleshooting](docs/troubleshooting.md) or [open an issue](https://github.com/Byntham/conflux/issues).
+Restart your coding tools on every machine that runs them, including the hub. Send a message. It shows up on the dashboard under Activity → Recent requests. If it doesn't, see [Troubleshooting](docs/troubleshooting.md) or [open an issue](https://github.com/Byntham/conflux/issues).
 
 The [install guide](docs/install.md) covers guests, linking from the hub, the Mac menu bar app, updates, and uninstalling.
 

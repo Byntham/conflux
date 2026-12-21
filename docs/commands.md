@@ -146,7 +146,7 @@ Installs and starts the background service, then waits for a hub to link this ma
 Link a waiting machine from either side:
 
 - On the waiting machine, run [`conflux join`](#conflux-join-hub) with no name, or click "Link to" in the Mac menu bar app.
-- On the hub's dashboard, open Machines, click "Find machines", and click "Link" next to it. Or run [`conflux add <machine>`](#conflux-add-machine) on the hub.
+- On the hub's dashboard, open Machines, expand "Add a machine", click "Find machines", and click "Link" next to it. Or run [`conflux add <machine>`](#conflux-add-machine) on the hub.
 
 The machine links only to a hub owned by the same Tailscale user. When linked, it edits the coding tools' settings the same way `join` does.
 
@@ -198,7 +198,7 @@ What happens to a named machine depends on its state:
 
 The ssh login runs as the user that runs the hub's service, without a terminal. The hub runs `ssh <machine>` with the machine's tailnet name, so a `Host` entry for that name in `~/.ssh/config` applies. The login must need no password, passphrase, or browser approval. Tailscale SSH works, and so does a key without a passphrase. A Mac must have its user logged in at the desktop. The hub and the machine must both use the default port. If the login fails, `add` prints the install command to run on the machine.
 
-The dashboard does the same from Machines, with "Find machines", then "Install" or "Link".
+The dashboard does the same from Machines → Add a machine, with "Find machines", then "Install" or "Link".
 
 ### `conflux update [machine...]`
 
@@ -250,7 +250,7 @@ The hub refuses the move, and changes nothing, if:
 - the machine is offline, a guest machine, or on another version,
 - the machine has a battery and you did not pass `--force`.
 
-If the machine already holds accounts, it refuses after the move starts, and the hub goes back to serving requests. If the new machine does not confirm the move within 2 minutes, the old hub goes back to serving requests. While the move runs, the Overview page shows a Cancel button.
+If the machine already holds accounts, it refuses after the move starts, and the hub goes back to serving requests. If the new machine does not confirm the move within 2 minutes, the old hub goes back to serving requests. While the move runs, the dashboard shows a Cancel button.
 
 Options:
 
