@@ -25,9 +25,12 @@
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #19191d; --surface: #1e1e23; --raised: #232328; --hover: #29292e; --line: #34343a; --line-strong: #424249;
+      --bg: #19191d; --surface: #1e1e23; --raised: #232328; --line: #34343a; --line-strong: #424249;
       --light: #faf3ea0c; --shade: #00000050;
       --fg: #f4f2ee; --fg-2: #c8c7ce; --muted: #b1b0b9;
+      --card-bg: color-mix(in srgb, var(--fg) 3%, transparent);
+      --control: color-mix(in srgb, var(--fg) 5%, transparent);
+      --hover: color-mix(in srgb, var(--fg) 9%, transparent);
       --brand: #aca7ff; --accent: #c5c1ff; --primary: #b5affe; --primary-fg: #19191d;
       --track: #515157; --fill: #b1b0b9; --popover: #242429; --fail-mix: 11%;
       --ok: #62d2ab; --warn: #f3bc4b; --warn-soft: #30270f; --warn-fill: #eba21c; --bad: #ff8378; --bad-fill: #c8323a; --bad-soft: #3a1a1b;
