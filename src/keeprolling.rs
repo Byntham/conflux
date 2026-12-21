@@ -3,20 +3,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use futures_util::StreamExt;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::{Value, json};
 
 use crate::accounts::{AccountEntry, Provider};
 use crate::app::App;
 use crate::proxy::{self, Rejection};
-use crate::requests::{BodyScanner, ResponseTap};
+use crate::refresh::RefreshResult;
 use crate::router;
 
 const CHECK_EVERY: Duration = Duration::from_secs(60);
-const FIVE_HOURS: i64 = 5 * 3600;
+const FIVE_HOURS: TimeDelta = TimeDelta::hours(5);
 const AFTER_RESET: TimeDelta = TimeDelta::seconds(30);
+const FLOATING_SLACK: TimeDelta = TimeDelta::minutes(2);
 const RETRY_AFTER: TimeDelta = TimeDelta::minutes(15);
+const MAX_RETRY_AFTER: TimeDelta = TimeDelta::hours(4);
+const MODELS_FROM: TimeDelta = TimeDelta::days(7);
+const MAX_ANSWER: usize = 1024 * 1024;
 const CLAUDE_MODEL: &str = "claude-haiku-4-5";
 const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 const PROMPT: &str = "Reply with one word.";
@@ -25,37 +28,67 @@ pub fn supported(provider: Provider) -> bool {
     matches!(provider, Provider::Claude | Provider::Codex | Provider::Muse)
 }
 
-pub type NotBefore = HashMap<String, DateTime<Utc>>;
+#[derive(Default)]
+pub struct State(HashMap<String, Tries>);
 
-pub async fn run(app: Arc<App>) {
-    let mut not_before = NotBefore::new();
-    loop {
-        tokio::time::sleep(CHECK_EVERY).await;
-        check(&app, &mut not_before).await;
+impl State {
+    pub fn next_try(&self, account: &str) -> Option<DateTime<Utc>> {
+        self.0.get(account).and_then(|t| t.not_before)
     }
 }
 
-pub async fn check(app: &App, not_before: &mut NotBefore) {
+#[derive(Default)]
+struct Tries {
+    not_before: Option<DateTime<Utc>>,
+    failures: u32,
+    model: Option<String>,
+}
+
+pub async fn run(app: Arc<App>) {
+    let mut state = State::default();
+    loop {
+        tokio::time::sleep(CHECK_EVERY).await;
+        check(&app, &mut state).await;
+    }
+}
+
+pub async fn check(app: &App, state: &mut State) {
     for e in app.store.all() {
         let now = Utc::now();
-        if not_before.get(&e.id).is_some_and(|t| now < *t) || !idle(app, &e, now) {
+        let tries = state.0.entry(e.id.clone()).or_default();
+        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, now) {
             continue;
         }
-        let Some(model) = model(app, &e, now) else {
+        let Some(model) = model(app, &e, tries.model.as_deref(), now).await else {
             continue;
         };
-        let next = match start_window(app, &e, &model).await {
+        match start_window(app, &e, &model).await {
             Ok(()) => {
                 tracing::info!(account = %e.id, %model, "started the next five-hour window");
-                now + TimeDelta::seconds(FIVE_HOURS)
+                let reset = five_hour_window(app, &e.id).and_then(|(_, reset)| reset);
+                tries.not_before = Some(reset.filter(|r| *r > now).unwrap_or(now + FIVE_HOURS));
+                tries.failures = 0;
+                tries.model = Some(model);
             }
             Err(err) => {
-                tracing::warn!(account = %e.id, %model, "could not start the next five-hour window: {err:#}");
-                now + RETRY_AFTER
+                let wait = (RETRY_AFTER * 2i32.pow(tries.failures.min(8))).min(MAX_RETRY_AFTER);
+                tries.not_before = Some(now + wait);
+                tries.failures += 1;
+                tracing::warn!(
+                    account = %e.id, %model, retry_in_minutes = wait.num_minutes(),
+                    "could not start the next five-hour window: {err:#}"
+                );
             }
-        };
-        not_before.insert(e.id.clone(), next);
+        }
     }
+}
+
+fn five_hour_window(app: &App, id: &str) -> Option<(f64, Option<DateTime<Utc>>)> {
+    app.usage
+        .get(id)
+        .shared_windows()
+        .find(|w| w.duration_secs == Some(FIVE_HOURS.num_seconds()))
+        .map(|w| (w.used_pct, w.resets_at))
 }
 
 fn idle(app: &App, e: &Arc<AccountEntry>, now: DateTime<Utc>) -> bool {
@@ -76,36 +109,52 @@ fn idle(app: &App, e: &Arc<AccountEntry>, now: DateTime<Utc>) -> bool {
     if !snap.is_fresh(now) || snap.exhausted(now) || snap.overage_in_use {
         return false;
     }
-    match snap.shared_windows().find(|w| w.duration_secs == Some(FIVE_HOURS)) {
-        Some(w) => match w.resets_at {
-            Some(reset) => now - reset >= AFTER_RESET,
-            None => w.used_pct == 0.0,
-        },
-        None => e.provider == Provider::Claude && snap.polled_at.is_some() && snap.longest().is_some(),
+    let floating = |reset: DateTime<Utc>| {
+        snap.updated_at
+            .is_some_and(|seen| reset - seen >= FIVE_HOURS - FLOATING_SLACK)
+    };
+    match five_hour_window(app, &e.id) {
+        Some((used, Some(reset))) => now - reset >= AFTER_RESET || (used == 0.0 && floating(reset)),
+        Some((used, None)) => used == 0.0,
+        None => false,
     }
 }
 
-fn model(app: &App, e: &AccountEntry, now: DateTime<Utc>) -> Option<String> {
-    let mut used = app
-        .requests
-        .recent()
-        .into_iter()
-        .filter(|r| r.provider == e.provider && r.status < 400)
-        .filter_map(|r| r.model);
-    let model = match e.provider {
-        Provider::Claude => used
-            .find(|m| m.contains("haiku"))
-            .unwrap_or_else(|| CLAUDE_MODEL.into()),
-        _ => used.next()?,
-    };
-    let scope = router::model_scope(&model);
-    let cooling = app.router.cooldowns(&e.id).iter().any(|c| c.scope == scope);
+async fn model(app: &App, e: &AccountEntry, worked: Option<&str>, now: DateTime<Utc>) -> Option<String> {
+    let ledger = app.requests.ledger();
+    let rows = tokio::task::spawn_blocking(move || ledger.read(now - MODELS_FROM, now))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let used = rows.iter().rev().filter(|r| r.provider == e.provider);
+    let own = used
+        .clone()
+        .filter(|r| r.account == e.id)
+        .filter_map(|r| r.model.as_deref());
+    let any = used.filter_map(|r| r.model.as_deref());
+    let fallback = (e.provider == Provider::Claude).then_some(CLAUDE_MODEL);
+    own.chain(worked)
+        .chain(any)
+        .filter(|m| e.provider != Provider::Claude || m.contains("haiku"))
+        .chain(fallback)
+        .find(|m| usable(app, e, m, now))
+        .map(str::to_string)
+}
+
+fn usable(app: &App, e: &AccountEntry, model: &str, now: DateTime<Utc>) -> bool {
+    let scope = router::model_scope(model);
+    let cooling = app
+        .router
+        .cooldowns(&e.id)
+        .iter()
+        .any(|c| c.scope == scope || c.scope == router::ACCOUNT);
     let full = app
         .usage
         .get(&e.id)
-        .model_window(&model)
+        .model_window(model)
         .is_some_and(|w| w.used_pct >= 100.0 && w.resets_at.is_none_or(|r| r > now));
-    (!cooling && !full).then_some(model)
+    !cooling && !full
 }
 
 fn request(app: &App, e: &AccountEntry, model: &str) -> anyhow::Result<(String, HeaderMap, Value)> {
@@ -161,45 +210,63 @@ fn request(app: &App, e: &AccountEntry, model: &str) -> anyhow::Result<(String, 
 }
 
 async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::Result<()> {
-    let (url, headers, body) = request(app, e, model)?;
-    let generation = e.credentials().generation;
-    let resp = app
-        .proxy_http
-        .post(url)
-        .headers(headers)
-        .timeout(Duration::from_secs(60))
-        .json(&body)
-        .send()
-        .await?;
+    let mut refreshed = false;
+    let resp = loop {
+        let generation = e.credentials().generation;
+        let (url, headers, body) = request(app, e, model)?;
+        let resp = app
+            .proxy_http
+            .post(url)
+            .headers(headers)
+            .timeout(Duration::from_secs(60))
+            .json(&body)
+            .send()
+            .await?;
+        if resp.status() == StatusCode::UNAUTHORIZED
+            && !refreshed
+            && matches!(
+                app.refresher.refresh_rejected(e, generation).await,
+                RefreshResult::Refreshed
+            )
+        {
+            refreshed = true;
+            continue;
+        }
+        break resp;
+    };
     app.usage.observe_headers(&e.id, e.provider, resp.headers());
     let status = resp.status();
     let headers = resp.headers().clone();
-    if !status.is_success() {
-        let bytes = resp.bytes().await.unwrap_or_default();
-        let now = Utc::now();
-        match status {
-            StatusCode::UNAUTHORIZED => {
-                app.refresher.refresh_rejected(e, generation).await;
-            }
-            StatusCode::TOO_MANY_REQUESTS => match e.provider {
-                Provider::Claude => proxy::classify_claude_429(&headers, Some(model), now),
-                _ => proxy::classify_responses_429(e.provider, &headers, &bytes, Some(model), now),
-            }
-            .cool(app, &e.id),
-            _ => {}
-        }
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned();
-        anyhow::bail!("{} answered with HTTP {status}: {text}", e.provider.display_name());
-    }
-    let scanner = BodyScanner::new(
+    let bytes = resp.bytes().await?;
+    let body = crate::requests::decompressed(
         headers.get("content-encoding").and_then(|v| v.to_str().ok()),
-        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        &bytes,
+        MAX_ANSWER,
     );
-    let mut tap = ResponseTap::new(scanner, e.provider, None, app.requests.clone())
-        .watching_quota(app.usage.clone(), e.id.clone());
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        tap.feed(&chunk?);
+    let snippet = || String::from_utf8_lossy(&body[..body.len().min(300)]).into_owned();
+    let name = e.provider.display_name();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let now = Utc::now();
+        match e.provider {
+            Provider::Claude => proxy::classify_claude_429(&headers, Some(model), now),
+            _ => proxy::classify_responses_429(e.provider, &headers, &bytes, Some(model), now),
+        }
+        .cool(app, &e.id);
+    }
+    if !status.is_success() {
+        anyhow::bail!("{name} answered with HTTP {status}: {}", snippet());
+    }
+    for line in body.split(|b| *b == b'\n') {
+        let Some(data) = line.strip_prefix(b"data:") else {
+            continue;
+        };
+        let Ok(event) = serde_json::from_slice::<Value>(data.trim_ascii()) else {
+            continue;
+        };
+        app.usage.observe_event(&e.id, e.provider, &event);
+        if matches!(event["type"].as_str(), Some("error" | "response.failed")) {
+            anyhow::bail!("{name} failed the request: {}", snippet());
+        }
     }
     Ok(())
 }

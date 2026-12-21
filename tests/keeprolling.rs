@@ -3,7 +3,10 @@ mod common;
 use chrono::{Duration, Utc};
 use common::{Harness, Reply};
 use conflux::accounts::Provider;
-use conflux::keeprolling::{NotBefore, check};
+use conflux::analytics::Row;
+use conflux::keeprolling::{State, check};
+use conflux::requests::TokenUsage;
+use conflux::router;
 use http::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 
@@ -25,9 +28,9 @@ fn claude_limits(five_hour: Option<(f64, Duration)>, weekly: f64) -> Headers {
     h
 }
 
-fn codex_limits(reset_in: Duration) -> Headers {
+fn codex_limits(used: u32, reset_in: Duration) -> Headers {
     vec![
-        ("x-codex-primary-used-percent", "40".into()),
+        ("x-codex-primary-used-percent", used.to_string()),
         ("x-codex-primary-window-minutes", "300".into()),
         ("x-codex-primary-reset-at", at(reset_in)),
         ("x-codex-secondary-used-percent", "10".into()),
@@ -44,9 +47,25 @@ fn seen(h: &Harness, id: &str, provider: Provider, headers: Headers) {
     h.app.usage.observe_headers(id, provider, &map);
 }
 
+fn served(h: &Harness, provider: Provider, account: &str, model: &str) {
+    h.app.requests.ledger().append(&Row {
+        at: Utc::now(),
+        machine: "studio".into(),
+        provider,
+        account: account.into(),
+        email: None,
+        model: Some(model.into()),
+        session: None,
+        usage: TokenUsage {
+            output: 5,
+            ..TokenUsage::default()
+        },
+    });
+}
+
 async fn tick(h: &Harness, token: &str) -> usize {
     let before = h.hits_for(token);
-    check(&h.app, &mut NotBefore::new()).await;
+    check(&h.app, &mut State::default()).await;
     h.hits_for(token) - before
 }
 
@@ -86,8 +105,8 @@ async fn claude_starts_the_next_window_after_a_reset() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.json::<Value>().await.unwrap()["keep_rolling"], true);
 
-    let proxied = h.claude(json!({"model": "claude-haiku-5-5"})).send().await.unwrap();
-    assert_eq!(proxied.status(), 200);
+    served(&h, Provider::Claude, "claude-other", "claude-haiku-5-5");
+    served(&h, Provider::Claude, &id, "claude-sonnet-5-5");
     let started = claude_limits(Some((0.01, Duration::hours(5))), 0.3);
     h.reply("at-a", Reply::Json(200, started, "{}".into()));
     assert_eq!(tick(&h, "at-a").await, 1);
@@ -114,19 +133,30 @@ async fn claude_starts_the_next_window_after_a_reset() {
     assert_eq!(tick(&h, "at-a").await, 0, "waits a little past the reset");
 
     idle();
-    let mut not_before = NotBefore::new();
-    check(&h.app, &mut not_before).await;
+    let mut state = State::default();
+    check(&h.app, &mut state).await;
     idle();
-    check(&h.app, &mut not_before).await;
-    assert_eq!(h.hits_for("at-a"), 3, "a success holds off until the next reset");
+    check(&h.app, &mut state).await;
+    assert_eq!(h.hits_for("at-a"), 2, "a success holds off until the next reset");
+    let until = state.next_try(&id).unwrap() - Utc::now();
+    assert!(until > Duration::minutes(299), "five hours when no reset was reported");
+    idle();
+    let hourly = claude_limits(Some((0.01, Duration::hours(4))), 0.3);
+    h.reply("at-a", Reply::Json(200, hourly, "{}".into()));
+    let mut state = State::default();
+    check(&h.app, &mut state).await;
+    assert_eq!(
+        state.next_try(&id),
+        Some(five_hour_reset(&h, &id)),
+        "or until the reported reset"
+    );
     idle();
     h.reply("at-a", Reply::Json(500, vec![], "{}".into()));
-    assert_eq!(tick(&h, "at-a").await, 1);
-    h.reply("at-a", Reply::Json(500, vec![], "{}".into()));
-    let mut not_before = NotBefore::new();
-    check(&h.app, &mut not_before).await;
-    check(&h.app, &mut not_before).await;
-    assert_eq!(h.hits_for("at-a"), 5, "a failure waits before the next try");
+    let mut state = State::default();
+    check(&h.app, &mut state).await;
+    check(&h.app, &mut state).await;
+    assert_eq!(h.hits_for("at-a"), 4, "a failure waits before the next try");
+    assert!(state.next_try(&id).unwrap() - Utc::now() <= Duration::minutes(15));
 
     seen(
         &h,
@@ -143,13 +173,27 @@ async fn claude_starts_the_next_window_after_a_reset() {
     assert_eq!(tick(&h, "at-a").await, 0, "never at the weekly limit");
 
     idle();
+    h.app.router.cool(
+        &id,
+        router::ACCOUNT,
+        Utc::now() + Duration::seconds(30),
+        router::SHORT_THROTTLE,
+    );
+    assert_eq!(tick(&h, "at-a").await, 0, "respects a throttle on the whole account");
+    h.app.router.clear(&id);
+
     h.reply("at-a", Reply::Json(429, vec![], "{}".into()));
     assert_eq!(tick(&h, "at-a").await, 1);
     assert!(
         !h.app.router.blocked_account_wide(&id),
         "a Haiku throttle leaves other models alone"
     );
-    assert_eq!(tick(&h, "at-a").await, 0, "but waits for Haiku");
+    assert_eq!(
+        tick(&h, "at-a").await,
+        1,
+        "and the next try falls back to another Haiku"
+    );
+    assert_eq!(last_request(&h).2["model"], "claude-haiku-4-5");
     h.app.router.clear(&id);
 
     h.reply(
@@ -167,6 +211,11 @@ async fn claude_starts_the_next_window_after_a_reset() {
     assert_eq!(tick(&h, "at-a").await, 1);
     assert!(h.app.router.blocked_account_wide(&id), "a plan limit cools the account");
     assert_eq!(tick(&h, "at-a").await, 0, "and stops the pings");
+
+    let weekly_only = h.add(Provider::Claude, "b").await;
+    assert_eq!(turn_on(&h, &weekly_only).await.status(), 200);
+    seen(&h, &weekly_only, Provider::Claude, claude_limits(None, 0.3));
+    assert_eq!(tick(&h, "at-b").await, 0, "a plan without a five-hour window");
 }
 
 #[tokio::test]
@@ -177,27 +226,45 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
     assert_eq!(turn_on(&h, &codex).await.status(), 200);
     assert_eq!(turn_on(&h, &muse).await.status(), 200);
 
-    seen(&h, &codex, Provider::Codex, codex_limits(-Duration::minutes(1)));
+    seen(&h, &codex, Provider::Codex, codex_limits(40, -Duration::minutes(1)));
     assert_eq!(tick(&h, "at-c").await, 0, "needs a model Codex accepted");
-    let proxied = h
-        .http
-        .post(format!("{}/backend-api/codex/responses", h.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .header("authorization", "Bearer conflux")
-        .json(&json!({"model": "gpt-6.1-sol"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(proxied.status(), 200);
-    h.reply("at-c", Reply::Json(200, codex_limits(Duration::hours(5)), "{}".into()));
+    served(&h, Provider::Codex, &codex, "gpt-6.1-sol");
+    served(&h, Provider::Codex, "codex-other", "gpt-6.3-astra");
+    h.reply(
+        "at-c",
+        Reply::Json(200, codex_limits(1, Duration::hours(5)), "{}".into()),
+    );
     assert_eq!(tick(&h, "at-c").await, 1);
     let (path, headers, body) = last_request(&h);
     assert_eq!(path, "/backend-api/codex/responses");
     assert_eq!(headers["authorization"], "Bearer at-c");
     assert_eq!(headers["chatgpt-account-id"], "acct-c");
-    assert_eq!(body["model"], "gpt-6.1-sol");
+    assert_eq!(body["model"], "gpt-6.1-sol", "prefers the account's own model");
     assert_eq!(body["reasoning"]["effort"], "low");
     assert!(five_hour_reset(&h, &codex) > Utc::now() + Duration::hours(4));
+    assert_eq!(tick(&h, "at-c").await, 0);
+
+    seen(&h, &codex, Provider::Codex, codex_limits(0, Duration::hours(5)));
+    let failed = json!({"type": "response.failed", "response": {"error": {"code": "server_error"}}});
+    h.reply(
+        "at-c",
+        Reply::Raw(
+            vec![("content-type", "text/event-stream".into())],
+            format!("event: response.failed\ndata: {failed}\n\n").into_bytes(),
+        ),
+    );
+    let mut state = State::default();
+    check(&h.app, &mut state).await;
+    check(&h.app, &mut state).await;
+    assert_eq!(
+        h.hits_for("at-c"),
+        2,
+        "an unstarted window that keeps its full length is idle"
+    );
+    assert!(
+        state.next_try(&codex).unwrap() - Utc::now() <= Duration::minutes(15),
+        "a failed stream is a failure"
+    );
 
     let window = |resets_at: Duration| {
         json!({"type": "response.subscription_usage", "subscription": {
@@ -208,16 +275,7 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
     h.app
         .usage
         .observe_event(&muse, Provider::Muse, &window(-Duration::minutes(1)));
-    let proxied = h
-        .http
-        .post(format!("{}/muse/v1/responses", h.base))
-        .header("user-agent", "muse-build/1.4.23 (non-interactive; linux-x86_64)")
-        .header("x-tbh-session-id", "s1")
-        .json(&json!({"model": "muse-wonder-1.0", "stream": true}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(proxied.status(), 200);
+    served(&h, Provider::Muse, &muse, "muse-wonder-1.0");
     let events = format!(
         "event: response.subscription_usage\ndata: {}\n\n",
         window(Duration::hours(5))

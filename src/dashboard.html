@@ -2692,7 +2692,7 @@ function accountMenu(a) {
     ? `<button role="menuitem" data-act="auto-reset" data-id="${id}" data-on="${!a.auto_reset}">${a.auto_reset ? "Turn off auto-reset" : "Use expiring resets automatically"}<span class="menu-sub">In the last 10 minutes before expiry</span></button>`
     : "";
   const roll = a.keep_rolling != null
-    ? `<button role="menuitem" data-act="roll" data-id="${id}" data-on="${!a.keep_rolling}">${a.keep_rolling ? "Stop rolling" : "Keep rolling"} the 5-hour window<span class="menu-sub">1-token request at each reset</span></button>`
+    ? `<button role="menuitem" data-act="roll" data-id="${id}" data-on="${!a.keep_rolling}">${a.keep_rolling ? "Stop rolling" : "Keep rolling"} the 5-hour window<span class="menu-sub">Tiny request at each reset</span></button>`
     : "";
   const credits = a.credit_mode
     ? `<button role="menuitem" data-act="credits" data-id="${id}">Use credits<span class="menu-sub">${creditModes[a.credit_mode]}</span></button>`
