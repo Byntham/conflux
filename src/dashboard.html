@@ -9,110 +9,114 @@
 <style>
   @font-face { font-family: "Sofia Sans"; src: url("/conflux/api/dashboard/font.woff2?v=__VERSION__") format("woff2"); font-weight: 400 800; font-display: swap; }
   :root {
-    --bg: #ececec; --surface: #f7f7f7; --raised: #efefef; --hover: #e2e2e2; --line: #c2c2c2; --line-strong: #b0b0b0;
-    --fg: #161b22; --fg-2: #3f4651; --muted: #555c68;
-    --brand: #0e5f72; --accent: #0b6478; --accent-soft: #dce8ef; --primary: #0e5f72; --primary-fg: #ffffff;
-    --track: #e3e3e3; --fill: #4d5562; --popover: #ffffff; --fail-mix: 7%;
-    --ok: #0e5f72; --warn: #8a5400; --warn-soft: #f6ead2; --warn-fill: #b06f00; --bad: #bb2a22; --bad-fill: #c4342a; --bad-soft: #f8e3e1;
-    --claude: #c2602f; --codex: #5a55d0; --grok: #2f7a45; --muse: #a8388f; --pool-area: 16%;
+    --bg: #faf8f1; --surface: #fffdf7; --raised: #f0eee6; --hover: #e9e7df; --line: #dfdfd6; --line-strong: #d1d1c8;
+    --light: #ffffff7a; --shade: #8e764b0f;
+    --fg: #252722; --fg-2: #3e4842; --muted: #555d57;
+    --brand: #166d66; --accent: #105e59; --primary: #176b65; --primary-fg: #ffffff;
+    --track: #cccac0; --fill: #62675e; --popover: #fffdf7; --fail-mix: 7%;
+    --ok: #187456; --warn: #8a5400; --warn-soft: #f6ead2; --warn-fill: #b06f00; --bad: #bb2a22; --bad-fill: #c4342a; --bad-soft: #f8e3e1;
+    --claude: #b94a24; --codex: #187e77; --grok: #2f7a45; --muse: #a8388f;
     --shadow-pop: 0 14px 36px rgb(22 27 34 / 18%), 0 2px 6px rgb(22 27 34 / 8%);
     --backdrop: rgb(22 27 34 / 42%);
-    --card-line: color-mix(in srgb, var(--line), #000000 11%); --card-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface), #ffffff 70%), var(--surface) 240px); --card-edge: inset 0 1px 0 #ffffff, 0 1px 2px rgb(0 0 0 / 8%); --r-card: 14px; --r-ctl: 6px;
+    --card-line: color-mix(in srgb, var(--fg) 12%, transparent); --card-bg: color-mix(in srgb, var(--surface) 58%, transparent);
+    --control: color-mix(in srgb, var(--raised) 78%, transparent); --r-card: 12px; --r-ctl: 8px;
     --sans: "Sofia Sans", Bahnschrift, "DIN Alternate", system-ui, sans-serif;
     --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #000000; --surface: #060606; --raised: #1a1a1a; --hover: #222222; --line: #2c2c2c; --line-strong: #404040;
-      --fg: #e8ebef; --fg-2: #bcc2cb; --muted: #9198a4;
-      --brand: #5bbcd2; --accent: #6cc6da; --accent-soft: #0f2228; --primary: #3fa2b8; --primary-fg: #04181e;
-      --track: #222222; --fill: #a7aeb9; --popover: #141414; --fail-mix: 11%;
-      --ok: #5bbcd2; --warn: #f3bc4b; --warn-soft: #30270f; --warn-fill: #eba21c; --bad: #ff8378; --bad-fill: #c8323a; --bad-soft: #3a1a1b;
-      --claude: #e0835c; --codex: #9a96f7; --grok: #58bf78; --muse: #e585d4; --pool-area: 22%;
+      --bg: #19191d; --surface: #1e1e23; --raised: #232328; --line: #34343a; --line-strong: #424249;
+      --light: #faf3ea0c; --shade: #00000050;
+      --fg: #f4f2ee; --fg-2: #c8c7ce; --muted: #b1b0b9;
+      --card-bg: color-mix(in srgb, var(--fg) 3%, transparent);
+      --control: color-mix(in srgb, var(--fg) 5%, transparent);
+      --hover: color-mix(in srgb, var(--fg) 9%, transparent);
+      --brand: #aca7ff; --accent: #c5c1ff; --primary: #b5affe; --primary-fg: #19191d;
+      --track: #515157; --fill: #b1b0b9; --popover: #242429; --fail-mix: 11%;
+      --ok: #62d2ab; --warn: #f3bc4b; --warn-soft: #30270f; --warn-fill: #eba21c; --bad: #ff8378; --bad-fill: #c8323a; --bad-soft: #3a1a1b;
+      --claude: #f5a47e; --codex: #aca7ff; --grok: #58bf78; --muse: #e585d4;
       --shadow-pop: 0 18px 44px rgb(4 6 10 / 60%);
       --backdrop: rgb(6 8 12 / 66%);
-      --card-line: var(--line); --card-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface), #ffffff 5%), var(--surface) 240px); --card-edge: inset 0 1px 0 #2a2a2a;
     }
-  }
-  @supports (corner-shape: squircle) {
-    :root { --r-card: 32px; --r-ctl: 12px; }
-    .card, .alerts, .btn, .icon-btn, .seg, .seg button, .update-all, input[type=text], select { corner-shape: squircle; }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body:not(.loaded) main section { display: none; }
-  body.guest :is([data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-view="requests"], [data-view="usage"], .panels) { display: none !important; }
-  html { -webkit-text-size-adjust: 100%; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scrollbar-gutter: stable; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 420 15px/1.45 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  body.guest :is([data-guest], [data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-view="activity"], .machine-tools, #add-machine, #machine-setup) { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--line-strong) transparent; }
+  body { margin: 0; isolation: isolate; background: var(--bg); color: var(--fg); font: 420 15px/1.45 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  .grain { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none;
+    background: radial-gradient(ellipse 100% 85% at 22% 5%, var(--light), transparent), radial-gradient(ellipse 90% 92% at 100% 100%, var(--shade), transparent), var(--bg);
+    background-size: 100% 100dvh; }
+  .grain::before, .grain::after { content: ""; position: absolute; inset: -38px -5px; background: var(--tile) repeat; }
+  .grain::before { opacity: .069; background-size: 164px; transform: translate(calc(-5px * var(--drift)), calc(-34px * var(--drift))); }
+  .grain::after { opacity: .05; background-size: 278px; transform: translate(calc(9px * var(--drift)), calc(-120px * var(--drift))); }
+  @media (prefers-reduced-motion: no-preference) {
+    .grain::before, .grain::after { transition: transform 100ms ease-out; }
+  }
   svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .mono { font-family: var(--mono); font-size: 12.5px; }
   .muted { color: var(--muted); }
   .small { font-size: 13.5px; }
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  :is(h1, h2, .email, .note, .alert-text, .modal p, .steps, .panel p, .empty, .acct-sub, .cell-sub, .fleet, .hub-meta, .pool-big, .usage-big, .stat-value, .usage-provider-value) { font-variant-numeric: proportional-nums; }
+  :is(h1, h2, .email, .note, .alert-text, .modal p, .steps, .panel p, .empty, .acct-sub, .cell-sub, .pool-big, .usage-big, .stat-value, .usage-provider-value) { font-variant-numeric: proportional-nums; }
 
-  .app { display: grid; grid-template-columns: 212px minmax(0, 1fr); min-height: 100vh; }
-  .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 26px; padding: 22px 0 16px; border-right: 1px solid var(--line); }
-  .brand { display: flex; align-items: center; gap: 9px; padding: 0 20px; font-size: 18px; line-height: 1; font-weight: 750; letter-spacing: -.01em; }
-  .brand img { width: 20px; height: 20px; }
-  .nav { display: flex; flex-direction: column; }
-  .nav a { position: relative; display: flex; align-items: center; gap: 11px; padding: 8px 20px; color: var(--fg-2); text-decoration: none; }
-  .nav a:hover { background: var(--hover); color: var(--fg); }
-  .nav a:focus-visible { outline-offset: -2px; }
-  .nav a[aria-current="page"] { font-weight: 750; color: var(--fg); background: var(--accent-soft); }
-  .nav a[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 0 2px 2px 0; background: var(--brand); }
-  .nav a[aria-current="page"] svg { color: var(--brand); }
-  .nav .count { margin-left: auto; font-size: 13.5px; color: var(--muted); font-weight: 420; }
-  .nav .alert { margin-left: auto; min-width: 19px; padding: 0 5px; border-radius: 4px; background: var(--bad-fill); color: #ffffff; font-size: 12.5px; line-height: 19px; font-weight: 750; text-align: center; }
-  .hub-card { margin-top: auto; padding: 0 14px 0 20px; }
+  :root { --topbar: 64px; --gutter: clamp(16px, 4vw, 40px); }
+  header, #viewport { overflow: hidden; scrollbar-width: thin; scrollbar-gutter: stable; }
+  #viewport:focus-visible { outline-offset: -2px; }
+  #viewport { position: fixed; inset: var(--topbar) 0 0; overflow-y: auto; }
+  .nav, main { max-width: 1200px; margin: auto; padding: 0 var(--gutter); }
+  .nav { position: relative; display: flex; height: var(--topbar); align-items: center; gap: 24px; }
+  .nav::before { content: ""; position: absolute; inset: auto var(--gutter) 0; height: 1px; background: var(--card-line); }
+  .nav a { position: relative; display: flex; gap: 6px; align-items: center; height: 100%; color: var(--muted); text-decoration: none; font-weight: 600; }
+  .nav a:hover, .nav a[aria-current] { color: var(--fg); }
+  .nav a[aria-current] { box-shadow: inset 0 -2px var(--fg); }
+  body:not(.guest) .guest-label { display: none; }
+  .guest-label { font-size: 12px; color: var(--muted); }
+  #machine-status { margin-left: auto; display: flex; align-items: center; gap: 7px; min-height: 40px; background: none; border: 0; padding: 0; font: 600 14px var(--sans); color: var(--fg-2); }
+  #machine-status:hover { text-decoration: underline; text-underline-offset: 3px; }
+  #machine-status.warn { color: var(--warn); }
+  #machine-status.warn .on { background: var(--warn-fill); }
   .update-all { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; height: 28px; padding: 0 10px 0 8px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
   .update-all:hover { background: var(--hover); }
   .update-all:disabled { opacity: .45; cursor: default; }
-  .update-all.check { width: 28px; padding: 0; border-color: transparent; background: transparent; color: var(--fg-2); }
+  .update-all.check { padding: 0; border: 0; font-size: inherit; background: transparent; color: var(--fg-2); }
   .update-all.check:hover { background: var(--hover); color: var(--fg); }
-  .hub-state { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 420; }
-  .hub-foot { display: flex; align-items: center; gap: 7px; min-height: 28px; }
-  #update-all { margin-left: auto; }
-  .hub-meta { font-size: 13.5px; color: var(--muted); }
-  .fleet { display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; margin: 0 0 8px; padding: 0; list-style: none; font-size: 13.5px; }
-  .fleet:empty { display: none; }
-  .fleet li { display: flex; align-items: center; gap: 8px; color: var(--fg-2); }
-  .fleet li.offline { color: var(--muted); }
-  .fleet .dot.on { box-shadow: none; }
-  .fleet .dot:is(.routing-off, .joining) { background: var(--warn-fill); }
-  .fleet.stale .dot.on { background: var(--muted); }
 
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); flex: none; }
-  .dot.on { background: var(--brand); box-shadow: none; }
+  .dot.on { background: var(--ok); box-shadow: none; }
   .dot.down { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent); }
-  .dot.claude, .dot.codex, .dot.grok, .dot.muse { width: 9px; height: 9px; border-radius: 2px; box-shadow: none; }
+  .dot.claude, .dot.codex, .dot.grok, .dot.muse { width: 9px; height: 9px; border-radius: 50%; box-shadow: none; }
   .dot.claude { background: var(--claude); } .dot.codex { background: var(--codex); } .dot.grok { background: var(--grok); } .dot.muse { background: var(--muse); }
 
-  .topbar { display: none; }
-  main { padding: 26px 40px 56px; max-width: 1320px; width: 100%; margin: 0 auto; }
+  main { padding-block: 24px 40px; }
   .first-run .hide-first-run { display: none; }
   .first-run .empty { max-width: 600px; margin: 8px 0 0; padding: 32px 36px 36px; text-align: left; }
   .first-run .empty .row { justify-content: flex-start; }
   .page-head { display: flex; align-items: center; min-height: 34px; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 18px; }
   h1 { margin: 0; font-size: 27px; line-height: 34px; font-weight: 750; letter-spacing: -.012em; }
   h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 750; letter-spacing: -.005em; }
-  .page-sub { margin-top: 1px; color: var(--muted); font-size: 13.5px; }
-  .section { margin-top: 34px; }
+  .page-sub { overflow-wrap: anywhere; margin-top: 1px; color: var(--muted); font-size: 13.5px; }
+  .section { margin-top: 26px; }
+  #quota-key { margin-right: auto; }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .section-note { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 13.5px; color: var(--muted); }
   .key { display: inline-flex; align-items: center; gap: 6px; }
   .key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
   .key i.tick { width: 2px; height: 12px; border-radius: 1px; background: var(--fg); }
-  .key i.left { background: var(--fill); width: 18px; height: 6px; border-radius: 3px; }
+  .key i.left { width: 18px; height: 6px; color: var(--fill); }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .link { color: var(--accent); text-decoration: none; font-size: 13.5px; font-weight: 600; }
   .link:hover { text-decoration: underline; }
 
-  .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); box-shadow: var(--card-edge); }
+  .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); }
   button { font: inherit; color: inherit; cursor: pointer; }
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font-size: 15px; font-weight: 600; white-space: nowrap; }
-  .btn:hover { background: var(--hover); }
+  .btn, select, .pool-toggle, .seg { border-radius: var(--r-ctl); border: 1px solid var(--card-line); background: var(--control); color: var(--fg); }
+  .btn, select, .pool-toggle { height: 33px; padding: 0 11px; font: 550 14px var(--sans); white-space: nowrap; cursor: pointer; }
+  .btn, .pool-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  :is(.btn, select, .pool-toggle):is(:hover, [aria-expanded=true]):not(:disabled) { border-color: color-mix(in srgb, var(--fg) 23%, transparent); }
+  .btn:hover, select:hover, .pool-toggle:hover, .pool-toggle[aria-expanded=true] { background-color: var(--hover); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
   .btn.primary:hover { background: color-mix(in srgb, var(--primary) 86%, var(--fg)); }
   .btn:disabled { opacity: .45; cursor: default; }
@@ -122,9 +126,6 @@
   .icon-btn:hover { background: var(--hover); color: var(--fg); }
   .spin svg { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .scramble { -webkit-user-select: none; user-select: none; }
-  .scramble.run { color: transparent; background: linear-gradient(90deg, var(--muted) 30%, var(--fg) 50%, var(--muted) 70%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: sheen 1.4s linear infinite; }
-  @keyframes sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
   .alerts { display: grid; margin-bottom: 18px; border: 1px solid var(--card-line); border-radius: var(--r-ctl); background: var(--surface); overflow: hidden; }
   .alerts.urgent { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); background: color-mix(in srgb, var(--bad-soft) 55%, var(--surface)); }
@@ -137,17 +138,13 @@
   .alert-title { font-weight: 600; overflow-wrap: break-word; }
   .alert-detail { min-width: 0; font-size: 13.5px; color: var(--fg-2); overflow-wrap: break-word; }
 
-  .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px; }
+  .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .stat { min-width: 0; }
   .stat-label { font-size: 13.5px; color: var(--muted); }
   .stat-value { margin-top: 1px; font-size: 27px; line-height: 1.15; font-weight: 750; letter-spacing: -.01em; }
-  .stat-value small { font-size: 15px; font-weight: 420; color: var(--muted); letter-spacing: 0; }
   .stat-sub { margin-top: 2px; font-size: 13.5px; color: var(--muted); }
-  .stat-sub.nb { margin: 0; }
-  .sub-list { display: flex; flex-wrap: wrap; gap: 0 10px; }
   .stat-sub.bad, .stat-value.bad { color: var(--bad); }
   .stat-sub.warn, .stat-value.warn { color: var(--warn); }
-  .gauges { gap: 0; }
   .gauges .stat { padding: 0 20px; border-left: 1px solid var(--line); }
   .gauges .stat:first-child { padding-left: 0; border-left: 0; }
 
@@ -155,12 +152,18 @@
   .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .pill.warn { padding: 0 8px; background: var(--warn-soft); color: var(--warn); }
   .pill.bad { padding: 0 8px; background: var(--bad-soft); color: var(--bad); }
-
   .ledger { overflow: clip; }
-  .acct-group + .acct-group { border-top: 1px solid var(--line-strong); }
+  .acct-group + .acct-group { border-top: 1px solid var(--card-line); }
+  .acct-group :is(.acct-cols, .acct) { border-color: var(--card-line); }
+  .acct-group .acct-cols { background: color-mix(in srgb, var(--series) 6%, var(--bg)); }
+  @media (prefers-color-scheme: dark) {
+    .acct-group .acct-cols { background: color-mix(in srgb, var(--series) 3%, var(--raised)); }
+    .acct-cols::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--tile) repeat 0 0 / 164px; opacity: .08; }
+  }
+  .acct:hover, .acct:has(.disclose[aria-expanded=true]) { background: color-mix(in srgb, var(--series) 4%, transparent); }
   .acct-cols, .acct { display: grid; grid-template-columns: minmax(230px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 30px; align-items: center; padding: 0 12px 0 20px; }
   .acct-cols > span { white-space: nowrap; }
-  .acct-cols { position: sticky; top: var(--topbar, 0px); z-index: 2; min-height: 36px; font-size: 13.5px; color: var(--muted); background: var(--raised); box-shadow: 0 1px var(--line); }
+  .acct-cols { position: sticky; top: 0; z-index: 2; min-height: 40px; font-size: 13.5px; color: var(--muted); }
   .acct-pool { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 750; color: var(--fg); }
   .acct-pool small { font-size: 13.5px; font-weight: 420; color: var(--muted); }
   .acct { padding-top: 10px; padding-bottom: 12px; border-top: 1px solid var(--line); row-gap: 8px; }
@@ -184,19 +187,19 @@
   .cell.named { grid-template-columns: auto minmax(0, 1fr) auto; }
   .cell.named .cell-name { display: block; }
   .cell.named .cell-reset { grid-column: 3; }
-  .track { position: relative; height: 6px; border-radius: 3px; background: var(--track); }
-  .track > i { display: block; height: 100%; border-radius: 3px; background: var(--fill); }
-  .track > i.high { background: var(--warn-fill); }
+  .track { position: relative; height: 6px; color: var(--track); }
+  .track > i { display: block; height: 100%; color: var(--series); }
+  .track > i.high { color: var(--warn-fill); }
+  .track, .track > i, .key i.left, .usage-share { background: radial-gradient(circle, currentColor 1.8px, transparent 2.2px) left center / 6px 6px repeat-x; }
   .track > b { position: absolute; z-index: 1; top: -3px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--fg); }
   .acct-void { grid-column: 2 / -2; font-size: 13.5px; color: var(--muted); }
-  body.guest .acct-void { grid-column: 2 / -1; }
+  :where(body.guest) .ledger .acct-void { grid-column: 2 / -1; }
   .acct-more { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; font-size: 13.5px; color: var(--fg-2); }
   .note { color: var(--warn); font-weight: 600; }
   .note.bad { color: var(--bad); }
   .note.quiet { font-weight: 420; color: var(--muted); }
-  .acct-head { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
-  .acct-head .email { display: block; text-overflow: ellipsis; }
-  .acct-head small { flex: none; font-size: 12.5px; color: var(--muted); max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+  .ready { display: inline-flex; align-items: center; gap: 6px; }
+  .ready .dot { width: 6px; height: 6px; }
   .banked { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 6px; margin: -6px; outline-offset: -4px; border: 0; background: none; }
   .banked:hover, .banked b { color: var(--fg); }
   .banked b { font-weight: 500; }
@@ -207,10 +210,10 @@
     .pill + .banked { gap: 2px; font-size: 12.5px; }
   }
   @container (max-width: 225px) {
-    .acct-head .long, .acct-sub .long { display: none; }
+    .acct-sub .long { display: none; }
   }
   @container (max-width: 190px) {
-    .acct-head .plan, .bank-when { display: none; }
+    .bank-when { display: none; }
     .acct-sub { font-size: 12.5px; }
     .banked { gap: 2px; }
   }
@@ -268,7 +271,6 @@
   #tip { position: fixed; z-index: 40; padding: 5px 9px; border-radius: 5px; background: var(--fg); color: var(--bg); font-size: 13.5px; pointer-events: none; max-width: min(320px, calc(100vw - 16px)); }
 
   .table-wrap { overflow-x: auto; }
-  .machines { container-type: inline-size; }
   table { width: 100%; border-collapse: collapse; font-size: 15px; }
   th, td { padding: 8px 12px; text-align: left; white-space: nowrap; border-top: 1px solid var(--line); vertical-align: baseline; }
   td.dim, td.lat { color: var(--fg-2); }
@@ -280,7 +282,7 @@
   td.when { color: var(--muted); }
   tbody tr:hover td { background: var(--raised); }
   .code { font-weight: 750; }
-  .code.ok { color: var(--muted); font-weight: 420; }
+  .code.ok { color: var(--ok); font-weight: 550; }
   .code.bad { color: var(--bad); }
   tr.failed td { background: color-mix(in srgb, var(--bad) var(--fail-mix), transparent); }
   tbody tr.failed:hover td { background: color-mix(in srgb, var(--bad) calc(var(--fail-mix) + 4%), transparent); }
@@ -288,76 +290,59 @@
   .log:has(> .log-scroll:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
   .log-scroll { max-height: calc(100vh - 110px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; container-type: inline-size; }
   .log-scroll:focus-visible { outline: 0; }
-  main:has(#view-requests:not([hidden])) { padding-bottom: 26px; }
   .log th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px var(--line); }
   .log tbody tr:first-child td { border-top: 0; }
   #request-log { table-layout: fixed; }
+  #request-log tr[data-id] { cursor: pointer; }
   #request-log .acct-cell, #request-log .machine, #request-log .model { white-space: normal; overflow-wrap: anywhere; }
   #request-log tr:has(.empty) td { border-top: 0; background: none; }
-  #request-log .whole { display: inline-block; }
-  #request-log .sm-up, #request-log .md-up, #request-log .lg-up { display: none; }
   #request-log .acct-cell { padding-left: 20px; }
   #request-log .status { width: 64px; }
   #request-log .lat { width: 84px; padding-right: 20px; }
-  @container (min-width: 580px) {
-    #request-log .sm-up { display: table-cell; }
-    #request-log .below-sm { display: none; }
-    #request-log .lat { padding-right: 12px; }
-    #request-log .tok { width: 104px; }
-    #request-log .tok:last-child { width: 80px; }
-    #request-log .hit { width: 84px; }
-  }
-  @container (min-width: 860px) {
-    #request-log .md-up { display: table-cell; }
-    #request-log .below-md { display: none; }
+  #request-log .wide { display: none; }
+  #request-log .detail { color: var(--fg-2); background: var(--raised); white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
+  @container (min-width: 680px) {
+    #request-log .wide { display: table-cell; }
+    #request-log .narrow { display: none; }
     #request-log .acct-cell { padding-left: 12px; }
-    #request-log .lat { width: 72px; }
     #request-log .when { width: 92px; }
   }
-  @container (min-width: 1060px) {
-    #request-log .lg-up { display: table-cell; }
-    #request-log .below-lg { display: none; }
-    #request-log .machine { width: 152px; }
-    #request-log .via { width: 52px; }
-  }
-  .show-sm { display: none; }
+  .disclose { border: 0; background: none; display: flex; align-items: center; gap: 6px; text-align: left; padding: 2px 0; max-width: 100%; overflow-wrap: anywhere; }
+  .disclose:hover, #request-log tr[data-id]:hover .disclose { color: var(--accent); }
+  .disclose .i { width: 13px; color: var(--muted); }
+  .disclose[aria-expanded=true] .i { transform: rotate(180deg); }
   .show-sm-inline { display: none; }
   .cell-sub { color: var(--muted); font-size: 13.5px; white-space: normal; }
-  .machine-name { display: flex; align-items: center; gap: 9px; font-weight: 600; }
-  #machine-list .machine-name { flex-wrap: wrap; row-gap: 2px; }
-  #machine-list .cell-sub { overflow-wrap: anywhere; }
-  .machine-name .host { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .machine-name { display: flex; align-items: center; gap: 2px 9px; flex-wrap: wrap; font-weight: 600; font-size: 16px; }
+  .machine-name .host, #machine-list .cell-sub { overflow-wrap: anywhere; }
   .offline .machine-name { color: var(--fg-2); font-weight: 420; }
-  .status-cell { display: inline-flex; align-items: center; gap: 8px; }
-  .status-cell .state { display: inline-flex; align-items: center; gap: 8px; }
-  .status-cell .reserve { visibility: hidden; }
-  .update-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .status-cell, .routing-cell, .update-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+  .update-cell { justify-content: flex-end; }
+  .routing-cell .warn { color: var(--warn); font-weight: 600; }
   .guest-actions { display: inline-flex; gap: 6px; }
   h1 .pill { vertical-align: middle; margin-left: 6px; letter-spacing: 0; }
-  td.row-actions { width: 1px; padding-top: 3px; padding-bottom: 0; padding-left: 0; vertical-align: top; }
-  .badge, body.guest .brand::after { padding: 0 6px; border-radius: 4px; font-size: 12.5px; line-height: 18px; font-weight: 600; background: var(--hover); color: var(--fg-2); }
-  body.guest .brand::after { content: "Guest"; letter-spacing: 0; }
+  .badge { padding: 0 6px; border-radius: 4px; font-size: 12.5px; line-height: 18px; font-weight: 600; background: var(--hover); color: var(--fg-2); }
 
-  .seg { display: inline-flex; overflow: hidden; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); }
-  .seg button { height: 30px; padding: 0 12px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--fg-2); font-size: 15px; font-weight: 420; white-space: nowrap; }
-  .seg button:first-child { border-left: 0; border-radius: calc(var(--r-ctl) - 1px) 0 0 calc(var(--r-ctl) - 1px); }
-  .seg button:last-child { border-radius: 0 calc(var(--r-ctl) - 1px) calc(var(--r-ctl) - 1px) 0; }
-  .seg button:hover { background: var(--hover); color: var(--fg); }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; }
+  .seg button { padding: 0 11px; height: 27px; border: 0; border-radius: calc(var(--r-ctl) - 3px); background: transparent; color: var(--muted); font-size: 14px; font-weight: 550; white-space: nowrap; }
+  .seg button:hover { color: var(--fg); }
   .seg button:focus-visible { outline-offset: -2px; }
-  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 750; }
-  input[type=text], select { font: inherit; font-size: 15px; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); }
+  .seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  input[type=text] { font: inherit; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); }
   input:focus-visible, select:focus-visible { border-color: var(--accent); }
   input::placeholder { color: var(--muted); }
   .select { position: relative; display: inline-flex; }
-  .select select { appearance: none; padding-right: 28px; font-weight: 420; }
+  .select:has(select[hidden]) { display: none; }
+  .select select { appearance: none; padding-right: 29px; }
+  select option { color: var(--fg); background: var(--popover); }
   .usage-controls :is(.select, .select select) { min-width: 0; max-width: 100%; }
-  .select::after { content: ""; position: absolute; right: 12px; top: 11px; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
+  .select::after { content: ""; position: absolute; right: 12px; top: calc(50% - 5px); width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
 
-  .panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
-  .panel { padding: 16px 20px 18px; min-width: 0; }
+  .machine-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin-top: 16px; color: var(--fg-2); font-size: 14px; }
+  .machine-tools details[open] { flex-basis: 100%; }
+  #machine-setup { padding: 16px 20px; margin-bottom: 18px; }
   .panel p { margin: 3px 0 0; font-size: 13.5px; color: var(--muted); }
   .panel .seg { margin-top: 12px; }
-  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .found { display: grid; gap: 8px; margin: 12px 0 14px; }
   .found-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 6px; }
   .found-row .found-text { flex: 1; min-width: 0; }
@@ -375,8 +360,26 @@
   .modal .btn:not(.primary):not(.danger) { background: transparent; }
   .modal .btn:not(.primary):not(.danger):hover { background: var(--hover); }
 
-  dialog#modal { width: min(470px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--popover); color: var(--fg); box-shadow: var(--shadow-pop); }
-  dialog#modal::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); }
+  dialog { padding: 0; border: 0; background: var(--popover); color: var(--fg); box-shadow: var(--shadow-pop); }
+  dialog::backdrop { background: var(--backdrop); }
+  #modal { width: min(470px, calc(100vw - 32px)); border-radius: 10px; }
+  #view-machines summary, #view-requests summary { cursor: pointer; font-weight: 600; }
+  #view-machines summary + .row { margin-top: 12px; }
+  #view-requests details { margin-top: 12px; color: var(--fg-2); }
+  #chart-key { margin: 10px 0; }
+  #stats, #usage-summary { padding: 16px 20px; }
+  #stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #stats > .muted { grid-column: 1 / -1; }
+  #usage-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+  #usage-summary .stat { flex: 1 1 auto; overflow-wrap: anywhere; }
+  #usage-summary .stat-value, #stats .stat-value { font-size: 25px; letter-spacing: -.025em; }
+  #stats:has(> .muted) { background: none; border: none; padding: 0; }
+  @media (min-width: 761px) {
+    #usage-summary .stat + .stat { padding-left: 24px; border-left: 1px solid var(--card-line); }
+  }
+  #usage-summary .usage-notes { flex-basis: 100%; margin: 0; }
+  #range { max-width: 100%; }
+  .report-actions { display: flex; align-items: center; gap: 8px; }
   .modal { padding: 20px 22px 18px; }
   .modal h2 { font-size: 18px; line-height: 26px; }
   .modal p { margin: 6px 0 0; color: var(--fg-2); overflow-wrap: anywhere; }
@@ -391,8 +394,8 @@
   .waiting svg { animation: spin .8s linear infinite; }
   .modal a { color: var(--accent); font-weight: 600; }
 
-  #menu { position: fixed; z-index: 30; min-width: 180px; max-height: calc(100dvh - 16px); overflow: auto; padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow-pop); }
-  #menu button { display: flex; align-items: center; flex-wrap: wrap; gap: 0 9px; width: 100%; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: 15px; }
+  #menu { position: fixed; z-index: 30; width: max-content; min-width: 180px; max-height: calc(100dvh - 16px); overflow: auto; overflow-wrap: anywhere; padding: 5px; border: 1px solid var(--card-line); border-radius: var(--r-card); background: var(--popover); box-shadow: var(--shadow-pop); }
+  #menu button { display: flex; align-items: center; flex-wrap: wrap; gap: 0 9px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--r-ctl); background: transparent; text-align: left; font-size: 14px; }
   #menu button:hover, #menu button:focus-visible { background: var(--hover); }
   #menu button:focus-visible { outline-offset: -2px; }
   #menu button.danger { color: var(--bad); }
@@ -403,79 +406,73 @@
   #toast { position: fixed; z-index: 50; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; max-width: calc(100vw - 32px); padding: 8px 14px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 15px; font-weight: 600; box-shadow: var(--shadow-pop); }
   #toast.bad { background: var(--bad-fill); color: #ffffff; }
 
-  .pool-board { overflow: hidden; padding-bottom: 8px; }
+  #view-overview > .page-head { margin-bottom: 0; }
   .pool-claude { --series: var(--claude); }
   .pool-codex { --series: var(--codex); }
   .pool-grok { --series: var(--grok); }
   .pool-muse { --series: var(--muse); }
-  .pool-chart { position: relative; padding: 14px 22px 0; touch-action: pan-y; }
-  .pool-chart.narrow { padding: 12px 16px 0; }
-  .pool-chart > svg { display: block; width: 100%; overflow: visible; }
-  .pool-gut { position: absolute; left: 22px; right: 22px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 32px; }
-  .pool-title { display: flex; flex-direction: column; }
-  .pool-name { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 20px; font-weight: 750; }
-  .pool-name i { width: 10px; height: 10px; border-radius: 2px; background: var(--series); }
-  .pool-big { margin-top: 3px; font-size: 44px; line-height: .92; font-weight: 750; letter-spacing: -.02em; }
-  .pool-big.stalled { color: var(--muted); }
-  .pool-chart :is(g, .probe, .pool-tip).stalled { --series: var(--muted); }
-  .pool-gut.vacant { align-items: baseline; gap: 4px 20px; }
-  .side .pool-gut.vacant { right: 22px; flex-direction: row; align-items: baseline; gap: 20px; }
-  .pool-gut.vacant .pool-stats, .side .pool-gut.vacant .pool-stats { display: flex; flex-direction: row; align-items: baseline; gap: 4px 20px; }
-  .pool-gut.vacant .pool-stat, .side .pool-gut.vacant .pool-stat { display: flex; flex-direction: row; gap: 6px; }
-  .pool-gut.vacant .pool-value { font-size: 13.5px; }
-  .pool-big .unit { margin-left: 6px; font-size: 15px; font-weight: 420; letter-spacing: 0; color: var(--muted); }
+  .pool-lane { padding: 20px 0 16px; border-bottom: 1px solid var(--line); }
+  .pool-head, .pool-title, .pool-name, .pool-stats, .pool-key, .pool-toggle, .pool-key span { display: flex; align-items: center; }
+  .pool-head, .pool-title { gap: 14px; flex-wrap: wrap; }
+  .pool-name { gap: 9px; font-size: 18px; font-weight: 700; }
+  .pool-name i { width: 9px; height: 9px; border-radius: 50%; background: var(--series); }
+  .pool-big { font-size: 37px; font-weight: 700; line-height: 1; letter-spacing: -.04em; }
+  .pool-big .unit { margin-left: 6px; font-size: 13px; font-weight: 420; letter-spacing: 0; color: var(--muted); }
   .pool-big .pill { margin-left: 10px; vertical-align: 3px; letter-spacing: 0; }
-  .pool-chart .pool-big.stalled { font-size: 27px; }
-  .pool-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; padding-bottom: 2px; white-space: nowrap; }
-  .pool-stat { display: flex; flex-direction: column; }
-  .pool-label { font-size: 13.5px; color: var(--muted); }
-  .pool-value { font-size: 15px; font-weight: 600; }
+  .pool-big.stalled { font-size: 27px; color: var(--muted); }
+  .pool-stats { flex-wrap: wrap; margin-left: auto; gap: 6px 24px; white-space: nowrap; }
+  .pool-stat { display: flex; flex-direction: column; line-height: 1.3; }
+  .pool-label, .pool-none { color: var(--muted); font-size: 13px; }
+  .pool-none { white-space: normal; }
+  .pool-value { font-weight: 600; }
   .pool-stat.warn .pool-value { color: var(--warn); }
-  .pool-label .estimate { text-decoration: underline dotted; text-underline-offset: 3px; }
-  .pool-label .pool-fable { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px; }
-  .pool-chart i.pool-fable { box-sizing: border-box; border-radius: 2px; border-top: 2px solid var(--series); background: color-mix(in srgb, var(--series) 50%, transparent); }
-  .side .pool-gut { right: auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 6px; }
-  .side .pool-big { font-size: 44px; }
-  .side .pool-stats { display: grid; grid-template-columns: 94px minmax(0, 1fr); gap: 0 10px; padding: 0; line-height: 18px; }
-  .side .pool-stat { display: contents; }
   .pool-stat.bad .pool-value { color: var(--bad); }
-  .pool-none { font-size: 13.5px; color: var(--muted); white-space: normal; }
-  .side .pool-value { font-size: 13.5px; }
-  .narrow .pool-gut { left: 16px; right: 16px; align-items: center; gap: 4px 10px; }
-  .narrow .pool-title { flex-direction: row; align-items: center; gap: 10px; }
-  .narrow .pool-big { margin: 0; font-size: 32px; }
-  .narrow .pool-stats { order: 1; flex-basis: 100%; flex-wrap: wrap; gap: 0 14px; padding: 0; font-size: 13.5px; }
-  .narrow .pool-stat { flex-direction: row; gap: 5px; }
-  .narrow .pool-value { font-size: inherit; font-weight: 420; color: var(--fg-2); }
-  .pool-chart text { font-size: 12.5px; fill: var(--muted); }
-  .pool-chart text.strong { fill: var(--fg); font-weight: 600; }
-  .pool-chart text.zone { font-size: 13.5px; }
-  .pool-chart .grid { stroke: var(--line); stroke-width: 1; }
-  .pool-chart .base { stroke: var(--line-strong); stroke-width: 1; }
-  .pool-chart .staff { stroke: var(--line-strong); stroke-width: 1; }
-  .pool-chart .lane-rule { stroke: var(--line); stroke-width: 1; }
-  .pool-chart .area { fill: color-mix(in srgb, var(--series) var(--pool-area), transparent); }
-  .pool-chart .area.sched { fill: color-mix(in srgb, var(--series) 6%, transparent); }
-  .pool-chart .area.fable { fill: color-mix(in srgb, var(--series) 42%, transparent); }
-  .pool-chart .area.fable.sched { fill: color-mix(in srgb, var(--series) 20%, transparent); }
-  .pool-chart .fable:is(.trace, .level, .riser) { stroke-width: 1.5; }
-  .pool-chart .trace { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-  .pool-chart .level { fill: none; stroke: var(--series); stroke-width: 1.5; stroke-dasharray: 1 5; stroke-linecap: round; }
-  .pool-chart .riser { stroke: var(--series); stroke-width: 2; stroke-linecap: round; }
-  .pool-chart .nowline { stroke: var(--fg); stroke-width: 1; }
-  .pool-chart .now { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
-  .pool-chart .cross { stroke: var(--fg-2); stroke-width: 1; }
-  #overview-filter { margin-right: auto; }
-  .overview-filter button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
-  .overview-filter .count { color: var(--muted); font-weight: 420; }
-  .pool-tip { position: absolute; top: 0; z-index: 5; padding: 5px 10px 6px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
-  .pool-time { position: absolute; z-index: 6; padding: 1px 8px 2px; border-radius: 4px; background: var(--fg); color: var(--surface); box-shadow: 0 0 0 4px var(--surface); font-size: 13.5px; font-weight: 600; white-space: nowrap; pointer-events: none; }
+  .pool-label .estimate { text-decoration: underline dotted; text-underline-offset: 3px; }
+  .pool-label .pool-fable { display: inline-block; width: 9px; height: 9px; margin-right: 6px; }
+  .pool-lane i.pool-fable { border-radius: 50%; background: var(--series); box-shadow: 0 0 0 1px var(--fg); }
+  .pool-toggle { color: var(--fg-2); }
+  .pool-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+  .pool-brief { margin-top: 12px; padding-inline: 16px; border-radius: var(--r-card); border: 1px solid var(--card-line); background: var(--card-bg); }
+  .pool-brief > div { display: grid; grid-template-columns: 1.2fr 2fr; gap: 20px; padding-block: 12px; align-items: center; font-size: 13px; }
+  .pool-brief > div + div { border-top: 1px solid var(--line); }
+  .pool-brief .identity { min-width: 0; overflow-wrap: anywhere; }
+  .pool-brief .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr)); gap: 12px 20px; }
+  .pool-brief .cell-name { display: block; }
+  .pool-brief .cell-reset { display: none; }
+  .pool-brief .acct-void { grid-column: 1 / -1; }
+  .pool-chart { position: relative; margin-top: 13px; touch-action: pan-y; user-select: none; }
+  .pool-chart.stalled { --series: var(--muted); }
+  .pool-chart > svg { display: block; width: 100%; cursor: crosshair; }
+  .pool-chart text { font: 11px var(--mono); fill: var(--muted); }
+  .pool-chart text.strong { fill: var(--fg); }
+  .pool-chart .now { fill: var(--fg); stroke: var(--bg); stroke-width: 2; }
+  .pool-chart .cross { stroke: var(--fg); stroke-dasharray: 2 3; }
   .pool-chart .probe { fill: var(--surface); stroke: var(--series); stroke-width: 2; }
-  .pool-chart.probing .refill { visibility: hidden; }
-  .pool-chart .refill { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+  .pool-key { margin-top: 13px; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 13px; }
+  .pool-key span { gap: 7px; }
+  .pool-key span:last-child { margin-left: auto; }
+  .refills { margin-top: 24px; }
+  .refills h2 { margin-bottom: 6px; }
+  .refills div { display: flex; align-items: center; gap: 6px 16px; padding: 10px 0; flex-wrap: wrap; font-size: 14px; }
+  .refills div + div, .refills details { border-top: 1px solid var(--line); }
+  .refills summary { padding: 10px 0; cursor: pointer; font-size: 14px; color: var(--fg-2); }
+  .refills time { margin-left: auto; color: var(--muted); }
+  .refills strong { color: var(--series); text-align: right; min-width: 70px; }
+  .pool-key i { width: 4px; height: 4px; border-radius: 50%; box-shadow: 6px 0, 0 6px, 6px 6px; margin: 0 6px 6px 0; background: currentColor; }
+  .pool-key .future { opacity: .48; }
+  .narrow .pool-head { gap: 10px 6px; }
+  .narrow .pool-toggle { margin-left: auto; padding: 5px 7px; }
+  .narrow .pool-big { font-size: 28px; }
+  .narrow .pool-name { font-size: 16px; }
+  .narrow .pool-title { gap: 8px; }
+  .narrow .pool-stats { order: 1; flex-basis: 100%; margin: 0; gap: 5px 14px; }
+  .narrow .pool-stat { flex-direction: row; align-items: baseline; gap: 4px; font-size: 13px; }
+  .narrow .pool-brief > div { grid-template-columns: 1fr; gap: 8px; }
+  .pool-tip { position: absolute; top: 0; z-index: 5; padding: 5px 10px 6px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
+  .pool-tip time { display: block; margin-bottom: 2px; font-weight: 600; }
   .pool-tip div { display: flex; align-items: center; gap: 7px; color: var(--fg-2); }
   .pool-tip { min-width: min-content; }
-  .narrow .pool-tip { padding: 4px 8px 5px; }
+  .narrow .pool-tip { padding: 5px 8px; line-height: 1.25; }
   .narrow .pool-tip div { gap: 5px; }
   .narrow .pool-tip div span:last-child { padding-left: 0; }
   .pool-tip div span { white-space: nowrap; }
@@ -484,7 +481,7 @@
   .pool-tip p { margin: 2px 0 0; color: var(--muted); max-width: 230px; }
   .narrow .pool-tip p { overflow-wrap: anywhere; }
 
-  .usage-controls { gap: 8px; min-width: 0; max-width: 100%; }
+  .usage-controls { margin-bottom: 14px; gap: 8px; min-width: 0; max-width: 100%; }
   .usage-board { padding: 20px 22px 16px; container-type: inline-size; }
   .usage-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 18px 36px; align-items: start; }
   .usage-big { font-size: 44px; line-height: 1; font-weight: 750; letter-spacing: -.02em; }
@@ -504,11 +501,12 @@
   .usage-chart { position: relative; min-width: 0; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); touch-action: pan-y; }
   .usage-chart h2 { margin-bottom: 8px; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: 0; }
   .usage-chart svg { display: block; width: 100%; overflow: visible; }
-  .usage-chart text { font-size: 12.5px; fill: var(--muted); }
-  .usage-chart .grid { stroke: var(--line); stroke-width: 1; }
+  .usage-chart text { font: 11px var(--mono); fill: var(--muted); }
+  .usage-chart .grid { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 1 5; stroke-linecap: round; }
   .usage-chart .base { stroke: var(--line-strong); stroke-width: 1; }
   .usage-chart .cross { fill: color-mix(in srgb, var(--fg) 7%, transparent); }
   .usage-chart .bar { fill: var(--series); }
+  .usage-chart .dotted { stroke: var(--series); stroke-width: 4; stroke-linecap: round; fill: none; }
   .usage-chart .bar.part { fill: color-mix(in srgb, var(--series) 50%, var(--surface)); stroke: var(--series); stroke-width: 1; stroke-dasharray: 3 2; }
   #usage-body.loading { opacity: .55; transition: opacity .15s; }
   .partial { margin-left: .06em; color: var(--muted); font-weight: 420; }
@@ -540,83 +538,65 @@
   .usage-table td.name { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .usage-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .usage-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-  .usage-share { height: 3px; margin-top: 5px; border-radius: 2px; background: var(--series, var(--brand)); }
+  .usage-share { height: 6px; margin-top: 4px; color: var(--series, var(--brand)); }
   .usage-table td.rank { width: 1%; color: var(--muted); }
   .usage-table .unpriced { color: var(--muted); }
 
-  @container (max-width: 880px) {
-    #machine-list, #machine-list tbody { display: block; }
-    #machine-list thead { display: none; }
-    #machine-list tr { display: grid; grid-template-columns: minmax(0, 1fr) 176px 200px 40px; align-items: start; gap: 6px 14px; padding: 10px 4px 10px 16px; border-top: 1px solid var(--line); }
-    #machine-list tr:first-child { border-top: 0; }
-    #machine-list td { display: block; grid-row: 1; padding: 0; border: 0; white-space: normal; background: none; }
-    #machine-list td.hide-sm { display: none; }
-    #machine-list td:first-child { grid-column: 1; }
-    #machine-list td.status { grid-column: 2; }
-    #machine-list td.update { grid-column: 3; }
-    #machine-list td.row-actions { grid-column: 4; width: auto; align-self: start; display: flex; align-items: center; height: 22px; }
-    #machine-list td.update .hide-sm { display: inline; }
-    #machine-list td.update .show-sm-inline { display: none; }
-    #machine-list .status-cell { flex-wrap: wrap; gap: 2px 8px; }
-    #machine-list .status-cell .reserve { display: none; }
-    #machine-list .show-sm { display: block; }
-    #machine-list td .btn.small { margin: -2px 0; }
+  .machine-row { display: grid; grid-template-columns: minmax(0, 1.5fr) 18% 22% minmax(0, 1fr) 32px; align-items: center; gap: 10px; padding: 13px 0; border-bottom: 1px solid var(--card-line); }
+  .machine-row.labels { padding: 6px 0; font-size: 13.5px; color: var(--muted); }
+  #machine-list { list-style: none; padding: 0; margin: 0; }
+  #machine-list li:focus { background: var(--warn-soft); }
+  #machine-list .update-cell { overflow-wrap: anywhere; }
+  @media (max-width: 760px) {
+    .machine-row { grid-template-columns: minmax(0, 1fr) auto 40px; gap: 6px 10px; }
+    .machine-row.labels { display: none; }
+    .machine-row .icon-btn { grid-area: 1 / 3; }
+    .routing-cell, .update-cell { grid-column: 1 / -1; justify-content: flex-start; }
+    .routing-cell .sr-only { position: static; width: auto; height: auto; margin: 0; clip-path: none; color: var(--muted); }
+    .update-cell:empty { display: none; }
   }
-  @container (max-width: 640px) {
-    #machine-list tr { grid-template-columns: minmax(0, 1fr) 112px 40px; gap: 6px 10px; }
-    #machine-list td.status { grid-column: 2; }
-    #machine-list td.row-actions { grid-column: 3; }
-    #machine-list td.update { grid-column: 1 / -1; grid-row: 2; text-align: left; }
-    #machine-list td.update:not(:has(.update-cell > *)) { display: none; }
-    #machine-list td.update .btn { height: 40px; margin: 0; padding: 0 14px; }
-    #machine-list .update-cell { flex-wrap: wrap; justify-content: flex-start; }
-  }
-  @media (max-width: 380px) { .overview-filter .count { display: none; } .panel .seg button[data-install] { padding: 0 4px; font-size: 13.5px; line-height: 1.1; white-space: normal; } }
-  @media (max-width: 1080px) {
-    #overview-filter { order: 3; flex-basis: 100%; display: flex; }
-    .overview-filter button { flex: 1 1 auto; }
-  }
+  @media (max-width: 380px) { .panel .seg button[data-install] { padding: 0 4px; font-size: 13.5px; line-height: 1.1; white-space: normal; } }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   @container (max-width: 860px) {
     .usage-head { grid-template-columns: minmax(0, 1fr); }
     .usage-providers { margin-left: -17px; clip-path: inset(0 0 0 17px); }
   }
   @media (max-width: 1080px) {
-    main { padding-left: 24px; padding-right: 24px; }
     .stats { grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 16px; }
-    .stat { grid-column: span 2; }
-    .stat:nth-child(n+4) { grid-column: span 3; }
+    #usage-body .stat { grid-column: span 2; }
+    #usage-body .stat:nth-child(n+4) { grid-column: span 3; }
     .gauges { row-gap: 16px; }
     .gauges .stat { padding: 0 16px 0 0; border-left: 0; }
   }
   @media (max-width: 760px) {
-    :root { --topbar: 58px; }
-    .app { display: block; }
-    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--line); position: fixed; top: 0; left: 0; right: 0; height: var(--topbar); z-index: 10; }
-    .topbar .brand { flex: none; }
-    .topbar .hub-state { min-width: 0; }
-    .sidebar { position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 20; height: auto; flex-direction: row; padding: 0 8px env(safe-area-inset-bottom); border-right: 0; border-top: 1px solid var(--line); background: var(--bg); }
-    .sidebar .brand, .sidebar .hub-card { display: none; }
-    .update-all { height: 40px; margin-left: 4px; }
-    .update-all.check { width: 40px; }
+    #quota-key { order: 1; flex-basis: 100%; font-size: 12.5px; }
+    .col { padding-inline: 1px; }
+    .nav { gap: 12px; font-size: 14px; }
+    #nav-machines { white-space: normal; text-wrap: balance; line-height: 1.1; text-align: left; }
+    .page-head { gap: 8px; }
+    h1 { font-size: 22px; }
+    .report-actions { flex-wrap: wrap; }
+    #machine-status { font-size: 13px; gap: 5px; }
+    main { padding-block: 16px 32px; }
+    #stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #stats, #usage-summary { padding: 12px; gap: 12px; }
+    #usage-summary .stat-value, #stats .stat-value { font-size: 18px; }
+    #machine-list .btn.small { height: 40px; }
+    #range, #report, #overview-filter { height: 36px; }
+    #range, #overview-filter { padding-left: 9px; }
+    .seg button { padding-inline: 8px; }
+    .update-all { height: 40px; }
     #menu button { min-height: 44px; }
     .banked { padding: 11px 6px; margin: -11px -6px; }
-    .nav { flex: 1; flex-direction: row; justify-content: space-around; }
-    .nav a { flex: 1; flex-direction: column; gap: 1px; padding: 9px 2px 7px; font-size: 12.5px; }
-    .nav a:is(:hover, [aria-current="page"]) { background: none; }
-    .nav a[aria-current="page"]::before { left: 22%; right: 22%; top: -1px; bottom: auto; width: auto; height: 3px; border-radius: 0 0 2px 2px; }
-    .nav a svg { width: 19px; height: 19px; }
-    .nav .count { display: none; }
-    .nav .alert { position: absolute; top: 6px; left: calc(50% + 10px); min-width: 16px; margin: 0; padding: 0 4px; line-height: 16px; }
-    main { padding: calc(18px + var(--topbar)) 16px 92px; }
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
-    .stat, .stat:nth-child(n+4) { grid-column: auto; }
+    #usage-body .stat:nth-child(n) { grid-column: auto; }
     .gauges { gap: 14px 12px; }
-    #stats .stat { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; }
-    #stats .stat-label { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #stats .stat-value { margin: 0; font-size: 18px; line-height: 24px; }
+    #stats .stat { padding: 0; }
+    #stats .stat-label { white-space: nowrap; }
+    #stats .stat-value { margin: 0; line-height: 24px; }
     #stats .stat-sub { margin: 0; }
     #request-log .cell-sub { font-size: 12.5px; }
+    #request-log .disclose { font-size: 14px; gap: 3px; }
     .usage-board { padding: 16px 16px 12px; }
     .usage-providers { grid-template-columns: minmax(0, 1fr); gap: 0; margin-left: 0; clip-path: none; border-top: 1px solid var(--line); }
     .usage-provider { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; align-items: baseline; padding: 8px 0 9px; border-left: 0; border-bottom: 1px solid var(--line); }
@@ -625,12 +605,11 @@
     .usage-provider-sub span { display: inline; }
     .usage-provider-sub span + span::before { content: ", "; }
     .usage-big { font-size: 32px; }
-    .usage-controls { width: 100%; }
-    .usage-controls .seg { flex: 1 1 auto; }
+    .usage-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .usage-controls .seg { grid-column: 1 / -1; }
     .usage-controls .seg button { flex: 1 1 auto; padding: 0 6px; }
-    .usage-controls .select { flex: 1 1 140px; }
     .usage-controls .select select { width: 100%; height: 40px; }
-    .panel-head .btn { height: 40px; }
+    .panel .btn { height: 40px; }
     .usage-table .rank { display: none; }
     .usage-table { font-size: 13.5px; }
     .usage-table th, .usage-table td { padding-left: 6px; padding-right: 6px; }
@@ -639,10 +618,11 @@
     .usage-name > span.model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .usage-table td.name { padding-right: 12px; }
     .acct-cols, .acct { padding-left: 16px; }
-    .acct-menu .icon-btn, .row-actions .icon-btn { width: 40px; height: 40px; }
+    .acct-menu .icon-btn, #machine-list .icon-btn { width: 40px; height: 40px; }
     .acct-menu { margin: -6px -4px -6px -6px; }
-    .panel, .first-run .empty { padding-left: 16px; padding-right: 16px; }
-    .page-head .btn, .seg button { height: 40px; }
+    #machine-setup, .first-run .empty { padding-left: 16px; padding-right: 16px; }
+    .page-head .btn { height: 40px; }
+    .seg button { height: 34px; }
     .alert-row { flex-wrap: wrap; align-items: flex-start; }
     .alert-text { flex: 1 1 calc(100% - 28px); }
     .alert-row .btn { margin-left: 28px; flex: none; height: 40px; }
@@ -650,30 +630,29 @@
     .code-block .icon-btn { width: 40px; height: 40px; }
     .code-text { padding: 10px 0; }
     .panel .seg { display: flex; }
-    .panel .seg button, .overview-filter button { flex: 1 1 auto; padding: 0 5px; }
-    .overview-filter button { gap: 5px; }
-    .show-sm { display: block; }
+    .panel .seg button { flex: 1 1 auto; padding: 0 5px; }
     .show-sm-inline { display: inline; }
     .hide-sm { display: none; }
     th:first-child, td:first-child { padding-left: 16px; }
     th:last-child, td:last-child { padding-right: 16px; }
     th, td { padding-left: 8px; padding-right: 8px; }
     .log-scroll { max-height: none; overflow-x: auto; }
-    #request-log .lat { padding-right: 16px; }
-    #request-log .acct-cell { padding-left: 16px; }
-    @container (min-width: 580px) { #request-log .lat { padding-right: 8px; } }
-    main:has(#view-requests:not([hidden])) { padding-bottom: 92px; }
-    .select::after { top: 15px; }
-    #toast { bottom: 78px; }
+    #request-log .lat { width: 70px; padding-right: 12px; }
+    #request-log .acct-cell { padding-left: 12px; }
+  }
+  @media (max-width: 380px) {
+    .nav { gap: 8px; font-size: 13px; }
+  }
+  @media (max-width: 480px) {
+    .report-actions { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #range { width: 100%; }
+    .report-actions .btn { padding-inline: 6px; }
   }
 </style>
 </head>
 <body>
+<div class="grain" aria-hidden="true"></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.6"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.6"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.6"/><rect x="13" y="13" width="7.5" height="7.5" rx="1.6"/></symbol>
-  <symbol id="i-usage" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6.5 16v-4M11 16V7M15.5 16v-6M20 16V4"/></symbol>
-  <symbol id="i-requests" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
-  <symbol id="i-machines" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.6"/><rect x="3" y="13" width="18" height="7" rx="1.6"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-3.9L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 3.9L20 15M20 20v-5h-5"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
@@ -684,108 +663,108 @@
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8h.01"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
 </svg>
-<div class="app">
-  <aside class="sidebar">
-    <div class="brand"><img src="/conflux/api/dashboard/icon.svg?v=__VERSION__" alt="">conflux</div>
-    <nav class="nav" aria-label="Sections">
-      <a href="#overview" data-view="overview"><svg class="i" aria-hidden="true"><use href="#i-overview"/></svg>Overview<span id="nav-alert" class="alert" hidden></span></a>
-      <a href="#usage" data-view="usage"><svg class="i" aria-hidden="true"><use href="#i-usage"/></svg>Usage</a>
-      <a href="#requests" data-view="requests"><svg class="i" aria-hidden="true"><use href="#i-requests"/></svg>Requests</a>
-      <a href="#machines" data-view="machines"><svg class="i" aria-hidden="true"><use href="#i-machines"/></svg>Machines<span id="nav-machines" class="count"></span></a>
-    </nav>
-    <div class="hub-card">
-      <ul class="fleet" id="fleet" aria-label="Machines"></ul>
-      <div class="hub-foot"><span class="hub-meta truncate" id="hub-line"></span><span id="update-all"></span></div>
+<header>
+  <nav class="nav" aria-label="Sections">
+    <a href="#overview" data-view="overview">Overview</a>
+    <span class="guest-label">Guest</span>
+    <a href="#activity" data-view="activity">Activity</a>
+    <a href="#machines" data-view="machines">Machines</a>
+    <button id="machine-status" disabled><span class="dot" id="top-dot"></span><span id="nav-machines"></span></button>
+  </nav>
+</header>
+<div id="viewport" tabindex="0">
+<main>
+  <div id="connection" class="alerts" hidden></div>
+  <div id="unavailable" hidden><div class="page-head"><div><h1 id="down-title"></h1></div></div><div class="unavailable"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><strong id="unavailable-title">Can't reach the hub</strong><span id="unavailable-detail">Retrying every few seconds.</span></div></div>
+  <div class="alerts" id="hub-alert" hidden></div>
+  <div class="alerts" id="alerts" hidden></div>
+
+  <section id="view-overview" hidden>
+    <div class="page-head">
+      <h1 id="quota-title">Weekly quota</h1>
+      <span class="select"><select id="overview-filter" aria-label="Show provider" hidden></select></span>
     </div>
-  </aside>
-  <div>
-    <div class="topbar">
-      <div class="brand" style="padding:0"><img src="/conflux/api/dashboard/icon.svg?v=__VERSION__" alt="">conflux</div>
-      <div class="hub-state"><span class="dot" id="top-dot"></span><span class="muted truncate" id="top-line"></span><span id="top-update-all"></span></div>
+    <div id="pool"></div>
+    <div class="sr-only" role="status" id="pool-status"></div>
+    <div class="section hide-first-run">
+      <div class="section-head">
+        <h2>Accounts</h2>
+        <div class="section-note" id="quota-key"><span class="key"><i class="left"></i>Quota left</span><span class="key"><i class="tick"></i>Time left in window</span></div>
+        <button class="btn" data-menu data-add-menu aria-haspopup="menu"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add account</button>
+      </div>
+      <div class="card ledger" id="accounts"></div>
     </div>
-    <main>
-      <div id="connection" class="alerts" hidden></div>
-      <div id="unavailable" hidden><div class="page-head"><div><h1 id="down-title"></h1></div></div><div class="unavailable"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><strong id="unavailable-title">Can't reach the hub</strong><span id="unavailable-detail">Retrying every few seconds.</span></div></div>
+  </section>
 
-      <section id="view-overview" hidden>
-        <div class="page-head">
-          <h1>Overview</h1>
-          <div id="overview-filter" class="seg overview-filter" role="group" aria-label="Show provider" hidden></div>
-          <button class="btn hide-first-run" data-menu data-add-menu aria-haspopup="menu"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add account</button>
-        </div>
-        <div class="alerts" id="hub-alert" hidden></div>
-        <div class="alerts" id="alerts" hidden></div>
-        <div id="pool"></div>
-        <div class="section hide-first-run">
-          <div class="section-head"><h2>Accounts</h2><div class="section-note"><span class="key"><i class="left"></i>Quota left</span><span class="key"><i class="tick"></i>Time left in window</span></div></div>
-          <div class="card ledger" id="accounts"></div>
-        </div>
-      </section>
+  <section id="view-usage" hidden>
+    <div class="page-head">
+      <div><h1>Usage</h1><div class="page-sub" id="usage-sub"></div></div>
+      <div class="report-actions">
+        <span class="select"><select id="range" aria-label="Usage period">
+          <option value="24h">Last 24 hours</option>
+          <option value="7d" selected>Last 7 days</option>
+          <option value="30d">Last 30 days</option>
+          <option value="90d">Last 90 days</option>
+        </select></span>
+        <button class="btn" id="report" aria-expanded="false" aria-controls="usage-controls usage-body">View report</button>
+      </div>
+    </div>
+    <div class="row usage-controls" id="usage-controls" hidden>
+      <span class="select"><select id="usage-machine" aria-label="Machine"><option value="">All machines</option></select></span>
+      <span class="select"><select id="usage-provider" aria-label="Provider"><option value="">All providers</option></select></span>
+      <div class="seg" role="group" aria-label="Measure">
+        <button data-usage-metric="cost" aria-pressed="true">Cost</button>
+        <button data-usage-metric="tokens" aria-pressed="false">Tokens</button>
+      </div>
+    </div>
+    <div id="usage-body"></div>
+  </section>
 
-      <section id="view-requests" hidden>
-        <div class="page-head">
-          <div><h1>Requests</h1><div class="page-sub" id="requests-sub"></div></div>
-          <div class="seg" role="group" aria-label="Filter requests">
-            <button data-filter="all" aria-pressed="true">All</button>
-            <button data-filter="failed" aria-pressed="false">Failed</button>
-          </div>
-        </div>
-        <div class="stats gauges" id="stats"></div>
-        <div class="section">
-          <div class="section-head">
-            <h2 id="chart-title">Requests per minute</h2>
-            <div class="section-note" id="chart-key"></div>
-          </div>
-          <div id="chart"></div>
-        </div>
-        <div class="section card log"><div class="log-scroll"><table id="request-log"></table></div></div>
-      </section>
-
-      <section id="view-usage" hidden>
-        <div class="page-head">
-          <div><h1>Usage</h1><div class="page-sub" id="usage-sub"></div></div>
-          <div class="row usage-controls">
-            <span class="select"><select id="usage-machine" aria-label="Machine"><option value="">All machines</option></select></span>
-            <span class="select"><select id="usage-provider" aria-label="Provider"><option value="">All providers</option></select></span>
-            <div class="seg" role="group" aria-label="Time range">
-              <button data-usage-range="24h" aria-pressed="false">24h</button>
-              <button data-usage-range="7d" aria-pressed="true">7 days</button>
-              <button data-usage-range="30d" aria-pressed="false">30 days</button>
-              <button data-usage-range="90d" aria-pressed="false">90 days</button>
-            </div>
-            <div class="seg" role="group" aria-label="Measure">
-              <button data-usage-metric="cost" aria-pressed="true">Cost</button>
-              <button data-usage-metric="tokens" aria-pressed="false">Tokens</button>
-            </div>
-          </div>
-        </div>
-        <div id="usage-body"></div>
-      </section>
-
-      <section id="view-machines" hidden>
-        <div class="page-head"><div><h1>Machines <span class="pill warn" id="machines-pending" hidden></span></h1><div class="page-sub" id="machines-sub"></div></div></div>
-        <div class="card table-wrap machines"><table id="machine-list"></table></div>
-        <div class="panels">
-          <div class="card panel">
-            <div class="panel-head"><h2>Add a machine</h2><button class="btn" id="find-machines">Find machines</button></div>
-            <div class="found" id="found-machines" hidden></div>
-            <p>To add one by hand, run this on the new machine. It must be on your tailnet.</p>
-            <div class="seg" role="group" aria-label="Install method">
-              <button data-install="command" aria-pressed="true">macOS and Linux</button>
-              <button data-install="windows_command" aria-pressed="false">Windows</button>
-              <button data-install="agent_prompt" aria-pressed="false">Agent prompt</button>
-            </div>
-            <div class="code-block"><span class="code-text" id="install-text"></span><button class="icon-btn" id="install-copy" title="Copy" aria-label="Copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
-          </div>
-          <div class="card panel">
-            <div class="panel-head"><h2>Customize this dashboard</h2><button class="btn" id="customize-copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy prompt</button></div>
-            <p>Paste the prompt into your coding agent. It can change the colors, fonts, and layout, or build a new page.</p>
-          </div>
-        </div>
-      </section>
-
-    </main>
-  </div>
+  <section id="view-requests" class="section" hidden>
+    <h2 class="section-head" id="hour-title">Requests in the last hour</h2>
+    <div class="card stats gauges" id="stats"></div>
+    <details id="request-volume">
+      <summary>Requests per minute</summary>
+      <div class="section-note" id="chart-key"></div>
+      <div id="chart"></div>
+    </details>
+    <div class="section section-head">
+      <div><h2>Recent requests</h2><div class="page-sub" id="requests-sub"></div></div>
+      <div class="seg" role="group" aria-label="Filter requests">
+        <button data-filter="all" aria-pressed="true">All</button>
+        <button data-filter="failed" aria-pressed="false">Failed</button>
+      </div>
+    </div>
+    <div class="card log"><div class="log-scroll"><table id="request-log"></table></div></div>
+  </section>
+  <section id="view-machines" hidden>
+    <div class="page-head">
+      <div><h1>Machines</h1><div class="page-sub" id="machines-sub"></div></div>
+      <button class="btn" id="add-machine" aria-expanded="false" aria-controls="machine-setup"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add a machine</button>
+    </div>
+    <div class="card panel" id="machine-setup" hidden>
+      <div class="row"><button class="btn" id="find-machines">Find machines</button></div>
+      <div class="found" id="found-machines" hidden></div>
+      <p>To add one by hand, run this on the new machine. It must be on your tailnet.</p>
+      <div class="seg" role="group" aria-label="Install method">
+        <button data-install="command" aria-pressed="true">macOS and Linux</button>
+        <button data-install="windows_command" aria-pressed="false">Windows</button>
+        <button data-install="agent_prompt" aria-pressed="false">Agent prompt</button>
+      </div>
+      <div class="code-block"><span class="code-text" id="install-text"></span><button class="icon-btn" id="install-copy" title="Copy" aria-label="Copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+    </div>
+    <div class="machine-row labels" aria-hidden="true"><span>Machine</span><span>Status</span><span>Routing</span></div>
+    <ul id="machine-list"></ul>
+    <div class="machine-tools">
+      <span id="update-all"></span>
+      <details class="panel">
+        <summary>Customize this dashboard</summary>
+        <div class="row"><button class="btn" id="customize-copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy prompt</button></div>
+        <p>Paste the prompt into your coding agent. It can change the colors, fonts, and layout, or build a new page.</p>
+      </details>
+    </div>
+  </section>
+</main>
 </div>
 <div id="menu" role="menu" hidden></div>
 <div id="expiries" role="dialog" aria-labelledby="expiry-title" tabindex="-1" inert><strong id="expiry-title">Reset expiries</strong><ol id="expiry-list"></ol></div>
@@ -819,7 +798,6 @@ function mask(text) {
 
 const masked = (text) => esc(mask(text));
 
-const VIEWS = ["overview", "usage", "requests", "machines"];
 const HOUR_MS = 3600000;
 const REQUEST_ROWS = 100;
 const STALE_USAGE_MS = 30 * 60000;
@@ -828,8 +806,8 @@ const REQUESTS_POLL_MS = 1000;
 const POLL_TIMEOUT_MS = 10000;
 const REQUESTS_KEPT = 500;
 const DASHBOARD = "/conflux/api/dashboard";
-const SECTIONS = { overview: `${DASHBOARD}/history`, requests: `${DASHBOARD}/requests` };
-const SECTION_EVERY_MS = { overview: 60000, requests: 0 };
+const SECTIONS = { overview: `${DASHBOARD}/history`, activity: `${DASHBOARD}/requests` };
+const SECTION_EVERY_MS = { overview: 60000, activity: 0 };
 const WRITE_UNKNOWN = Symbol("write unknown");
 const seen = new Map();
 const rendered = new Map();
@@ -841,11 +819,43 @@ let requestCursor = null;
 let refreshing = null;
 let hubClockAhead = 0;
 let requestFilter = "all";
+let openRequest = null;
+let openAccount = null;
 let installKey = "command";
 let loginTimer = null;
 let toastTimer = null;
 let pollTimer = null;
 let menuAnchor = null;
+
+const viewport = $("viewport");
+
+function setupGrain() {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 224;
+  const ctx = tile.getContext("2d");
+  if (!ctx) return;
+  const image = ctx.createImageData(tile.width, tile.height);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const v = Math.random() + Math.random() - 1;
+    image.data.fill(v > 0 ? 255 : 0, i, i + 3);
+    image.data[i + 3] = Math.abs(v) * 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  const grain = document.querySelector(".grain");
+  document.body.style.setProperty("--tile", `url(${tile.toDataURL()})`);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const update = () => {
+    const range = viewport.scrollHeight - viewport.clientHeight;
+    const progress = range > 0 ? Math.max(0, Math.min(1, viewport.scrollTop / range)) : 0;
+    grain.style.setProperty("--drift", reduced.matches ? 0 : progress * 0.3);
+  };
+  viewport.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  reduced.addEventListener("change", update);
+  update();
+  new ResizeObserver(update).observe(document.querySelector("main"));
+}
+setupGrain();
 
 function setHtml(id, html, { isolateLayout = false } = {}) {
   if (rendered.get(id) === html) return;
@@ -926,8 +936,8 @@ function tokens(n) {
   return String(n);
 }
 
-function seconds(ms) {
-  return `${(ms / 1000).toFixed(1)}s`;
+function latency(ms) {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
 function titleCase(v) {
@@ -1021,24 +1031,24 @@ function creditBalance(a) {
   return `${n.toLocaleString()} credit${n === 1 ? "" : "s"} left`;
 }
 
-function renderNotes(a) {
+function renderNotes(a, expanded) {
   const notes = [];
   if (a.usage.overage_in_use) notes.push('<span class="note">Using extra usage</span>');
   for (const c of a.cooldowns) {
     if (c.scope !== "account") notes.push(`<span class="note" title="${masked(c.reason)}">${esc(c.scope.replace("model:", ""))} cooling ${esc(until(c.until))}</span>`);
   }
   const x = a.usage.extra_usage;
-  if (x?.enabled || x?.spent || (a.provider === "claude" && a.allow_overage)) {
+  if ((expanded && (x?.enabled || x?.spent)) || (a.provider === "claude" && a.allow_overage)) {
     const state = !x ? "unknown" : x.enabled ? "on" : "off";
     const spend = x?.spent ? ` · ${esc(x.spent)} spent` : "";
     const cap = x?.monthly_limit ? ` · ${esc(x.monthly_limit)} monthly cap` : "";
     notes.push(`<span class="note quiet">Claude credits ${state}${spend}${cap} · ${a.allow_overage ? "Try after pool limit" : "Skip at plan limit"}</span>`);
   }
-  if (a.credit_mode && (a.usage.credits?.balance > 0 || a.credit_mode !== "off")) {
+  if (a.credit_mode && (expanded || a.credit_mode !== "off")) {
     const when = { off: "Skip at plan limit", pool: "Use after pool limit", account: "Use after account limit" };
     notes.push(`<span class="note quiet">${creditBalance(a)} · ${when[a.credit_mode]}</span>`);
   }
-  if (usageStale(a)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
+  if (usageStale(a) || (expanded && a.usage.updated_at)) notes.push(`<span class="note quiet">Usage checked ${esc(ago(a.usage.updated_at))}</span>`);
   if (a.refresh !== "ok" && !a.needs_login) notes.push(`<span class="note bad">Token refresh: ${esc(a.refresh)}</span>`);
   return notes;
 }
@@ -1082,12 +1092,12 @@ function showExpiries(button) {
   const pop = $("expiries");
   const rect = button.getBoundingClientRect();
   if (rect.bottom < 0 || rect.top > innerHeight) return closeMenu();
-  const bar = document.querySelector(".topbar").offsetHeight;
+  const bar = document.querySelector("header").offsetHeight;
   const above = rect.top - bar - 12;
-  const below = innerHeight - rect.bottom - 12 - (bar && document.querySelector(".sidebar").offsetHeight);
+  const below = innerHeight - rect.bottom - 12;
   pop.style.maxHeight = `${Math.floor(Math.max(above, below))}px`;
   pop.style.left = `${Math.max(8, Math.min(rect.left + 6, innerWidth - pop.offsetWidth - 8))}px`;
-  const up = (above > below && below < pop.offsetHeight) || (bar && above >= pop.offsetHeight);
+  const up = above > below && below < pop.offsetHeight;
   pop.style.top = `${up ? rect.top - pop.offsetHeight - 4 : rect.bottom + 4}px`;
   button.setAttribute("aria-expanded", "true");
   menuAnchor = button;
@@ -1098,26 +1108,22 @@ function showExpiries(button) {
   }
 }
 
-function accountMeta(a) {
-  const plan = esc(titleCase(a.plan));
-  if (a.auto_reset == null) return plan;
-  return `${plan ? `<span class="plan">${plan} · </span>` : ""}Auto<span class="long">-reset</span> ${a.auto_reset ? "on" : "off"}`;
-}
-
 function renderAccount(a, columns, tracks) {
   const name = mask(a.email || a.id);
-  const more = renderNotes(a).join("");
-  const reset = resetNote(a);
-  const meta = accountMeta(a);
-  const email = `<div class="email" title="${esc(name)}">${reset ? esc(name) : breakableEmail(name)}</div>`;
+  const expanded = openAccount === a.id;
+  const notes = renderNotes(a, expanded);
+  if (expanded) {
+    notes.unshift(`<b>${esc(accountKind(a))}</b>`);
+    if (a.auto_reset != null) notes.push(`<span>Auto-reset ${a.auto_reset ? "on" : "off"}</span>`);
+  }
   return `<div class="acct ${a.enabled ? "" : "off"} ${a.billing_blocked ? "blocked" : ""}">
     <div class="acct-id">
-      ${reset ? `<div class="acct-head">${email}<small>${meta}</small></div>` : email}
-      <div class="acct-sub">${statusPill(a)}${reset || (meta && `<span>${meta}</span>`)}</div>
+      <button class="disclose" data-account="${esc(a.id)}" aria-expanded="${expanded}">${icon("down")}<span class="email" title="${esc(name)}">${breakableEmail(name)}</span></button>
+      <div class="acct-sub">${statusPill(a) || '<span class="ready"><i class="dot on"></i>Ready</span>'}${resetNote(a)}</div>
     </div>
     ${renderMeters(a, columns, tracks)}
     <div class="acct-menu"><button class="icon-btn" data-menu="${esc(a.id)}" title="More actions" aria-label="More actions for ${esc(name)}" aria-haspopup="menu">${icon("more")}</button></div>
-    ${more ? `<div class="acct-more">${more}</div>` : ""}
+    ${notes.length ? `<div class="acct-more">${notes.join("")}</div>` : ""}
   </div>`;
 }
 
@@ -1133,7 +1139,7 @@ function windowColumns(accounts) {
 }
 
 function renderAccountGroup(provider, accounts, columns, tracks) {
-  return `<div class="acct-group" style="--cols:${tracks}">
+  return `<div class="acct-group pool-${esc(provider)}" style="--cols:${tracks}">
     <div class="acct-cols"><div class="acct-pool"><span class="dot ${esc(provider)}"></span>${esc(providerName(provider))}<small>${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}</small></div>${columns.map((c) => `<span>${esc(c.name)}</span>`).join("")}${"<span></span>".repeat(tracks - columns.length)}<span class="acct-menu"></span></div>
     ${accounts.map((a) => renderAccount(a, columns, tracks)).join("")}
   </div>`;
@@ -1165,9 +1171,8 @@ function renderAlerts(d) {
   $("alerts").hidden = !rows.length;
   $("alerts").classList.toggle("urgent", rows.length > 0);
   setHtml("alerts", rows.join(""));
-  const alertCount = rows.length + (moving ? 1 : 0);
-  $("nav-alert").hidden = !alertCount;
-  $("nav-alert").textContent = alertCount;
+  $("view-machines").inert = Boolean(moving);
+  if (moving && currentView() === "machines") closeMenu();
 }
 
 function stat(label, value, sub, subClass = "", valueClass = "") {
@@ -1175,29 +1180,24 @@ function stat(label, value, sub, subClass = "", valueClass = "") {
 }
 
 function renderStats(d) {
-  const ready = d.accounts.filter(isReady).length;
   const hour = d.requests_hour;
   const { total, failed } = hour;
-  const success = total ? `${(((total - failed) / total) * 100).toFixed(1)}%` : "–";
+  $("hour-title").hidden = $("request-volume").hidden = !total;
+  if (!total) return setHtml("stats", '<span class="muted">No requests in the last hour.</span>');
+  const success = `${(((total - failed) / total) * 100).toFixed(1)}%`;
   const cacheHit = cachePercent(hour.cache_read, hour.cache_read + hour.cache_write + hour.input);
-  const blocked = d.accounts.filter((a) => a.enabled && (a.needs_login || a.billing_blocked)).length;
-  const cooling = d.accounts.filter((a) => a.enabled && !a.needs_login && !a.billing_blocked && (accountCooldown(a) || quotaExhausted(a))).length;
-  const disabled = d.accounts.filter((a) => !a.enabled).length;
-  const accountParts = [blocked && `<span class="stat-sub bad nb">${blocked} blocked</span>`, cooling && `<span class="stat-sub warn nb">${cooling} cooling</span>`, disabled && `<span class="nb">${disabled} disabled</span>`].filter(Boolean);
-  const accountSub = !d.accounts.length ? "No accounts" : accountParts.length ? `<span class="sub-list">${accountParts.join("")}</span>` : "All available";
-  const failureRate = total ? failed / total : 0;
+  const failureRate = failed / total;
   const severityClass = failureRate >= 0.1 ? "bad" : failureRate >= 0.03 ? "warn" : "";
   setHtml("stats", [
-    stat("Accounts available", d.accounts.length ? `${ready}<small> of ${d.accounts.length}</small>` : "0", accountSub, "", blocked || (d.accounts.length && !ready) ? "bad" : cooling ? "warn" : ""),
-    stat("Requests, last hour", `${total.toLocaleString()}${hour.capped ? "+" : ""}`, total ? `Across ${hour.accounts} account${hour.accounts === 1 ? "" : "s"}` : "No requests"),
-    stat("Success rate", success, total ? (failed ? `${failed} failed` : "No failures") : "No requests", severityClass, failureRate >= 0.1 ? "bad" : ""),
-    stat("Median latency", hour.latency_p50_ms === null ? "–" : seconds(hour.latency_p50_ms), hour.latency_p50_ms === null ? "No requests" : `p95 ${seconds(hour.latency_p95_ms)}`),
-    stat("Cache hit", cacheHit === null ? "–" : `${cacheHit}%`, cacheHit === null ? "No requests" : `${tokens(hour.cache_read)} tokens read`),
+    stat("Total", `${total.toLocaleString()}${hour.capped ? "+" : ""}`, `Across ${hour.accounts} account${hour.accounts === 1 ? "" : "s"}`),
+    stat("Success rate", success, failed ? `${failed} failed` : "No failures", severityClass, failureRate >= 0.1 ? "bad" : ""),
+    stat("Median latency", hour.latency_p50_ms === null ? "–" : latency(hour.latency_p50_ms), hour.latency_p95_ms === null ? "No timing data" : `p95 ${latency(hour.latency_p95_ms)}`),
+    stat("Cache hit", cacheHit === null ? "–" : `${cacheHit}%`, cacheHit === null ? "No input tokens" : `${tokens(hour.cache_read)} tokens read`),
   ].join(""));
 }
 
 function renderChart(d) {
-  const count = window.innerWidth <= 760 ? 30 : 60;
+  const count = 60;
   const lanes = [...PROVIDERS, "failed"];
   const busy = new Map(d.requests_hour.minutes.map((m) => [m.minute, m]));
   const newest = Math.max(Math.floor((Date.now() + hubClockAhead) / 60000), ...busy.keys());
@@ -1217,7 +1217,6 @@ function renderChart(d) {
   }).join("");
   const total = buckets.reduce((n, b) => n + sum(b), 0);
   const failed = buckets.reduce((n, b) => n + b.failed, 0);
-  $("chart-title").textContent = `Requests per minute, last ${count} minutes`;
   $("chart-key").hidden = !total;
   const shown = PROVIDERS.filter((p) => buckets.some((b) => b[p]));
   setHtml("chart-key", [...shown.map((p) => `<span class="key"><i style="background:var(--${p})"></i>${esc(providerName(p))}</span>`), '<span class="key"><i class="failed"></i>Failed</span>'].join(""));
@@ -1229,117 +1228,74 @@ function renderChart(d) {
   </div>`);
 }
 
+const requestTime = new Intl.DateTimeFormat([], {
+  year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+});
+
+function requestDetails(r, wide) {
+  const u = r.usage;
+  const prompt = u.input + u.cache_read + u.cache_write;
+  const hit = cachePercent(u.cache_read, prompt);
+  const split = [[u.input, "uncached"], [u.cache_read, "cache read"], [u.cache_write, "cache write"]].filter(([n]) => n).map(([n, label]) => `${n.toLocaleString()} ${label}`).join(", ");
+  const promptPending = r.streaming && !prompt;
+  const details = [requestTime.format(new Date(r.at)), !wide && r.machine, !wide && r.model, r.transport, promptPending ? "" : `${prompt.toLocaleString()} input${split ? ` (${split})` : ""}`,
+    hit === null ? "" : `${hit}% cached`, r.streaming ? "Streaming" : `${u.output.toLocaleString()} output`];
+  return details.filter(Boolean).map(masked).join(" · ");
+}
+
 function requestTable(requests) {
-  const now = performance.now();
-  const wasPending = requestsCheckedAt - pendingCheckedAt < STALE_CHECK_MS ? pendingCells : new Map();
-  pendingCheckedAt = requestsCheckedAt;
-  pendingCells = new Map();
-  for (const [key, start] of settling) if (now - start > SETTLE_MS) settling.delete(key);
+  if (!requests.length && requestFilter === "failed") return '<tbody><tr><td class="empty">No failures in the recent log</td></tr></tbody>';
   if (!requests.length) return '<tbody><tr><td><div class="empty"><strong>No requests yet</strong>Requests appear here once a machine sends one through the hub.</div></td></tr></tbody>';
-  const head = '<thead><tr><th class="when md-up">When</th><th class="machine lg-up">Machine</th><th class="acct-cell">Account</th><th class="model md-up">Model</th><th class="via lg-up">Via</th><th class="num status">Status</th><th class="num lat">Latency</th><th class="num tok sm-up">Input</th><th class="num hit sm-up">Cache hit</th><th class="num tok sm-up">Output</th></tr></thead>';
-  const pendingTip = ' data-tip="Still streaming"';
+  const head = '<thead><tr><th class="when wide">When</th><th class="acct-cell">Account</th><th class="machine wide">Machine</th><th class="model wide">Model</th><th class="num status">Status</th><th class="num lat">Latency</th></tr></thead>';
+  const wide = $("request-log").parentElement.clientWidth >= 680;
   const rows = requests.map((r) => {
-    const u = r.usage;
-    const prompt = u.input + u.cache_read + u.cache_write;
-    const hit = cachePercent(u.cache_read, prompt);
-    const split = [[u.input, "uncached"], [u.cache_read, "cache read"], [u.cache_write, "cache write"]].filter(([n]) => n).map(([n, label]) => `${n.toLocaleString()} ${label}`).join(", ");
-    const promptPending = r.streaming && !prompt;
-    const pending = new Set([...(promptPending ? ["in", "hit"] : []), ...(r.streaming ? ["out"] : [])]);
-    pendingCells.set(r.id, pending);
-    const cell = (col, value) => {
-      const key = `${r.id}:${col}`;
-      if (!pending.has(col) && wasPending.get(r.id)?.has(col) && !reducedMotion.matches) settling.set(key, now);
-      if (!pending.has(col) && !settling.has(key)) return value;
-      if (pending.has(col)) return `<span class="scramble" data-shape="${SCRAMBLE_SHAPES[col]}" role="img" aria-label="Still streaming">···</span>`;
-      const from = col === "hit" ? "" : ` data-from="${SCRAMBLE_SHAPES[col]}"`;
-      return `<span class="sr-only">${esc(value)}</span><span class="scramble" data-key="${key}"${from} data-final="${esc(value)}" aria-hidden="true">${esc(value)}</span>`;
-    };
-    const usage = promptPending ? "Streaming" : [`${tokens(prompt)}\u00a0in`, hit === null ? "" : `${hit}%\u00a0cached`, r.streaming ? "streaming" : `${tokens(u.output)}\u00a0out`].filter(Boolean).join(", ");
-    const where = [[r.machine, ""], [r.model, "below-md"], [r.transport, ""]].filter(([v]) => v).map(([v, cls], i, all) => `<span${cls ? ` class="${cls}"` : ""}><span class="whole">${esc(v)}${i < all.length - 1 ? "," : ""}</span> </span>`).join("");
-    const account = r.email || r.account;
-    return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}"><td class="when md-up">${esc(ago(r.at))}</td><td class="machine lg-up dim">${esc(r.machine)}</td><td class="acct-cell">${breakableEmail(mask(account))}<div class="cell-sub below-lg">${where}</div><div class="cell-sub below-sm"${split ? ` data-tip="${esc(split)}"` : ""}>${esc(usage)}</div></td><td class="model md-up dim">${esc(r.model || "")}</td><td class="via lg-up dim">${esc(r.transport)}</td><td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td><td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub below-md">${esc(ago(r.at))}</div></td><td class="num sm-up dim"${split ? ` data-tip="${esc(split)}"` : promptPending ? pendingTip : ""}>${cell("in", prompt.toLocaleString())}</td><td class="num sm-up dim"${promptPending ? pendingTip : ""}>${cell("hit", hit === null ? "–" : `${hit}%`)}</td><td class="num sm-up dim"${r.streaming ? pendingTip : ""}>${cell("out", u.output.toLocaleString())}</td></tr>`;
+    const expanded = openRequest === String(r.id);
+    const when = esc(ago(r.at));
+    return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}">
+      <td class="when wide">${when}</td>
+      <td class="acct-cell"><button class="disclose" data-request="${r.id}" aria-expanded="${expanded}">${icon("down")}<span>${breakableEmail(mask(r.email || r.account))}</span></button>
+        <div class="cell-sub narrow">${when}</div>
+        ${r.streaming ? '<span class="cell-sub">Streaming</span>' : ""}</td>
+      <td class="machine wide dim">${masked(r.machine)}</td><td class="model wide dim">${esc(r.model)}</td>
+      <td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td>
+      <td class="num lat">${latency(r.latency_ms)}</td>
+    </tr>${expanded ? `<tr><td class="detail" colspan="${wide ? 6 : 3}">${requestDetails(r, wide)}</td></tr>` : ""}`;
   }).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
 
 function renderRequests(d, held) {
+  if (pressing === "request-log") return;
   const list = requestFilter === "failed" ? d.requests.filter((r) => r.status >= 400) : d.requests;
   const kept = held ? list.filter((r) => r.id >= held.oldest).length : 0;
   const shown = list.slice(0, Math.max(REQUEST_ROWS, kept));
   $("requests-sub").textContent = list.length > shown.length ? `Latest ${shown.length} of ${list.length} logged` : `${shown.length} logged`;
-  setHtml("request-log", requestTable(shown), { isolateLayout: !$("view-requests").hidden });
-  scramble();
-}
-
-const digitShape = (digits) => (10 ** (digits - 1)).toLocaleString().replace(/\d/g, "0");
-const digitCount = (text) => text.replace(/\D/g, "").length;
-const SCRAMBLE_SHAPES = { in: digitShape(6), hit: "00%", out: digitShape(3) };
-const SETTLE_STEP_MS = 120;
-const RESIZE_STEP_MS = 90;
-const SETTLE_MS = 2000;
-const STALE_CHECK_MS = 5000;
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const settling = new Map();
-let pendingCells = new Map();
-let pendingCheckedAt = 0;
-let requestsCheckedAt = 0;
-let scrambleTimer = null;
-
-function scramble() {
-  const now = performance.now();
-  let moving = false;
-  const shown = document.hidden ? [] : [...document.querySelectorAll(".scramble")].filter((el) => el.offsetParent);
-  for (const el of shown) {
-    const final = el.dataset.final;
-    if (final === undefined && reducedMotion.matches) {
-      el.textContent = "···";
-      el.classList.remove("run");
-      continue;
-    }
-    let shape = final ?? el.dataset.shape;
-    let locked = 0;
-    if (final !== undefined) {
-      const start = settling.get(el.dataset.key);
-      const elapsed = start === undefined || reducedMotion.matches ? Infinity : now - start;
-      const resizes = el.dataset.from ? resizeSteps(el.dataset.from, final) : [];
-      const step = Math.floor(elapsed / RESIZE_STEP_MS);
-      if (step < resizes.length) shape = resizes[step];
-      else locked = Math.floor((elapsed - resizes.length * RESIZE_STEP_MS) / SETTLE_STEP_MS);
-    }
-    const slots = [...shape].flatMap((c, i) => /\d/.test(c) ? [i] : []);
-    el.textContent = [...shape].map((c, i) => {
-      const slot = slots.indexOf(i);
-      return slot < 0 || slot < locked ? c : Math.floor(Math.random() * 10);
-    }).join("");
-    el.classList.toggle("run", locked < slots.length);
-    moving ||= locked < slots.length;
-  }
-  if (moving && !scrambleTimer) scrambleTimer = setInterval(scramble, 60);
-  if (!moving && scrambleTimer) {
-    clearInterval(scrambleTimer);
-    scrambleTimer = null;
-  }
-}
-reducedMotion.addEventListener("change", scramble);
-
-function resizeSteps(from, to) {
-  const a = digitCount(from);
-  const b = digitCount(to);
-  return Array.from({ length: Math.max(Math.abs(b - a) - 1, 0) }, (_, i) => digitShape(a + Math.sign(b - a) * (i + 1)));
+  const focus = focusedIn("request-log");
+  setHtml("request-log", requestTable(shown), { isolateLayout: true });
+  refocus("request-log", focus);
 }
 
 function renderRequestsView(d, hold = true) {
   if ($("view-requests").hidden || !d.requests) return;
   const held = hold ? heldRequestRow() : (requestHold = null);
   renderStats(d);
-  renderChart(d);
+  if (d.requests_hour.total) renderChart(d);
   renderRequests(d, held);
   if (held) holdRequestRow(held);
+  scrollToRequests();
+}
+
+let requestsLink = false;
+
+function scrollToRequests() {
+  if (!requestsLink || !latest?.requests || (!usage && usageInFlight)) return;
+  requestsLink = false;
+  $("view-requests").scrollIntoView();
 }
 
 function requestRowsTop() {
   const table = $("request-log");
-  const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar")) || 0;
+  const top = viewport.getBoundingClientRect().top;
   return Math.max(table.querySelector("th.acct-cell")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
 }
 
@@ -1365,7 +1321,7 @@ function holdRequestRow(held) {
   const offset = rowOffset(row, held.inBox);
   const shift = offset === held.before ? 0 : offset - held.at;
   if (shift && held.inBox) $("request-log").parentElement.scrollTop += shift;
-  else if (shift) window.scrollBy(0, shift);
+  else if (shift) viewport.scrollBy(0, shift);
   const landed = rowOffset(row, held.inBox);
   requestHold = { id: held.id, inBox: held.inBox, at: Math.abs(landed - held.at) < 1 ? held.at : landed, landed };
 }
@@ -1389,26 +1345,30 @@ function renderUpdateAll(d) {
   const label = `Update all machines to v${esc(d.latest_version)}`;
   const button = updatable(d).length
     ? `<button class="update-all" data-update-all data-tip="${label}" aria-label="${label}">${icon("up")}Update all</button>`
-    : `<button class="update-all check" data-check-updates data-tip="Check for updates" aria-label="Check for updates">${icon("refresh")}</button>`;
+    : `<button class="update-all check" data-check-updates>${icon("refresh")}Check for updates</button>`;
   setHtml("update-all", button);
-  setHtml("top-update-all", button);
 }
 
 function updateCell(m, version) {
-  const sized = (wide, narrow) => `<span class="hide-sm">${wide}</span><span class="show-sm-inline">${narrow}</span>`;
   if (updating(m)) {
     const step = m.update.state === "downloading" ? "Downloading" : "Starting";
-    return `<span class="muted">${sized(`${step} v${esc(m.update.version)}`, step)}</span>`;
+    return `<span class="muted">${step} v${esc(m.update.version)}</span>`;
   }
-  const failed = updateFailed(m) ? `<span class="pill bad" data-tip="${masked(m.update.error)}">${sized("Update failed", "Failed")}</span>` : "";
+  const failed = updateFailed(m) ? `<span class="pill bad" data-tip="${masked(m.update.error)}">Update failed</span>` : "";
   if (!m.outdated || m.guest) return failed;
-  if (!m.online) return `<span class="pill warn">${sized("Update available", "Update")}</span>`;
-  return `${failed}<button class="btn small" data-update="${esc(m.hostname)}">${failed ? "Retry" : sized(`Update to v${esc(version)}`, "Update")}</button>`;
+  if (!m.online) return failed || `<span class="pill warn">Update available</span>`;
+  return `${failed}<button class="btn small" data-update="${esc(m.hostname)}">${failed ? "Retry" : `Update to v${esc(version)}`}</button>`;
 }
 
 const roleBadge = (m) => m.role === "hub" ? '<span class="badge">Hub</span>' : m.guest ? '<span class="badge" data-tip="Signs in to Tailscale as another user. It can use the hub, but the hub does not change its settings or update it.">Guest</span>' : "";
 
-const routingPill = (off) => `<span class="pill warn${off ? "" : " reserve"}"${off ? ' data-tip="Uses its own logins"' : ' aria-hidden="true"'}>Routing off</span>`;
+function routingCell(m, guest) {
+  if (!m.online || wantsToJoin(m) || m.routing == null) return '<span class="muted">—</span>';
+  if (m.routing) return "On";
+  const off = '<span class="warn" data-tip="Uses its own logins">Off</span>';
+  if (guest || m.guest) return off;
+  return `${off}<button class="btn small" data-routing="${esc(m.hostname)}" data-on="true" aria-label="Turn on routing for ${esc(m.hostname)}">Turn on</button>`;
+}
 
 const wantsToJoin = (m) => m.access === "pending";
 
@@ -1424,24 +1384,36 @@ function machineMenuButton(m) {
   return `<button class="icon-btn" data-menu data-machine="${esc(m.hostname)}" title="More actions" aria-label="More actions for ${esc(m.hostname)}" aria-haspopup="menu">${icon("more")}</button>`;
 }
 
-function statusCell(m) {
-  if (wantsToJoin(m)) return `<span class="status-cell"><span class="pill warn">Wants to join</span></span>`;
-  return `<span class="status-cell${m.online && m.routing === false ? " routing-off" : ""}"><span class="state"><span class="dot ${m.online ? "on" : ""}"></span>${m.online ? "Online" : "Offline"}</span>${routingPill(m.online && m.routing === false)}</span>`;
-}
-
 function renderMachines(d) {
   const online = d.machines.filter((m) => m.online).length;
-  const waiting = d.machines.filter(wantsToJoin).length;
-  $("nav-machines").textContent = `${online}/${d.machines.length}`;
-  $("machines-sub").textContent = `${online} of ${d.machines.length} online`;
-  $("machines-pending").hidden = !waiting;
-  $("machines-pending").textContent = `${waiting} waiting`;
-  setHtml("machine-list", `<thead><tr><th>Machine</th><th>Status</th><th class="hide-sm">Version</th><th class="num hide-sm">Last seen</th><th class="num">${waiting ? "Action" : "Update"}</th><th aria-label="Actions"></th></tr></thead><tbody>${d.machines.map((m) =>
-    `<tr class="${m.online ? "" : "offline"}"><td><span class="machine-name"><span class="host">${esc(m.hostname)}</span>${roleBadge(m)}</span>${m.guest ? `<div class="cell-sub">${m.user ? breakableEmail(mask(m.user)) : "Tagged machine"}</div>` : ""}<div class="cell-sub show-sm">v${esc(m.version)}${m.online ? "" : `, last seen ${esc(ago(m.last_seen))}`}</div></td><td class="status ${m.online ? "" : "muted"}">${statusCell(m)}</td><td class="hide-sm">${esc(m.version)}</td><td class="num when hide-sm">${m.online ? "Now" : esc(ago(m.last_seen))}</td><td class="num update"><span class="update-cell">${wantsToJoin(m) ? guestButtons(m) : updateCell(m, d.latest_version)}</span></td><td class="row-actions">${machineMenuButton(m)}</td></tr>`
-  ).join("")}</tbody>`);
-  setHtml("fleet", d.machines.map((m) =>
-    `<li class="${m.online ? "" : "offline"}" title="${esc(m.hostname)}${wantsToJoin(m) ? ", wants to join" : m.online && m.routing === false ? ", routing off" : ""}"><span class="dot ${m.online ? "on" : ""} ${wantsToJoin(m) ? "joining" : m.online && m.routing === false ? "routing-off" : ""}"></span><span class="truncate">${esc(m.hostname)}</span>${roleBadge(m)}</li>`
-  ).join(""));
+  const pending = d.machines.filter(wantsToJoin);
+  const waiting = pending.length;
+  const [target, issue] = [
+    [pending[0], `${waiting} pending`],
+    [d.machines.find(updateFailed), "Update failed"],
+    [!d.guest && updatable(d)[0], "Update available"],
+    [d.machines.find((m) => m.online && m.routing === false), "Routing off"]
+  ].find(([m]) => m) || [];
+  $("machine-status").disabled = $("view-machines").inert;
+  $("machine-status").classList.toggle("warn", Boolean(issue));
+  $("nav-machines").textContent = issue || `${online}/${d.machines.length} online`;
+  $("machine-status").setAttribute("aria-label", `Machines, ${$("nav-machines").textContent}${target ? ", " + target.hostname : ""}`);
+  $("machines-sub").textContent = `${online} of ${d.machines.length} online${waiting ? ` · ${waiting} pending` : ""}`;
+  const machines = [...d.machines].sort((a, b) => Number(wantsToJoin(b)) - Number(wantsToJoin(a)));
+  const focus = focusedIn("machine-list");
+  setHtml("machine-list", machines.map((m) => `
+    <li class="machine-row${m.online ? "" : " offline"}"${m === target ? ` id="machine-issue" tabindex="-1" data-focus="issue-${esc(m.id || m.hostname)}"` : ""}>
+      <div>
+        <span class="machine-name"><span class="host">${esc(m.hostname)}</span>${roleBadge(m)}</span>
+        ${m.guest ? `<div class="cell-sub">${m.user ? breakableEmail(mask(m.user)) : "Tagged machine"}</div>` : ""}
+        <div class="cell-sub">v${esc(m.version)}${m.online ? "" : `, last seen ${esc(ago(m.last_seen))}`}</div>
+      </div>
+      <div class="status-cell">${wantsToJoin(m) ? '<span class="pill warn">Wants to join</span>' : `<span class="dot ${m.online ? "on" : ""}"></span>${m.online ? "Online" : "Offline"}`}</div>
+      <div class="routing-cell"><span class="sr-only">Routing </span>${routingCell(m, d.guest)}</div>
+      <div class="update-cell">${wantsToJoin(m) ? guestButtons(m) : updateCell(m, d.latest_version)}</div>
+      ${machineMenuButton(m)}
+    </li>`).join(""));
+  refocus("machine-list", focus);
   renderInstall();
 }
 
@@ -1474,15 +1446,8 @@ function overviewProviders(d) {
   return { all, shown: overviewProvider === "all" ? all : [overviewProvider] };
 }
 
-function renderOverviewFilter(d, all) {
-  $("overview-filter").hidden = all.length < 2;
-  const count = (p) => d.accounts.filter((a) => p === "all" || a.provider === p).length;
-  const focus = focusedIn("overview-filter");
-  setHtml("overview-filter", ["all", ...all].map((p) => `<button data-overview-provider="${esc(p)}" aria-pressed="${p === overviewProvider}">${p === "all" ? "" : `<span class="dot ${esc(p)}"></span>`}${p === "all" ? "All" : esc(providerName(p))}<span class="count">${count(p)}</span></button>`).join(""));
-  refocus("overview-filter", focus);
-}
-
 function renderAccounts(d) {
+  if (pressing === "accounts") return;
   const { shown } = overviewProviders(d);
   const groups = shown.map((p) => [p, d.accounts.filter((a) => a.provider === p).sort((x, y) => severity(x) - severity(y))]);
   const columns = groups.map(([, accounts]) => windowColumns(accounts));
@@ -1559,7 +1524,6 @@ const POOL_NOISE = 1.5;
 const FABLE_SHARE_OF_WEEKLY = 0.5;
 let poolGeom = null;
 let poolPointer = null;
-const poolHeads = {};
 
 const pct = (v) => `${Math.round(v)}%`;
 const pctLeft = (v) => (v > POOL_EMPTY && v < 0.5 ? "<1%" : pct(v));
@@ -1742,202 +1706,137 @@ function poolStats(p) {
   const off = !enabled;
   const guest = document.body.classList.contains("guest");
   if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No enabled account reports quota"}</div>`;
-  stats.push(poolStat(`Burn<span class="since">, last ${POOL_BURN_H}h</span>`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
+  stats.push(poolStat(`Burn`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
   const refill = nextRefill(p);
   if (refill) stats.push(poolStat(`<span class="estimate" tabindex="0" data-focus="refill-${esc(p.provider)}" data-tip="${REFILL_TIP}">Next refill<span class="sr-only">. ${REFILL_TIP}</span></span>`, refill, p.now <= POOL_EMPTY ? "warn" : ""));
   if (p.scope) stats.push(poolStat(`<i class="pool-fable"></i>Can be ${esc(p.scope)}`, pctLeft(p.nowScoped), p.nowScoped <= POOL_EMPTY ? "warn" : ""));
   return stats.join("");
 }
 
-function poolGutter(l, side) {
-  const p = l.pool;
-  const none = l.stalled ? '<span class="pill bad">None ready</span>' : "";
-  const name = `<div class="pool-name"><i></i>${esc(providerName(p.provider))}</div>`;
-  if (l.empty) return `<div class="pool-gut vacant pool-${esc(p.provider)}" style="top:${l.headTop}px">${name}${none}<div class="pool-stats">${poolStats(p)}</div></div>`;
-  return `<div class="pool-gut pool-${esc(p.provider)}" style="top:${l.headTop}px${side ? `;width:${side}px` : ""}">
-    <div class="pool-title">${name}<div class="pool-big${l.stalled ? " stalled" : ""}">${esc(pctLeft(p.now))}<span class="unit">left</span>${none}</div></div>
+const openPools = new Set();
+
+function poolHeader(lane) {
+  const p = lane.pool;
+  const n = p.accounts.length;
+  const none = lane.stalled ? '<span class="pill bad">None ready</span>' : "";
+  const quota = lane.empty ? none : `<div class="pool-big${lane.stalled ? " stalled" : ""}">${esc(pctLeft(p.now))}<span class="unit">left</span>${none}</div>`;
+  return `<div class="pool-head">
+    <div class="pool-title"><h2 class="pool-name"><i></i>${esc(providerName(p.provider))}</h2>${quota}</div>
     <div class="pool-stats">${poolStats(p)}</div>
+    <button class="pool-toggle" data-focus="accounts-${esc(p.provider)}" aria-controls="brief-${esc(p.provider)}" aria-expanded="${openPools.has(p.provider)}">${n} account${n === 1 ? "" : "s"}${icon("down")}</button>
   </div>`;
 }
 
-let labelProbe = null;
-function labelWidth(text) {
-  if (!labelProbe) {
-    document.body.insertAdjacentHTML("beforeend", '<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><text style="font-size:12.5px;font-weight:600"></text></svg>');
-    labelProbe = document.body.lastElementChild.firstChild;
-  }
-  labelProbe.textContent = text;
-  return labelProbe.getComputedTextLength();
+function poolBrief(p) {
+  if (!openPools.has(p.provider)) return "";
+  return p.accounts.map((a) => {
+    const cols = windowColumns([a]);
+    return `<div><div class="identity">${masked(a.email || a.id)} · ${statusPill(a) || "Ready"}</div><div class="meters">${renderMeters(a, cols, cols.length)}</div></div>`;
+  }).join("");
 }
 
-function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
+function poolPlot(lane, width) {
+  const { pool: p, h, y } = lane;
+  const half = Math.max(1, Math.floor((width - 8) / 11.4));
+  const dx = (width - 8) / (2 * half);
+  const rows = Math.round((h - 10) / dx);
+  const dy = (h - 10) / rows;
+  const base = y(0);
+  const dots = { empty: "", past: "", future: "", edge: "", scope: "", now: "" };
+  for (let i = -half; i <= half; i++) {
+    const x = (width / 2 + i * dx).toFixed(2);
+    const t = i / half * POOL_AHEAD_H;
+    const v = poolValueAt(p, t);
+    const column = (n, from = 0) => `M${x} ${(base - from * dy).toFixed(2)}v-${((n - from) * dy + 0.1).toFixed(2)}`;
+    const top = v === null || v <= POOL_EMPTY ? -1 : Math.round((v / 100) * rows);
+    if (top < rows) dots.empty += column(rows, top + 1);
+    if (top < 0) continue;
+    dots[i === 0 ? "now" : i < 0 ? "past" : "future"] += column(top);
+    if (i > 0) dots.edge += column(top, top);
+    const scoped = p.scope && poolValueAt(p, t, "s");
+    if (scoped > POOL_EMPTY && i !== 0) {
+      const cap = Math.round((scoped / 100) * rows);
+      dots.scope += column(cap, cap);
+    }
+  }
+  const ticks = width < 320 ? [-7, 0, 7] : [-7, -3, 0, 3, 7];
+  const axis = ticks.map((day) => {
+    const anchor = day === -7 ? "start" : day === 7 ? "end" : "middle";
+    const label = day ? `${day > 0 ? "+" : "−"}${Math.abs(day)}d` : "Now";
+    return `<text x="${width * (day + 7) / 14}" y="${h + 15}" class="${day ? "" : "strong"}" text-anchor="${anchor}">${label}</text>`;
+  }).join("");
+  const summary = `${providerName(p.provider)}, ${pctLeft(p.now)} left. Last seven days and next seven days. Click or use left and right to inspect quota, up and down to change provider.`;
+  return `<div class="pool-chart${lane.stalled ? " stalled" : ""}" data-provider="${esc(p.provider)}">
+    <svg viewBox="0 0 ${width} ${h + 21}" role="img" tabindex="0" data-focus="forecast" aria-label="${esc(summary)}">
+      <g fill="none" stroke="var(--series)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 ${dy}">
+        <path d="${dots.empty}" stroke="var(--line-strong)" stroke-width="2"/>
+        <path d="${dots.past}"/><path d="${dots.future}" opacity=".47"/><path d="${dots.edge}"/>
+        <path d="${dots.scope}" stroke="var(--fg)" stroke-width="1.6" opacity=".8"/>
+        <path d="${dots.now}" stroke="var(--fg)"/>
+      </g>
+      <circle class="now" cx="${width / 2}" cy="${y(p.now)}" r="4.1"/>
+      <line class="cross" y1="0" y2="${h}" visibility="hidden"/><circle class="probe" r="4" visibility="hidden"/>
+      ${axis}
+    </svg><div class="pool-tip" hidden></div>
+  </div>`;
+}
+
+function upcomingRefills(lanes, at) {
+  const refills = lanes.flatMap(({ pool }) => pool.refills.filter((r) => !r.past).map((r) => ({ ...r, provider: pool.provider })));
+  if (!refills.length) return "";
+  const rows = refills.sort((a, b) => a.t - b.t).map((r) =>
+    `<div class="pool-${esc(r.provider)}"><span><i class="dot ${esc(r.provider)}"></i> ${esc(providerName(r.provider))}</span>
+      <time>${esc(forecastTime.format(at(r.t)))}</time><strong>to ${esc(pctLeft(r.to))}</strong></div>`);
+  const limit = 4;
+  const more = rows.length > limit ? `<details id="more-refills" ${$("more-refills")?.open ? "open" : ""}>
+    <summary data-focus="more-refills">${rows.length - limit} more</summary>${rows.slice(limit).join("")}</details>` : "";
+  return `<div class="refills"><h2>Upcoming refills</h2>${rows.slice(0, limit).join("")}${more}</div>`;
+}
+
+function renderPools(d) {
+  const focus = focusedIn("pool");
   if ($("view-overview").hidden) return;
   const { all, shown } = overviewProviders(d);
-  renderOverviewFilter(d, all);
+  $("overview-filter").hidden = all.length < 2;
+  fillSelect("overview-filter", "All providers", all, providerName, overviewProvider === "all" ? "" : overviewProvider);
   if (!d.accounts.length) {
+    $("quota-title").textContent = "Quota";
     poolGeom = null;
     poolPointer = null;
-    return setHtml("pool", `<div class="card empty"><strong>No accounts yet</strong>Log in to a Claude, Codex, Grok, or Muse subscription. conflux starts routing that provider's requests to it. Its quota and refills then show on this page.<div class="row"><button class="btn primary" data-menu data-add-menu aria-haspopup="menu">${icon("plus")}Add account</button></div></div>`);
+    const intro = d.guest ? "The hub owner can add a subscription." : "Add a Claude, Codex, Grok or Muse subscription to see quota and start routing requests.";
+    return setHtml("pool", `<div class="card empty"><strong>No accounts yet</strong>${intro}<div class="row"><button class="btn primary" data-menu data-add-menu aria-haspopup="menu">${icon("plus")}Add account</button></div></div>`);
   }
-  if (!d.usage_history) return setHtml("pool", "");
+  if (!d.usage_history) return setHtml("pool", '<div class="card empty">Loading forecast…</div>');
   const now = Math.floor(Date.now() / 60000) * 60000;
   const live = shown.filter((p) => d.accounts.some((a) => a.provider === p && a.enabled));
   const lanes = (live.length ? live : shown).map((p) => ({ pool: buildPool(p, d, now) }));
-  const outer = $("pool").clientWidth;
-  if (!outer) return;
-  const side = outer >= 700 ? 212 : outer >= 600 ? 190 : 0;
-  const narrow = !side;
-  const pad = narrow ? 16 : 22;
-  const width = outer - 2 - pad * 2;
-  const padL = side ? side + 62 : 40, padR = narrow ? 6 : 14;
-  const plotW = width - padL - padR;
-  for (const l of lanes) {
-    l.empty = !l.pool.size;
-    l.stalled = l.pool.accounts.some((a) => a.enabled) && !l.pool.accounts.some(isReady);
-  }
-  const charted = lanes.filter((l) => !l.empty);
-  const last = charted[charted.length - 1];
-  let y = 22;
-  for (const l of lanes) {
-    l.rule = side ? y - 8 : y;
-    l.headTop = side ? y + (l.empty ? 24 : 14) : y + 26;
-    l.top = side ? y + 12 : l.headTop + (poolHeads[l.pool.provider] ?? 52) + (l.empty ? 0 : 12);
-    l.h = l.empty ? (side ? 20 : 0) : side ? 128 : 120;
-    y = l.top + l.h + (side ? (l === last && l !== lanes[lanes.length - 1] ? 46 : 24) : l.empty ? 4 : 34);
-  }
-  const bottom = lanes[lanes.length - 1].top + lanes[lanes.length - 1].h;
-  const height = bottom + 22;
-  const x = (t) => padL + ((t + POOL_BACK_H) / (POOL_BACK_H + POOL_AHEAD_H)) * plotW;
+  const windows = lanes.flatMap(({ pool }) => pool.accounts.filter((a) => a.enabled).map(poolWindow)).filter(Boolean);
+  const weekly = windows.length && windows.every((w) => w.duration_secs === 7 * 86400);
+  $("quota-title").textContent = weekly ? "Weekly quota" : "Pooled quota";
+  const width = $("pool").clientWidth;
+  if (!width) return;
+  const narrow = width < 680;
+  const h = narrow ? 102 : 120;
+  const y = (v) => h - 5 - (v / 100) * (h - 10);
+  const plotW = width - 8;
+  const x = (t) => 4 + ((t + POOL_BACK_H) / (POOL_BACK_H + POOL_AHEAD_H)) * plotW;
   const at = (hours) => new Date(now + hours * HOUR_MS);
-  const day = (date) => date.toLocaleDateString([], { weekday: "short" });
-  const parts = [];
-
-  const midnights = [];
-  const first = new Date(now - POOL_BACK_H * HOUR_MS);
-  first.setHours(24, 0, 0, 0);
-  for (let m = first.getTime(); (m - now) / HOUR_MS <= POOL_AHEAD_H; m += 24 * HOUR_MS) midnights.push((m - now) / HOUR_MS);
-  for (const l of charted) for (const t of midnights) parts.push(`<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${l.top}" y2="${l.top + l.h}"/>`);
-  for (const l of lanes.slice(1)) parts.push(`<line class="lane-rule" x1="${-pad}" x2="${width + pad}" y1="${l.rule}" y2="${l.rule}"/>`);
-  const nowSpans = [...(last ? [[2, 18]] : []), ...charted.map((l) => [l.top, l.top + l.h + (narrow || l === last ? 6 : 0)])];
-  for (const [y1, y2] of nowSpans) parts.push(`<line class="nowline" x1="${x(0)}" x2="${x(0)}" y1="${y1}" y2="${y2}"/>`);
-  const projected = lanes.some((l) => l.pool.size && l.pool.burn !== null);
-  if (last) parts.push(`<text class="zone" x="${x(0) - 10}" y="13" text-anchor="end">Measured</text><text class="zone" x="${x(0) + 10}" y="13">${projected ? "Projected" : "Scheduled resets"}</text>`);
-
-  for (const l of lanes) {
+  const rows = lanes.map((l) => {
     const p = l.pool;
-    const yv = (v) => l.top + l.h - (v / 100) * l.h;
-    const base = l.top + l.h;
-    const g = [];
-    l.y = yv;
-    if (l.empty) continue;
-    for (const v of [25, 50, 75, 100]) g.push(`<line class="grid" x1="${padL}" x2="${padL + plotW}" y1="${yv(v)}" y2="${yv(v)}"/>${narrow && v % 50 ? "" : `<text x="${padL - 12}" y="${yv(v) + 4}" text-anchor="end">${v}%</text>`}`);
-    g.push(`<text x="${padL - 12}" y="${base + 4}" text-anchor="end">0</text>`);
-    for (let v = 0; v <= 100; v += 10) g.push(`<line class="staff" x1="${padL - (v % 50 ? 4 : 8)}" x2="${padL}" y1="${yv(v)}" y2="${yv(v)}"/>`);
-    g.push(`<line class="staff" x1="${padL}" x2="${padL}" y1="${l.top}" y2="${base}"/>`);
-    const path = (pts, k = "v") => pts.map((pt, i) => `${i ? "L" : "M"}${x(pt.t).toFixed(1)} ${yv(pt[k]).toFixed(1)}`).join("");
-    const area = (pts, k = "v") => `${path(pts, k)}L${x(pts[pts.length - 1].t).toFixed(1)} ${base}L${x(pts[0].t).toFixed(1)} ${base}Z`;
-    const level = (pts, k = "v") => pts.map((pt, i) => (i && pts[i - 1].t !== pt.t ? `${i === 1 || pts[i - 2].t === pts[i - 1].t ? `M${x(pts[i - 1].t).toFixed(1)} ${yv(pts[i - 1][k]).toFixed(1)}` : ""}L${x(pt.t).toFixed(1)} ${yv(pt[k]).toFixed(1)}` : "")).join("");
-    const risers = (pts, k = "v", cls = "riser") => pts.map((pt, i) => (pts[i + 1] && pts[i + 1].t === pt.t && pts[i + 1][k] - pt[k] > 0.5 ? `<line class="${cls}" x1="${x(pt.t).toFixed(1)}" x2="${x(pt.t).toFixed(1)}" y1="${yv(pt[k]).toFixed(1)}" y2="${yv(pts[i + 1][k]).toFixed(1)}"/>` : "")).join("");
-    {
-      if (p.past.length) g.push(`<path class="area" d="${area(p.past)}"/>`);
-      g.push(`<path class="area sched" d="${area(p.future)}"/>`);
-      if (p.scope) {
-        const runs = [[]];
-        for (const pt of p.past) {
-          if (pt.s === null) runs.push([]);
-          else runs[runs.length - 1].push(pt);
-        }
-        for (const run of runs.filter((r) => r.length > 1)) g.push(`<path class="area fable" d="${area(run, "s")}"/><path class="trace fable" d="${path(run, "s")}"/>`);
-        g.push(`<path class="area fable sched" d="${area(p.future, "s")}"/><path class="level fable" d="${level(p.future, "s")}"/>${risers(p.future, "s", "riser fable")}`);
-      }
-      g.push(`<line class="base" x1="${padL}" x2="${padL + plotW}" y1="${base}" y2="${base}"/>`);
-      g.push(`${p.past.length ? `<path class="trace" d="${path(p.past)}"/>` : ""}<path class="level" d="${level(p.future)}"/>${risers(p.future)}`);
-      const ahead = p.refills.filter((r) => !r.past);
-      const gap = narrow ? 3 : 6;
-      const segs = [];
-      for (const [pts, k] of [[p.past, "v"], [p.future, "v"], ...(p.scope ? [[p.past, "s"], [p.future, "s"]] : [])]) {
-        for (let i = 1; i < pts.length; i++) if (pts[i - 1][k] !== null && pts[i][k] !== null) segs.push([x(pts[i - 1].t), yv(pts[i - 1][k]), x(pts[i].t), yv(pts[i][k])]);
-      }
-      const crossed = (from, to) => segs.filter(([x1, , x2]) => Math.max(x1, x2) >= from && Math.min(x1, x2) <= to).map(([x1, y1, x2, y2]) => {
-        if (x1 === x2) return [Math.min(y1, y2), Math.max(y1, y2)];
-        const yat = (t) => y1 + (y2 - y1) * (Math.min(Math.max(t, Math.min(x1, x2)), Math.max(x1, x2)) - x1) / (x2 - x1);
-        return [Math.min(yat(from), yat(to)), Math.max(yat(from), yat(to))];
-      });
-      const row = (from, to, ty, reach = 26) => {
-        const lines = crossed(from, to);
-        const ok = (yy) => Math.abs(yy - ty) <= reach && yy >= l.top + 13 && yy <= base - 4 && lines.every(([a, b]) => b < yy - 12 || a > yy + 4);
-        return [ty, ...lines.flatMap(([a, b]) => [b + 13, a - 5]).sort((m, n) => Math.abs(m - ty) - Math.abs(n - ty))].find(ok) ?? null;
-      };
-      const layout = (force) => {
-        const taken = [], filled = new Set(), out = [];
-        for (const [i, r] of ahead.entries()) {
-          const lx = x(r.t);
-          const full = `to ${pct(r.to)} in ${hourSpan(r.t)}`, short = `to ${pct(r.to)}`;
-          const span = (text, side) => {
-            const wide = labelWidth(text);
-            return side === "left" ? [lx - gap - wide, lx - gap] : side === "right" ? [lx + gap, lx + gap + wide] : [lx - wide / 2, lx + wide / 2];
-          };
-          const clear = (from, to, m, room) => to <= m - room || from >= m + room;
-          const fits = (text, side) => {
-            const [from, to] = span(text, side);
-            if (side === "above" && yv(r.to) - 6 < l.top + 13) return false;
-            return row(from, to, ty) !== null && from >= x(0) + (text === full ? 8 : narrow ? 2 : 4) && to <= padL + plotW && taken.every(([a, b]) => from >= b + 6 || to <= a - 6) && ahead.every((q) => x(q.t) === lx || clear(from, to, x(q.t), 4));
-          };
-          const ty = Math.min(base - 4, Math.max(l.top + 13, yv(r.to) - 6));
-          const prefer = filled.has(i) ? "right" : "left", other = prefer === "left" ? "right" : "left";
-          const tries = !i && force ? [[full, force], [short, force], [short, "above"]] : [[full, prefer], [full, other], [short, prefer], [short, other], [short, "above"]];
-          const hit = tries.find(([t, sd]) => fits(t, sd));
-          const [text, side] = hit ?? (i ? [] : [short, lx - x(0) > padL + plotW - lx && span(short, "left")[0] >= x(0) + 4 ? "left" : "right"]);
-          out.push(text ? { r, text, side } : null);
-          if (!text) continue;
-          const [from, to] = span(text, side);
-          const shift = Math.min(0, padL + plotW - to) + Math.max(0, padL - from);
-          taken.push([from + shift, to + shift]);
-          if (side !== "right") filled.add(i);
-          if (side !== "left") filled.add(i + 1);
-          out[i].tx = (side === "left" ? lx - gap : side === "right" ? lx + gap : lx) + shift;
-          out[i].ty = row(from + shift, to + shift, ty, hit ? 26 : Infinity) ?? ty;
-        }
-        return out;
-      };
-      let placed = layout();
-      if (placed.length > 1 && !placed[1]) {
-        const second = layout(placed[0].side === "left" ? "right" : "left");
-        if (second[1]) placed = second;
-      }
-      for (const lab of placed) if (lab) g.push(`<text class="strong refill" x="${lab.tx}" y="${lab.ty.toFixed(1)}" text-anchor="${{ left: "end", right: "start", above: "middle" }[lab.side]}">${lab.text}</text>`);
-      g.push(`<circle class="now" cx="${x(0)}" cy="${yv(p.now)}" r="5"/>`);
-    }
-    parts.push(`<g class="pool-${esc(p.provider)}${l.stalled ? " stalled" : ""}">${g.join("")}</g>`);
-  }
-
-  const axis = (ay) => {
-    parts.push(`<text class="strong axis" x="${x(0)}" y="${ay}" text-anchor="middle">Now</text>`);
-    let lastLabel = padL - 10;
-    for (const t of midnights) {
-      const date = at(t + 1);
-      const label = `${day(date)} ${date.getDate()}`;
-      const lx = x(t) + 5;
-      const w = label.length * 7;
-      if (lx < lastLabel || lx + w > padL + plotW || (lx < x(0) + 22 && lx + w > x(0) - 22)) continue;
-      parts.push(`<text class="axis" x="${lx}" y="${ay}">${label}</text>`);
-      lastLabel = lx + w + 8;
-    }
-  };
-  for (const l of side ? charted.slice(-1) : charted) axis(l.top + l.h + 17);
-  for (const l of lanes) parts.push(`<line class="cross" x1="0" x2="0" y1="${l.top}" y2="${l.top + l.h}" visibility="hidden"/><circle class="probe pool-${esc(l.pool.provider)}${l.stalled ? " stalled" : ""}" r="4" visibility="hidden"/>`);
-
-  const summary = `Pooled quota left over the past 7 days, and a projection of the next 7 days. ${lanes.map((l) => {
-    const refill = l.pool.size && nextRefill(l.pool);
-    return `${providerName(l.pool.provider)} has ${l.pool.size ? pctLeft(l.pool.now) : "no quota data"} left${refill ? `. Next refill ${refill}` : ""}.${l.pool.size && l.pool.scope ? ` ${pctLeft(l.pool.nowScoped)} can be ${l.pool.scope}.` : ""}`;
-  }).join(" ")}`;
-  poolGeom = { lanes, padL, plotW, width, pad, x, at, now, narrow, side, last };
-  setHtml("pool", `<div class="card pool-board"><div class="pool-chart${narrow ? " narrow" : " side"}"><svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${esc(summary)}">${parts.join("")}</svg>${lanes.map((l) => poolGutter(l, side)).join("")}${lanes.map(() => '<div class="pool-tip" hidden></div>').join("")}<div class="pool-time" hidden></div></div></div>`);
-  const heads = [...document.querySelectorAll("#pool .pool-gut")].map((el) => el.offsetHeight);
-  if (!side && !remeasured && lanes.some((l, i) => heads[i] !== poolHeads[l.pool.provider])) {
-    lanes.forEach((l, i) => { poolHeads[l.pool.provider] = heads[i]; });
-    return renderPools(d, true, focus);
-  }
+    l.empty = !p.size;
+    l.stalled = p.accounts.some((a) => a.enabled) && !p.accounts.some(isReady);
+    l.h = h;
+    l.y = y;
+    return `<div class="pool-lane pool-${esc(p.provider)}">
+      ${poolHeader(l)}${l.empty ? "" : poolPlot(l, width)}
+      <div class="pool-brief" id="brief-${esc(p.provider)}" ${openPools.has(p.provider) ? "" : "hidden"}>${poolBrief(p)}</div>
+    </div>`;
+  });
+  const charted = lanes.filter((l) => !l.empty);
+  const projected = charted.some((l) => l.pool.burn !== null);
+  const key = charted.length ? `<div class="pool-key"><span><i></i>History</span><span><i class="future"></i>${projected ? "Forecast" : "Scheduled resets"}</span><span>${weekly ? "7-day quota" : "Pooled quota"} · Burn over last ${POOL_BURN_H}h</span></div>` : "";
+  poolGeom = { lanes: charted, width, plotW, x, at, now, narrow };
+  setHtml("pool", `<div class="${narrow ? "narrow" : ""}">${rows.join("")}${key}${upcomingRefills(charted, at)}</div>`);
   refocus("pool", focus);
   if (poolPointer) drawPoolTip();
 }
@@ -1960,84 +1859,73 @@ function nearestRefill(refills, gap, limit) {
 
 function hidePoolTip() {
   poolPointer = null;
-  const chart = document.querySelector(".pool-chart");
-  if (!chart) return;
-  chart.classList.remove("probing");
-  for (const el of chart.querySelectorAll(".pool-tip, .pool-time")) el.hidden = true;
-  for (const mark of chart.querySelectorAll(".cross, .probe")) mark.setAttribute("visibility", "hidden");
-  for (const label of chart.querySelectorAll(".axis")) label.removeAttribute("visibility");
+  $("pool-status").textContent = "";
+  for (const el of $("pool").querySelectorAll(".pool-tip")) el.hidden = true;
+  for (const mark of $("pool").querySelectorAll(".cross, .probe")) mark.setAttribute("visibility", "hidden");
 }
+
+$("pool").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".pool-toggle");
+  if (!btn) return;
+  const provider = btn.getAttribute("aria-controls").slice("brief-".length);
+  if (openPools.has(provider)) openPools.delete(provider);
+  else openPools.add(provider);
+  renderPools(latest);
+});
 
 function showPoolTip(ev) {
   const chart = ev.target.closest(".pool-chart");
-  if (!chart || !poolGeom || ev.target.closest(".pool-gut")) return hidePoolTip();
-  const { lanes, padL, plotW, pad, x, now } = poolGeom;
-  const px = ev.clientX - chart.getBoundingClientRect().left - pad;
-  if (px < padL - 30) return hidePoolTip();
-  const py = ev.clientY - chart.querySelector("svg").getBoundingClientRect().top;
-  const lane = lanes.find((l) => !l.empty && py >= l.top - 20 && py <= l.top + l.h + 8);
-  if (!lane) return hidePoolTip();
-  const cx = Math.min(Math.max(px, padL), padL + plotW);
+  if (!chart || !poolGeom) return hidePoolTip();
+  const { lanes, plotW, x, now } = poolGeom;
+  const lane = lanes.find((l) => l.pool.provider === chart.dataset.provider);
+  const px = ev.clientX - chart.getBoundingClientRect().left;
+  const cx = Math.min(Math.max(px, 4), plotW + 4);
   const near = nearestRefill(lane.pool.refills, (r) => Math.abs(x(r.t) - cx), 9);
-  const t = near ? near.t : ((cx - padL) / plotW) * (POOL_BACK_H + POOL_AHEAD_H) - POOL_BACK_H;
+  const t = near ? near.t : ((cx - 4) / plotW) * (POOL_BACK_H + POOL_AHEAD_H) - POOL_BACK_H;
   poolPointer = { provider: lane.pool.provider, ms: now + t * HOUR_MS };
   drawPoolTip();
 }
 
+const forecastTime = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 function drawPoolTip() {
-  const chart = document.querySelector(".pool-chart");
-  const { lanes, padL, plotW, width, pad, x, at, now, narrow, side, last } = poolGeom;
+  const { lanes, width, x, at, now, narrow } = poolGeom;
   const hovered = lanes.find((l) => l.pool.provider === poolPointer.provider);
   const t = (poolPointer.ms - now) / HOUR_MS;
-  if (!chart || !hovered || hovered.empty || t < -POOL_BACK_H || t > POOL_AHEAD_H) return hidePoolTip();
-  chart.classList.add("probing");
+  if (!hovered || t < -POOL_BACK_H || t > POOL_AHEAD_H) return hidePoolTip();
   const near = nearestRefill(hovered.pool.refills, (r) => Math.abs(r.t - t), 1 / 60);
   const tt = near ? near.t + POOL_STEP_H : t;
+  const time = Math.abs(t) < 1 / 60 ? "Now" : forecastTime.format(at(t));
   const cx = x(t);
-  const svgTop = chart.querySelector("svg").getBoundingClientRect().top - chart.getBoundingClientRect().top;
   const left = (v) => (v === null ? "No data" : v <= POOL_EMPTY ? "None left" : `${esc(pctLeft(v))} left`);
-  const crosses = chart.querySelectorAll(".cross"), probes = chart.querySelectorAll(".probe"), tips = chart.querySelectorAll(".pool-tip");
+  const crosses = $("pool").querySelectorAll(".cross"), probes = $("pool").querySelectorAll(".probe"), tips = $("pool").querySelectorAll(".pool-tip");
   lanes.forEach((lane, i) => {
     const p = lane.pool;
-    const v = !p.size ? null : near && lane === hovered ? near.to : poolValueAt(p, tt);
+    const v = near && lane === hovered ? near.to : poolValueAt(p, tt);
     crosses[i].setAttribute("x1", cx);
     crosses[i].setAttribute("x2", cx);
-    crosses[i].setAttribute("visibility", p.size ? "visible" : "hidden");
+    crosses[i].setAttribute("visibility", "visible");
     probes[i].setAttribute("cx", cx);
     probes[i].setAttribute("cy", v === null ? 0 : lane.y(v));
     probes[i].setAttribute("visibility", v === null ? "hidden" : "visible");
     const tip = tips[i];
-    tip.hidden = !p.size;
-    if (!p.size) return;
+    tip.hidden = false;
     const scoped = p.scope ? `<div><i class="pool-fable"></i><span>Can be ${esc(p.scope)}</span><span>${left(poolValueAt(p, tt, "s"))}</span></div>` : "";
-    const why = near && lane === hovered ? `<p>${near.who.length > 2 ? `${near.who.length} accounts reset` : `${masked(near.who.join(", ") || "An account")} ${near.past || near.who.length > 1 ? "reset" : "resets"}`}, to ${pct(near.to)}</p>` : "";
+    const why = near && lane === hovered ? `<p>${near.who.length > 2 ? `${near.who.length} accounts reset` : `${masked(near.who.join(", ") || "An account")} ${near.past || near.who.length > 1 ? "reset" : "resets"}`}</p>` : "";
     tip.className = `pool-tip pool-${p.provider}${lane.stalled ? " stalled" : ""}`;
     const sv = p.scope ? poolValueAt(p, tt, "s") : null;
+    const stamp = lane === hovered ? `<time>${esc(time)}</time>` : "";
     tip.innerHTML = narrow
-      ? `<div><i></i><span>${left(v)}</span></div>${p.scope ? `<div><i class="pool-fable"></i><span>${esc(p.scope)} ${sv === null ? "no data" : esc(pctLeft(sv))}</span></div>` : ""}${why}`
-      : `<div><i></i><span>${esc(providerName(p.provider))}</span><span>${left(v)}</span></div>${scoped}${why}`;
-    const roomR = padL + plotW - cx - 12, roomL = cx - 12 - padL;
-    tip.style.maxWidth = "";
-    const right = narrow ? tip.offsetWidth <= roomR || roomR >= roomL : cx + 12 + tip.offsetWidth <= width;
-    if (narrow) tip.style.maxWidth = `${Math.min(140, right ? roomR : roomL)}px`;
+      ? `${stamp}<div><i></i><span>${left(v)}</span></div>${p.scope ? `<div><i class="pool-fable"></i><span>${esc(p.scope)} ${sv === null ? "no data" : esc(pctLeft(sv))}</span></div>` : ""}${why}`
+      : `${stamp}<div><i></i><span>${esc(providerName(p.provider))}</span><span>${left(v)}</span></div>${scoped}${why}`;
+    const roomR = width - cx - 12, roomL = cx - 12;
+    if (narrow) tip.style.maxWidth = `${Math.min(160, Math.max(roomL, roomR))}px`;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
-    tip.style.left = `${pad + (narrow ? Math.min(Math.max(padL, right ? cx + 12 : cx - tw - 12), padL + plotW - tw) : Math.max(0, right ? cx + 12 : cx - tw - 12))}px`;
-    const anchor = v === null ? lane.top + lane.h / 2 : lane.y(v);
-    tip.style.top = `${Math.max(0, Math.min(svgTop + Math.min(Math.max(lane.top - (narrow ? 0 : 4), anchor - th / 2), lane.top + lane.h - th - 6), chart.clientHeight - th))}px`;
+    const right = tw <= roomR || roomR > roomL;
+    tip.style.left = `${Math.max(0, Math.min(width - tw, right ? cx + 12 : cx - tw - 12))}px`;
+    const anchor = v === null ? lane.h / 2 : lane.y(v);
+    tip.style.top = `${Math.max(0, Math.min(anchor - th / 2, lane.h - th))}px`;
   });
-  const when = at(tt);
-  const time = chart.querySelector(".pool-time");
-  time.textContent = Math.abs(tt) < 0.6 ? "Now" : `${when.toLocaleDateString([], { weekday: "short" })} ${when.getDate()}, ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  time.hidden = false;
-  time.style.left = `${pad + Math.min(Math.max(0, cx - time.offsetWidth / 2), width - time.offsetWidth)}px`;
-  time.style.top = `${svgTop + (side ? last : hovered).top + (side ? last : hovered).h + 1}px`;
-  const pill = time.getBoundingClientRect();
-  for (const label of chart.querySelectorAll(".axis")) {
-    const box = label.getBoundingClientRect();
-    const hit = box.right > pill.left - 6 && box.left < pill.right + 6 && box.bottom > pill.top && box.top < pill.bottom;
-    if (hit) label.setAttribute("visibility", "hidden");
-    else label.removeAttribute("visibility");
-  }
 }
 
 const USAGE_REFRESH_MS = 60000;
@@ -2106,12 +1994,11 @@ function usageStarts(range) {
 }
 
 let usageInFlight = false;
-let pressing = false;
+let pressing = null;
 const usageTipOpen = () => Boolean(document.querySelector(".usage-chart .usage-tip:not([hidden])"));
 const flushUsage = () => setTimeout(() => { if (usagePending && !pressing && !usageTipOpen()) renderUsage(); }, 0);
-const endPress = () => { pressing = false; flushUsage(); };
-document.addEventListener("animationstart", (ev) => { if (ev.animationName === "sheen") for (const pulse of ev.target.getAnimations()) pulse.startTime = 0; });
-document.addEventListener("pointerdown", (ev) => { if (ev.button === 0 && ev.target.closest?.("#usage-body")) pressing = true; }, true);
+const endPress = () => { pressing = null; flushUsage(); };
+document.addEventListener("pointerdown", (ev) => { if (ev.button === 0) pressing = ev.target.closest?.("#usage-body, #request-log, #accounts")?.id; }, true);
 document.addEventListener("contextmenu", endPress, true);
 document.addEventListener("pointerup", endPress, true);
 document.addEventListener("pointercancel", endPress, true);
@@ -2151,32 +2038,30 @@ async function loadUsage(background = false) {
     if (usage) {
       if (!background) showError(e);
       usageRange = usage.range;
-      document.querySelectorAll("[data-usage-range]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.usageRange === usageRange)));
+      $("range").value = usageRange;
       $("usage-machine").value = usage.machine;
       $("usage-provider").value = usage.provider;
     } else setHtml("usage-body", `<div class="card empty"><strong>Couldn't load usage</strong>${masked(e.message)}</div>`);
   }
+  scrollToRequests();
 }
 
 const ESTIMATE_TIP = "Dollar figures apply today's public API rates to every day shown. Subscriptions bill differently.";
 
-function fillSelect(id, all, values, label = String) {
+function fillSelect(id, all, values, label = String, current = $(id).value) {
   const select = $(id);
-  const current = select.value;
   const options = [...new Set([...values, current].filter(Boolean))];
   const html = `<option value="">${esc(all)}</option>${options.map((v) => `<option value="${esc(v)}">${esc(label(v))}</option>`).join("")}`;
-  if (rendered.get(id) === html) return;
-  rendered.set(id, html);
-  select.innerHTML = html;
-  select.value = current;
+  setHtml(id, html);
+  if (select.value !== current) select.value = current;
 }
 
-const FOCUS_KEYS = ["data-focus", "data-usage-break", "data-overview-provider", "data-tip"];
+const FOCUS_KEYS = ["data-focus", "data-request", "data-account", "data-machine", "data-routing", "data-guest-id", "data-update", "data-usage-break", "data-tip"];
 
 function focusedIn(id) {
   const el = document.activeElement;
   const key = FOCUS_KEYS.find((k) => el?.hasAttribute?.(k));
-  if (!key || !$(id).contains(el) || !el.matches(":focus-visible")) return null;
+  if (!key || !$(id).contains(el) || !el.matches(":focus-visible, .disclose, [data-focus=forecast], #machine-issue")) return null;
   const selector = `[${key}="${CSS.escape(el.getAttribute(key))}"]`;
   return { selector, index: [...$(id).querySelectorAll(selector)].indexOf(el), tip: !$("tip").hidden };
 }
@@ -2275,7 +2160,15 @@ function usageChart(u, width) {
       const v = s.series[p][i];
       if (!v) continue;
       const top = y(below + v), tall = Math.max(1, y(below) - top - (below ? 1 : 0));
-      parts.push(`<rect class="bar${i === n - 1 ? " part" : ""} series-${esc(p)}" x="${(x(i) - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${tall.toFixed(1)}"/>`);
+      if (i < n - 1 && barW >= 12 && tall >= 10) {
+        const cols = Math.floor(barW / 6);
+        const step = (tall - 4) / Math.round((tall - 4) / 6);
+        const path = Array.from({ length: cols }, (_, j) =>
+          `M${(x(i) + (j - (cols - 1) / 2) * 6).toFixed(1)} ${(top + 2).toFixed(1)}v${(tall - 3.9).toFixed(2)}`).join("");
+        parts.push(`<path class="dotted series-${esc(p)}" stroke-dasharray="0 ${step}" d="${path}"/>`);
+      } else {
+        parts.push(`<rect class="bar${i === n - 1 ? " part" : ""} series-${esc(p)}" x="${(x(i) - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${tall.toFixed(1)}"/>`);
+      }
       below += v;
     }
   });
@@ -2421,11 +2314,21 @@ function renderUsage() {
   fillSelect("usage-machine", "All machines", u.machines);
   fillSelect("usage-provider", "All providers", u.providers, providerName);
   const t = u.total;
-  $("usage-sub").textContent = t.requests ? `${t.requests.toLocaleString()} ${t.requests === 1 ? "request" : "requests"}` : "";
+  const period = u.hourly ? "24 hours" : `${USAGE_DAYS[u.range]} days`;
+  $("usage-sub").textContent = [u.machine && mask(u.machine), u.provider && providerName(u.provider), `${t.requests.toLocaleString()} ${t.requests === 1 ? "request" : "requests"} in the last ${period}`].filter(Boolean).join(" · ");
   if (!t.requests) {
     usageGeom = null;
     const filtered = u.machine || u.provider;
     return setHtml("usage-body", `<div class="card empty"><strong>No requests ${filtered ? "match these filters" : "in this range"}</strong>${filtered ? "Other machines or providers may have usage in this range." : "conflux records each request the hub serves, and keeps at least 90 days."}</div>`);
+  }
+  if ($("usage-controls").hidden) {
+    usageGeom = null;
+    return setHtml("usage-body", `<div class="card" id="usage-summary">
+      ${stat("Tokens", esc(amount(t.tokens)), "")}
+      ${stat("API estimate", moneyOf(t), "")}
+      ${stat("Sessions", t.sessions.toLocaleString(), "")}
+      ${usageNotes(u)}
+    </div>`);
   }
   const total = metricOf(t);
   const providers = [...u.by_provider].sort((a, b) => (metricOf(b) ?? -1) - (metricOf(a) ?? -1));
@@ -2462,21 +2365,18 @@ function renderUsage() {
 
 function setConnection(ok, message, refused = false) {
   $("top-dot").className = `dot ${ok ? "on" : "down"}`;
-  $("fleet").classList.toggle("stale", !ok);
   const detail = message ? message[0].toUpperCase() + message.slice(1) : "";
   $("connection").hidden = ok || !latest;
   $("unavailable").hidden = ok || Boolean(latest);
   $("down-title").textContent = titleCase(currentView());
   setHtml("unavailable-title", refused ? masked(detail) : "Can't reach the hub");
   $("unavailable-detail").textContent = refused ? "This page fills in once you're approved." : "Retrying every few seconds.";
-  if (!latest) $("hub-line").textContent = ok ? "" : "Waiting for the hub";
   setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">Can't reach the hub</div><div class="alert-detail">${masked(detail)}. Showing the last data received, retrying every few seconds.</div></div></div>`);
 }
 
 function currentView() {
-  const hash = location.hash.slice(1);
-  const views = core?.guest ? ["overview", "machines"] : VIEWS;
-  return views.includes(hash) ? hash : "overview";
+  if (location.hash === "#machines") return "machines";
+  return core && !core.guest && ["#activity", "#usage", "#requests"].includes(location.hash) ? "activity" : "overview";
 }
 
 function render(d) {
@@ -2490,8 +2390,6 @@ function render(d) {
   latest = d;
   document.body.classList.add("loaded");
   document.body.classList.toggle("guest", d.guest);
-  $("hub-line").textContent = `v${d.hub.version}`;
-  setHtml("top-line", masked(d.hub.name));
   page.classList.toggle("first-run", !d.accounts.length);
   renderAlerts(d);
   renderPools(d);
@@ -2515,8 +2413,8 @@ function mergeRequests(answer) {
 }
 
 function sectionUrl(view) {
-  if (view !== "requests" || !requestCursor) return SECTIONS[view];
-  return `${SECTIONS.requests}?${qs({ after: requestCursor })}`;
+  if (view !== "activity" || !requestCursor) return SECTIONS[view];
+  return `${SECTIONS.activity}?${qs({ after: requestCursor })}`;
 }
 
 const withSections = () => Object.assign({ ...core }, ...Object.values(sections).map((s) => s.data));
@@ -2528,11 +2426,10 @@ function fetchSection(view) {
   kept.busy = true;
   kept.startedAt = performance.now();
   kept.last = unlessSeen(sectionUrl(view)).then((answer) => {
-    if (view === "requests") requestsCheckedAt = performance.now();
     kept.dueAt = performance.now() + SECTION_EVERY_MS[view];
     if (answer === kept.answer) return;
     kept.answer = answer;
-    kept.data = view === "requests" ? mergeRequests(answer) : answer;
+    kept.data = view === "activity" ? mergeRequests(answer) : answer;
     if (core && currentView() === view && !document.hidden) render(withSections());
   }).finally(() => { kept.busy = false; });
   return kept.last;
@@ -2540,13 +2437,13 @@ function fetchSection(view) {
 
 function warm(view) {
   if (!core || document.hidden || (core.guest && view !== "overview")) return;
-  if (view === "usage" && usageLoadedAt === -Infinity) loadUsage();
+  if (view === "activity" && usageLoadedAt === -Infinity) loadUsage();
   if (SECTIONS[view] && !sections[view]) fetchSection(view).catch(() => {});
 }
 
 async function load() {
   if (document.hidden) return;
-  const onUsage = !$("view-usage").hidden;
+  const onUsage = currentView() === "activity";
   const began = performance.now();
   const asked = currentView();
   const early = core && sectionDue(asked) ? fetchSection(asked) : null;
@@ -2609,7 +2506,7 @@ function refresh() {
   return pass.done;
 }
 
-const topLayer = () => ($("modal").open ? $("modal") : document.body);
+const topLayer = () => $("modal").open ? $("modal") : document.body;
 
 function placeToast() {
   const host = topLayer();
@@ -2629,28 +2526,69 @@ function toast(message, bad = false, busy = false) {
 const showError = (e) => toast(e.message, true);
 const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v)).toString();
 
+function showReport(open) {
+  $("usage-controls").hidden = !open;
+  $("report").setAttribute("aria-expanded", String(open));
+  $("report").textContent = open ? "Close report" : "View report";
+  hideUsageTip();
+  renderUsage();
+}
+
 function showView() {
   const name = currentView();
-  for (const view of VIEWS) {
-    $(`view-${view}`).hidden = view !== name;
-  }
+  requestsLink = name === "activity" && location.hash === "#requests";
+  $("view-overview").hidden = name !== "overview";
+  $("view-machines").hidden = name !== "machines";
+  $("view-requests").hidden = $("view-usage").hidden = name !== "activity";
   document.querySelectorAll(".nav a").forEach((a) => {
     if (a.dataset.view === name) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
   closeMenu();
   hidePoolTip();
-  window.scrollTo(0, 0);
+  viewport.scrollTo(0, 0);
   $("request-log").parentElement.scrollTop = 0;
   requestHold = null;
-  const redraw = (id, draw) => $(id).childElementCount ? requestAnimationFrame(() => setTimeout(draw)) : draw();
-  if (name === "overview" && latest) { redraw("pool", () => renderPools(latest)); fitLedger(); }
-  if (name === "requests" && latest) redraw("request-log", () => renderRequestsView(latest, false));
-  if (name === "usage" && latest) {
-    renderUsage();
-    if (!usage && !usageInFlight) loadUsage();
+  $("tip").hidden = true;
+  if (!latest || name === "machines") return;
+  if (name === "overview") {
+    renderPools(latest);
+    fitLedger();
+    return;
   }
+  showReport(location.hash === "#usage" || (location.hash !== "#requests" && !$("usage-controls").hidden));
+  if (!usage && !usageInFlight) loadUsage();
+  renderRequestsView(latest, false);
 }
+
+$("machine-status").onclick = () => {
+  const highlight = () => {
+    const row = $("machine-issue");
+    if (!row) return viewport.scrollTo(0, 0);
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
+  };
+  if (currentView() === "machines") return highlight();
+  window.addEventListener("hashchange", highlight, { once: true });
+  location.hash = "machines";
+};
+
+$("add-machine").onclick = () => {
+  const setup = $("machine-setup");
+  setup.hidden = !setup.hidden;
+  $("add-machine").setAttribute("aria-expanded", String(!setup.hidden));
+};
+
+$("report").onclick = () => showReport($("usage-controls").hidden);
+$("range").onchange = () => {
+  usageRange = $("range").value;
+  loadUsage();
+};
+$("overview-filter").onchange = () => {
+  overviewProvider = $("overview-filter").value || "all";
+  renderPools(latest);
+  renderAccounts(latest);
+};
 
 function openModal(html) {
   $("modal-body").innerHTML = html;
@@ -2772,7 +2710,7 @@ function confirmMakeHub(name) {
   const m = latest.machines.find((x) => x.hostname === name && !x.guest);
   if (!m) return;
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. If it leaves home or changes its IP address, your other machines lose the hub.</p>` : "";
-  openModal(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the Usage page on ${esc(name)} shows only what it has served as hub.</p>${battery}<div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-make-hub">${m.has_battery ? "Make hub anyway" : "Make hub"}</button></div>`);
+  openModal(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the usage report on ${esc(name)} shows only what it has served as hub.</p>${battery}<div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-make-hub">${m.has_battery ? "Make hub anyway" : "Make hub"}</button></div>`);
   $("confirm-make-hub").onclick = async (ev) => {
     ev.currentTarget.disabled = true;
     try {
@@ -2814,8 +2752,10 @@ function openMenu(button) {
   menu.innerHTML = adding !== undefined ? addMenu() : guestId !== undefined ? guestMenu(target) : machine === undefined ? accountMenu(target) : machineMenu(target);
   menu.hidden = false;
   const rect = button.getBoundingClientRect();
-  const start = rect.right - menu.offsetWidth < rect.left && rect.left < window.innerWidth / 2 ? rect.left : rect.right - menu.offsetWidth;
-  const left = Math.max(8, Math.min(start, window.innerWidth - menu.offsetWidth - 8));
+  const width = viewport.clientWidth;
+  menu.style.maxWidth = `${width - 16}px`;
+  const start = rect.right - menu.offsetWidth < rect.left && rect.left < width / 2 ? rect.left : rect.right - menu.offsetWidth;
+  const left = Math.max(8, Math.min(start, width - menu.offsetWidth - 8));
   const below = rect.bottom + 4 + menu.offsetHeight < window.innerHeight;
   menu.style.left = `${left}px`;
   menu.style.top = `${below ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
@@ -2958,11 +2898,12 @@ async function setRouting(button) {
   const machine = button.dataset.routing;
   const on = button.dataset.on === "true";
   closeMenu();
+  button.disabled = true;
   try {
     await api("PATCH", `/conflux/api/machines/${encodeURIComponent(machine)}`, { routing: on });
     await refresh();
     toast(on ? `New sessions on ${machine} go through conflux` : `New sessions on ${machine} use its own logins`);
-  } catch (e) { showError(e); }
+  } catch (e) { showError(e); } finally { button.disabled = false; }
 }
 
 async function decideGuest(button) {
@@ -3045,12 +2986,46 @@ $("usage-body").addEventListener("pointerleave", (ev) => { if (ev.pointerType !=
 $("usage-body").addEventListener("pointercancel", hideUsageTip);
 $("usage-machine").onchange = () => loadUsage();
 $("usage-provider").onchange = () => loadUsage();
-$("pool").addEventListener("pointermove", showPoolTip);
+$("pool").addEventListener("keydown", (ev) => {
+  if (!ev.target.matches('[data-focus="forecast"]') || !poolGeom) return;
+  if (ev.key === "Escape") return hidePoolTip();
+  const { lanes, now } = poolGeom;
+  const current = poolPointer?.provider ?? ev.target.closest(".pool-chart").dataset.provider;
+  let index = lanes.findIndex((l) => l.pool.provider === current);
+  if (index < 0) return;
+  let hour = Math.round(((poolPointer?.ms ?? now) - now) / HOUR_MS);
+  switch (ev.key) {
+    case "ArrowLeft": hour--; break;
+    case "ArrowRight": hour++; break;
+    case "Home": hour = -POOL_BACK_H; break;
+    case "End": hour = POOL_AHEAD_H; break;
+    case "ArrowUp": index = Math.max(0, index - 1); break;
+    case "ArrowDown": index = Math.min(lanes.length - 1, index + 1); break;
+    default: return;
+  }
+  ev.preventDefault();
+  const provider = lanes[index].pool.provider;
+  poolPointer = { provider, ms: now + Math.max(-POOL_BACK_H, Math.min(POOL_AHEAD_H, hour)) * HOUR_MS };
+  $("pool").querySelectorAll('[data-focus="forecast"]')[index]?.focus({ preventScroll: true });
+  drawPoolTip();
+  const tip = $("pool").querySelectorAll(".pool-tip")[index];
+  const fields = [...tip.querySelectorAll("span, p")].map((el) => el.textContent);
+  if (poolGeom.narrow) fields.unshift(providerName(provider));
+  $("pool-status").textContent = [tip.querySelector("time").textContent, ...fields].join(", ");
+  tip.scrollIntoView({ block: "nearest" });
+});
+$("pool").addEventListener("focusin", (ev) => {
+  const chart = ev.target.closest(".pool-chart");
+  if (poolPointer && chart?.dataset.provider !== poolPointer.provider) hidePoolTip();
+});
+$("pool").addEventListener("focusout", () => requestAnimationFrame(() => {
+  if (!$("pool").contains(document.activeElement)) hidePoolTip();
+}));
+$("pool").addEventListener("pointermove", (ev) => { if (ev.buttons === 1) showPoolTip(ev); });
 $("pool").addEventListener("pointerdown", showPoolTip);
-$("pool").addEventListener("pointerleave", (ev) => { if (ev.pointerType !== "touch") hidePoolTip(); });
 $("pool").addEventListener("pointercancel", hidePoolTip);
 document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".pool-chart")) hidePoolTip(); });
-window.addEventListener("scroll", () => {
+viewport.addEventListener("scroll", () => {
   closeMenu();
   const rect = tipFor?.getBoundingClientRect();
   const onScreen = rect && rect.bottom > 0 && rect.top < window.innerHeight;
@@ -3073,7 +3048,20 @@ $("menu").addEventListener("keydown", (ev) => {
 });
 
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") $("tip").hidden = true;
+  if (!ev.defaultPrevented && !ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.target === document.body || ev.target.closest("header"))) {
+    const page = viewport.clientHeight * 0.9;
+    const step = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page, Home: -viewport.scrollHeight, End: viewport.scrollHeight };
+    if (!ev.target.closest("button")) step[" "] = ev.shiftKey ? -page : page;
+    if (Object.hasOwn(step, ev.key)) {
+      ev.preventDefault();
+      viewport.scrollBy(0, step[ev.key]);
+      return;
+    }
+  }
+  if (ev.key === "Escape") {
+    $("tip").hidden = true;
+    if (menuAnchor) ev.preventDefault();
+  }
   if (!menuAnchor || !(ev.key === "Escape" || ev.key === "Tab" && !$("expiries").inert)) return;
   const anchor = currentAnchor();
   closeMenu();
@@ -3117,6 +3105,16 @@ document.addEventListener("click", (ev) => {
   const copy = ev.target.closest("[data-copy], [data-copy-text]");
   if (copy) return copyText(copy.dataset.copyText ?? $(copy.dataset.copy).textContent).then(() => toast("Copied"), showError);
   if (ev.target.closest("[data-close]")) return closeModal();
+  const request = ev.target.closest("#request-log tr[data-id]");
+  if (request) {
+    openRequest = openRequest === request.dataset.id ? null : request.dataset.id;
+    return renderRequestsView(latest);
+  }
+  const account = ev.target.closest("[data-account]");
+  if (account) {
+    openAccount = openAccount === account.dataset.account ? null : account.dataset.account;
+    return renderAccounts(latest);
+  }
   const filter = ev.target.closest("[data-filter]");
   if (filter) {
     if (filter.dataset.filter === requestFilter) return;
@@ -3125,22 +3123,11 @@ document.addEventListener("click", (ev) => {
     $("request-log").parentElement.scrollTop = 0;
     return latest && renderRequestsView(latest, false);
   }
-  const range = ev.target.closest("[data-usage-range]");
-  if (range) {
-    usageRange = range.dataset.usageRange;
-    document.querySelectorAll("[data-usage-range]").forEach((b) => b.setAttribute("aria-pressed", String(b === range)));
-    return loadUsage();
-  }
   const metric = ev.target.closest("[data-usage-metric]");
   if (metric) {
     usageMetric = metric.dataset.usageMetric;
     document.querySelectorAll("[data-usage-metric]").forEach((b) => b.setAttribute("aria-pressed", String(b === metric)));
     return renderUsage();
-  }
-  const overview = ev.target.closest("[data-overview-provider]");
-  if (overview) {
-    overviewProvider = overview.dataset.overviewProvider;
-    return latest && (renderPools(latest), renderAccounts(latest));
   }
   const breakdown = ev.target.closest("[data-usage-break]");
   if (breakdown) { usageBreakdown = breakdown.dataset.usageBreak; return renderUsage(); }
@@ -3180,14 +3167,11 @@ async function poll() {
     await refresh();
   } finally {
     clearTimeout(pollTimer);
-    if (!document.hidden) pollTimer = setTimeout(poll, currentView() === "requests" ? REQUESTS_POLL_MS : POLL_MS);
+    if (!document.hidden) pollTimer = setTimeout(poll, currentView() === "activity" ? REQUESTS_POLL_MS : POLL_MS);
   }
 }
 
-document.addEventListener("visibilitychange", () => {
-  scramble();
-  poll();
-});
+document.addEventListener("visibilitychange", poll);
 showView();
 poll();
 </script>

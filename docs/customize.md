@@ -9,11 +9,13 @@ The hub serves the dashboard, so you change it by putting files on the hub. Two 
 
 The hub reads both files on every page load. Save a file and reload the page. There is no restart.
 
-The easiest way to start is the "Customize this dashboard" panel on the Machines page. Its button copies a prompt with your hub's name filled in. Paste it into Claude Code, Codex, or another coding agent, then tell it what you want.
+Open Machines and expand "Customize this dashboard". Click the button to copy a prompt with your hub's name filled in. Paste it into Claude Code, Codex, or another coding agent, then tell it what you want.
 
 ## What the built-in page offers
 
-Read the built-in page at `http://<hub>:8317/?default`. Its `:root` block sets the colors as CSS variables, such as `--bg`, `--fg`, `--accent`, and one per provider, like `--claude`. A second block sets the dark mode values. Cards fade from a lighter top into `--surface` through `--card-bg`, with a top highlight from `--card-edge` and a border from `--card-line`. A theme that changes `--surface` should set `--card-bg` and `--card-edge` too. `--r-card` sets the corner radius of cards, and `--r-ctl` sets it for buttons, tabs, inputs, and alerts. Browsers that support `corner-shape: squircle` draw squircle corners and get larger values from an `@supports` block. To get circular corners there, also set `corner-shape: round` on the elements that block lists, such as `.card` and `.btn`. Overriding these variables is the safest change, because it keeps working as the page changes. Each page lives in a `<section>` with an ID, such as `view-overview` or `view-machines`.
+Read the built-in page at `http://<hub>:8317/?default`. Its `:root` block sets the colors as CSS variables, such as `--bg`, `--fg`, `--accent`, and one per provider, like `--claude`. A second block sets the dark mode values. Cards use `--card-bg` for the background and `--card-line` for the border. `--r-card` sets the corner radius of cards and `--r-ctl` sets it for controls. Overriding these variables is the safest way to change the look of the page.
+
+For layout changes, Overview uses `#view-overview`, Activity groups `#view-usage` and `#view-requests`, and Machines uses `#view-machines`.
 
 A page of your own can read the same JSON the built-in page polls:
 
@@ -22,7 +24,7 @@ A page of your own can read the same JSON the built-in page polls:
 | `GET /conflux/api/dashboard` | The hub, accounts with their quota, and machines. |
 | `GET /conflux/api/dashboard/history` | Recent quota readings for each account. |
 | `GET /conflux/api/dashboard/requests` | The latest requests. Owner only. |
-| `GET /conflux/api/usage` | Usage and cost over time, for the Usage page. Owner only. |
+| `GET /conflux/api/usage` | Usage and cost over time, for the Activity tab. Owner only. |
 
 conflux does not promise a stable layout, class names, or JSON. Any release can change them. When an update breaks your page, have your agent compare it with `/?default` again. A `dashboard.css` that only sets the variables rarely breaks. A full `dashboard.html` breaks more often.
 
