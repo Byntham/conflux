@@ -241,6 +241,26 @@ async fn claude_starts_the_next_window_after_a_reset() {
     assert!(h.app.router.blocked_account_wide(&id), "a plan limit cools the account");
     assert_eq!(tick(&h, "at-a").await, 0, "and stops the pings");
 
+    h.app.router.clear(&id);
+    let mut state = State::default();
+    seen(
+        &h,
+        &id,
+        Provider::Claude,
+        claude_limits(Some((0.3, -Duration::seconds(10))), 0.3),
+    );
+    assert_eq!(ticks(&h, "at-a", &mut state, 1).await, 0);
+    let lapsed =
+        json!({"seven_day": {"utilization": 30.0, "resets_at": (Utc::now() + Duration::days(3)).to_rfc3339()}});
+    h.reply("at-a", Reply::Json(200, vec![], lapsed.to_string()));
+    h.app.usage.poll(&h.app.store.get(&id).unwrap()).await.unwrap();
+    h.reply("at-a", answered(vec![]));
+    assert_eq!(
+        ticks(&h, "at-a", &mut state, 1).await,
+        1,
+        "a window that vanishes after its reset is idle"
+    );
+
     let weekly_only = h.add(Provider::Claude, "b").await;
     assert_eq!(turn_on(&h, &weekly_only).await.status(), 200);
     seen(&h, &weekly_only, Provider::Claude, claude_limits(None, 0.3));

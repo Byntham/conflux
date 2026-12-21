@@ -47,6 +47,7 @@ struct Tries {
     model: Option<String>,
     refused: HashSet<String>,
     waiting_for_model: bool,
+    last_reset: Option<DateTime<Utc>>,
 }
 
 impl Tries {
@@ -83,10 +84,13 @@ pub async fn check(app: &App, state: &mut State) {
         let now = Utc::now();
         let tries = state.0.entry(e.id.clone()).or_default();
         let snap = app.usage.get(&e.id);
-        if five_hour(&snap).is_some_and(|w| w.used_pct > 0.0 && w.resets_at.is_some_and(|r| r > now)) {
-            tries.failures = 0;
+        if let Some(w) = five_hour(&snap) {
+            if w.used_pct > 0.0 && w.resets_at.is_some_and(|r| r > now) {
+                tries.failures = 0;
+            }
+            tries.last_reset = w.resets_at.or(tries.last_reset);
         }
-        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, &snap, now) {
+        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, &snap, tries.last_reset, now) {
             continue;
         }
         if rows.is_none() {
@@ -98,14 +102,17 @@ pub async fn check(app: &App, state: &mut State) {
                 tries.back_off(now);
             } else {
                 if !std::mem::replace(&mut tries.waiting_for_model, true) {
-                    tracing::info!(account = %e.id, "keep-rolling waits until conflux serves a request on this provider");
+                    tracing::info!(
+                        account = %e.id,
+                        "keep-rolling has no model to use: none served in the past week, or all are cooling down"
+                    );
                 }
                 tries.not_before = Some(now + RETRY_AFTER);
             }
             continue;
         };
         tries.waiting_for_model = false;
-        if !idle(app, &e, &app.usage.get(&e.id), Utc::now()) {
+        if !idle(app, &e, &app.usage.get(&e.id), tries.last_reset, Utc::now()) {
             continue;
         }
         match start_window(app, &e, &model).await {
@@ -114,6 +121,7 @@ pub async fn check(app: &App, state: &mut State) {
                 let reset = five_hour(&app.usage.get(&e.id)).and_then(|w| w.resets_at);
                 tries.not_before = Some(reset.filter(|r| *r > now).unwrap_or(now + FIVE_HOURS));
                 tries.failures = 0;
+                tries.refused.clear();
                 tries.model = Some(model);
             }
             Err(err) if err.is::<Refused>() => {
@@ -136,7 +144,13 @@ fn five_hour(snap: &Snapshot) -> Option<&Window> {
         .find(|w| w.duration_secs == Some(FIVE_HOURS.num_seconds()))
 }
 
-fn idle(app: &App, e: &Arc<AccountEntry>, snap: &Snapshot, now: DateTime<Utc>) -> bool {
+fn idle(
+    app: &App,
+    e: &Arc<AccountEntry>,
+    snap: &Snapshot,
+    last_reset: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
     let settings = e.settings();
     if !supported(e.provider)
         || !settings.keep_rolling
@@ -165,7 +179,7 @@ fn idle(app: &App, e: &Arc<AccountEntry>, snap: &Snapshot, now: DateTime<Utc>) -
                 || (*used_pct == 0.0 && polled.is_some_and(|seen| *reset - seen >= FIVE_HOURS - FLOATING_SLACK))
         }
         Some(w) => w.used_pct == 0.0,
-        None => false,
+        None => last_reset.is_some_and(|reset| now > reset),
     }
 }
 
@@ -315,7 +329,7 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
     }
     let failure = format!("{name} answered with HTTP {status}: {}", snippet(&body));
     match status {
-        StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+        StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND => {
             return Err(Refused(failure).into());
         }
         s if !s.is_success() => anyhow::bail!(failure),
