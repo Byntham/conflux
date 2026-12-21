@@ -164,11 +164,7 @@ async fn claude_starts_the_next_window_after_a_reset() {
     idle();
     h.reply("at-a", answered(vec![]));
     let mut state = State::default();
-    assert_eq!(ticks(&h, "at-a", &mut state, 2).await, 1);
-    assert!(
-        !waits_at_most(&state, &id, 299),
-        "a success with no reported reset holds off five hours"
-    );
+    assert_eq!(ticks(&h, "at-a", &mut state, 2).await, 1, "a success holds off");
     idle();
     h.reply("at-a", answered(claude_limits(Some((0.01, Duration::hours(4))), 0.3)));
     let mut state = State::default();
@@ -177,6 +173,14 @@ async fn claude_starts_the_next_window_after_a_reset() {
         state.next_try(&id),
         Some(five_hour_reset(&h, &id)),
         "or until the reported reset"
+    );
+    idle();
+    h.reply("at-a", answered(claude_limits(reset_a_minute_ago, 0.3)));
+    let mut state = State::default();
+    check(&h.app, &mut state).await;
+    assert!(
+        waits_at_most(&state, &id, 15),
+        "a ping that landed before the reset tries again soon"
     );
 
     idle();
@@ -264,7 +268,14 @@ async fn claude_starts_the_next_window_after_a_reset() {
     let weekly_only = h.add(Provider::Claude, "b").await;
     assert_eq!(turn_on(&h, &weekly_only).await.status(), 200);
     seen(&h, &weekly_only, Provider::Claude, claude_limits(None, 0.3));
-    assert_eq!(tick(&h, "at-b").await, 0, "a plan without a five-hour window");
+    h.reply("at-b", answered(claude_limits(None, 0.3)));
+    let mut state = State::default();
+    assert_eq!(
+        ticks(&h, "at-b", &mut state, 2).await,
+        1,
+        "a plan without a five-hour window gets one check"
+    );
+    assert!(!waits_at_most(&state, &weekly_only, 299));
 }
 
 #[tokio::test]
@@ -305,7 +316,10 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
     served(&h, Provider::Codex, "codex-other", "gpt-6.3-astra");
     served(&h, Provider::Codex, &codex, "gpt-6.1-sol");
     let refused = json!({"error": {"type": "invalid_request_error", "message": "model not supported"}});
-    h.reply("at-c", Reply::Json(400, vec![], refused.to_string()));
+    h.reply(
+        "at-c",
+        Reply::Json(400, codex_limits(0, Duration::hours(5)), refused.to_string()),
+    );
     let mut state = State::default();
     assert_eq!(ticks(&h, "at-c", &mut state, 1).await, 1);
     assert_eq!(

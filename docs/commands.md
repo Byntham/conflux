@@ -88,7 +88,7 @@ You can still use a reset manually. This setting never turns on prepaid credits.
 
 ### `conflux keep-rolling <account> on|off`
 
-Claude, Codex and Muse plans can have a five-hour window that starts with the first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep rolling the 5-hour window** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset. Your next reset then comes sooner. It's off by default, and it does nothing on a plan without a five-hour window.
+Claude, Codex and Muse plans can have a five-hour window that starts with the first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep rolling the 5-hour window** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset. Your next reset then comes sooner. It's off by default. On a plan without a five-hour window, the hub sends one request after it starts to check, then does nothing.
 
 The hub sends the smallest request it can: one token from Claude Haiku, or a one-word answer from Codex at low effort or from Muse. For Codex and Muse it uses the model that account last used through conflux in the past week, or another account's, so an account waits until conflux has served that provider.
 

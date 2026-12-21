@@ -48,7 +48,14 @@ struct Tries {
     refused: HashSet<String>,
     waiting_for_model: bool,
     last_reset: Option<DateTime<Utc>>,
+    probed: bool,
     entry: Weak<AccountEntry>,
+}
+
+impl Tries {
+    fn lapsed(&self, now: DateTime<Utc>) -> bool {
+        self.last_reset.is_some_and(|reset| now > reset) || !self.probed
+    }
 }
 
 impl Tries {
@@ -99,7 +106,7 @@ pub async fn check(app: &App, state: &mut State) {
             }
             tries.last_reset = w.resets_at.or(tries.last_reset);
         }
-        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, &snap, tries.last_reset, now) {
+        if tries.not_before.is_some_and(|t| now < t) || !idle(app, &e, &snap, tries.lapsed(now), now) {
             continue;
         }
         if rows.is_none() {
@@ -125,7 +132,7 @@ pub async fn check(app: &App, state: &mut State) {
             continue;
         };
         tries.waiting_for_model = false;
-        if !idle(app, &e, &app.usage.get(&e.id), tries.last_reset, Utc::now()) {
+        if !idle(app, &e, &app.usage.get(&e.id), tries.lapsed(Utc::now()), Utc::now()) {
             continue;
         }
         match start_window(app, &e, &model).await {
@@ -135,7 +142,12 @@ pub async fn check(app: &App, state: &mut State) {
                 if reset.is_none() {
                     tries.last_reset = None;
                 }
-                tries.not_before = Some(reset.filter(|r| *r > now).unwrap_or(now + FIVE_HOURS));
+                tries.probed = true;
+                tries.not_before = Some(match reset {
+                    Some(reset) if reset > now => reset,
+                    Some(_) => now + RETRY_AFTER,
+                    None => now + FIVE_HOURS,
+                });
                 tries.failures = 0;
                 tries.refused.clear();
                 tries.model = Some(model);
@@ -160,13 +172,7 @@ fn five_hour(snap: &Snapshot) -> Option<&Window> {
         .find(|w| w.duration_secs == Some(FIVE_HOURS.num_seconds()))
 }
 
-fn idle(
-    app: &App,
-    e: &Arc<AccountEntry>,
-    snap: &Snapshot,
-    last_reset: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> bool {
+fn idle(app: &App, e: &Arc<AccountEntry>, snap: &Snapshot, lapsed: bool, now: DateTime<Utc>) -> bool {
     let settings = e.settings();
     if !supported(e.provider)
         || !settings.keep_rolling
@@ -195,7 +201,7 @@ fn idle(
                 || (*used_pct == 0.0 && polled.is_some_and(|seen| *reset - seen >= FIVE_HOURS - FLOATING_SLACK))
         }
         Some(w) => w.used_pct == 0.0,
-        None => last_reset.is_some_and(|reset| now > reset),
+        None => lapsed,
     }
 }
 
@@ -318,8 +324,10 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
         }
         break resp;
     };
-    app.usage.observe_headers(&e.id, e.provider, resp.headers());
     let status = resp.status();
+    if !matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND) {
+        app.usage.observe_headers(&e.id, e.provider, resp.headers());
+    }
     let headers = resp.headers().clone();
     let mut bytes = Vec::new();
     let mut stream = resp.bytes_stream();
