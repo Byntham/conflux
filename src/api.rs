@@ -133,7 +133,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         allow_overage: usage.allows_overage(e.provider, &s),
         credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
         auto_reset: (e.provider == Provider::Codex).then_some(s.auto_reset),
-        keep_rolling: (e.provider == Provider::Claude).then_some(s.keep_rolling),
+        keep_rolling: crate::keeprolling::supported(e.provider).then_some(s.keep_rolling),
         needs_login: e.needs_login(),
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
@@ -519,10 +519,10 @@ pub async fn update_account(
             "only Codex accounts have banked resets".into(),
         ));
     }
-    if patch.keep_rolling.is_some() && e.provider != Provider::Claude {
+    if patch.keep_rolling.is_some() && !crate::keeprolling::supported(e.provider) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "only Claude accounts can keep their five-hour window rolling".into(),
+            "only Claude, Codex and Muse accounts have a five-hour window".into(),
         ));
     }
     let settings = e.update_settings(|s| {

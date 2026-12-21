@@ -75,10 +75,11 @@ pub enum Command {
         setting: OnOff,
     },
     #[command(
-        about = "Start a Claude account's next five-hour window as soon as it resets (off by default)",
-        long_about = "Start a Claude account's next five-hour window as soon as it resets (off by default).\n\n\
+        about = "Start an account's next five-hour window as soon as it resets (off by default)",
+        long_about = "Start a Claude, Codex or Muse account's next five-hour window as soon as it resets \
+                      (off by default).\n\n\
                       When the window resets and nothing has used the account since, the hub sends a \
-                      one-token request, so the next reset comes five hours later instead of five hours \
+                      tiny request, so the next reset comes five hours later instead of five hours \
                       after your next request."
     )]
     KeepRolling {

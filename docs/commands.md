@@ -88,9 +88,11 @@ You can still use a reset manually. This setting never turns on prepaid credits.
 
 ### `conflux keep-rolling <account> on|off`
 
-A Claude account's five-hour window starts with its first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep the 5-hour window rolling** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset, with a one-token Haiku request. Your next reset then comes sooner.
+Claude, Codex and Muse accounts have a five-hour window that starts with the first request and resets five hours later. If nothing uses the account after a reset, the next window waits for your next request. Turn on **Keep rolling the 5-hour window** in the account menu or run `conflux keep-rolling <account> on`, and the hub starts the next window itself, about a minute after each reset. Your next reset then comes sooner.
 
-It's off by default and only for Claude accounts. The hub skips the account while it is disabled, needs a login, is cooling down, is at its weekly limit or is using extra usage, so the request never spends credits. A failed request is retried after 15 minutes. The hub needs to be running for this to work.
+The hub sends the smallest request it can: one token from Claude Haiku, or a one-word answer at low effort from the Codex or Muse model you used last through conflux. A Codex or Muse account waits until it has served a request through conflux, so the hub knows a model it accepts. It's off by default.
+
+The hub skips the account while it is disabled, needs a login, is cooling down, is at a weekly limit or is using extra usage, and it acts only on usage checked in the last 30 minutes, so the request should never spend credits. A failed request is retried after 15 minutes. The hub needs to be running for this to work.
 
 ### `conflux disable <account>`, `conflux enable <account>`
 
