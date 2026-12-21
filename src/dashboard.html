@@ -83,7 +83,7 @@
   h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 750; letter-spacing: -.005em; }
   .page-sub { overflow-wrap: anywhere; margin-top: 1px; color: var(--muted); font-size: 13.5px; }
   .section { margin-top: 26px; }
-  .ledger + .section-note { margin-top: 10px; font-size: 12.5px; }
+  #quota-key { margin-right: auto; }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .section-note { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 13.5px; color: var(--muted); }
   .key { display: inline-flex; align-items: center; gap: 6px; }
@@ -266,6 +266,7 @@
   .log th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px var(--line); }
   .log tbody tr:first-child td { border-top: 0; }
   #request-log { table-layout: fixed; }
+  #request-log tr[data-id] { cursor: pointer; }
   #request-log .acct-cell, #request-log .machine, #request-log .model { white-space: normal; overflow-wrap: anywhere; }
   #request-log tr:has(.empty) td { border-top: 0; background: none; }
   #request-log .acct-cell { padding-left: 20px; }
@@ -280,7 +281,7 @@
     #request-log .when { width: 92px; }
   }
   .disclose { border: 0; background: none; display: flex; align-items: center; gap: 6px; text-align: left; padding: 2px 0; max-width: 100%; overflow-wrap: anywhere; }
-  .disclose:hover { color: var(--accent); }
+  .disclose:hover, #request-log tr[data-id]:hover .disclose { color: var(--accent); }
   .disclose .i { width: 13px; color: var(--muted); }
   .disclose[aria-expanded=true] .i { transform: rotate(180deg); }
   .show-sm-inline { display: none; }
@@ -348,6 +349,7 @@
   #chart-key { margin: 10px 0; }
   #stats, #usage-summary { padding: 16px 20px; }
   #stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #stats > .muted { grid-column: 1 / -1; }
   #usage-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; }
   #usage-summary .stat { flex: 1 1 auto; overflow-wrap: anywhere; }
   #usage-summary .stat-value, #stats .stat-value { font-size: 22px; }
@@ -443,13 +445,13 @@
   .pool-chart .now { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
   .pool-chart .cross { stroke: var(--fg-2); stroke-width: 1; }
   .pool-tip { position: absolute; top: 0; z-index: 5; padding: 5px 10px 6px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
-  .pool-time { position: absolute; z-index: 6; padding: 1px 8px 2px; border-radius: 4px; background: var(--fg); color: var(--surface); box-shadow: 0 0 0 4px var(--surface); font-size: 13.5px; font-weight: 600; white-space: nowrap; pointer-events: none; }
+  .pool-tip time { display: block; margin-bottom: 2px; font-weight: 600; }
   .pool-chart .probe { fill: var(--surface); stroke: var(--series); stroke-width: 2; }
   .pool-chart.probing .refill { visibility: hidden; }
   .pool-chart .refill { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
   .pool-tip div { display: flex; align-items: center; gap: 7px; color: var(--fg-2); }
   .pool-tip { min-width: min-content; }
-  .narrow .pool-tip { padding: 4px 8px 5px; }
+  .narrow .pool-tip { padding: 5px 8px; line-height: 1.25; }
   .narrow .pool-tip div { gap: 5px; }
   .narrow .pool-tip div span:last-child { padding-left: 0; }
   .pool-tip div span { white-space: nowrap; }
@@ -525,6 +527,7 @@
   #machine-list .update-cell { grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-start; }
   #machine-list .update-cell:empty { display: none; }
   #machine-list .status-cell { flex-direction: column; align-items: start; gap: 4px; }
+  .routing-off { display: flex; align-items: center; gap: 8px; }
   @media (max-width: 380px) { .panel .seg button[data-install] { padding: 0 4px; font-size: 13.5px; line-height: 1.1; white-space: normal; } }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   @container (max-width: 860px) {
@@ -539,6 +542,9 @@
     .gauges .stat { padding: 0 16px 0 0; border-left: 0; }
   }
   @media (max-width: 760px) {
+    #quota-key { order: 1; flex-basis: 100%; font-size: 12.5px; }
+    .routing-off { flex-direction: column; align-items: start; gap: 4px; }
+    .col { padding-inline: 1px; }
     .nav { gap: 12px; font-size: 14px; }
     #nav-machines { white-space: normal; line-height: 1.1; text-align: left; }
     .page-head { gap: 8px; }
@@ -647,10 +653,10 @@
     <div class="section hide-first-run">
       <div class="section-head">
         <h2>Accounts</h2>
+        <div class="section-note" id="quota-key"><span class="key"><i class="left"></i>Quota left</span><span class="key"><i class="tick"></i>Time left in window</span></div>
         <button class="btn" data-menu data-add-menu aria-haspopup="menu"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add account</button>
       </div>
       <div class="card ledger" id="accounts"></div>
-      <div class="section-note"><span class="key"><i class="left"></i>Quota left</span><span class="key"><i class="tick"></i>Time left in window</span></div>
     </div>
   </section>
 
@@ -679,10 +685,10 @@
   </section>
 
   <section id="view-requests" class="section" hidden>
-    <div class="section-head"><h2>Requests</h2><span class="muted">Last hour</span></div>
+    <h2 class="section-head" id="hour-title">Requests in the last hour</h2>
     <div class="card stats gauges" id="stats"></div>
-    <details>
-      <summary id="chart-title">Requests per minute</summary>
+    <details id="request-volume">
+      <summary>Requests per minute</summary>
       <div class="section-note" id="chart-key"></div>
       <div id="chart"></div>
     </details>
@@ -865,8 +871,8 @@ function tokens(n) {
   return String(n);
 }
 
-function seconds(ms) {
-  return `${(ms / 1000).toFixed(1)}s`;
+function latency(ms) {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
 function titleCase(v) {
@@ -1110,20 +1116,22 @@ function stat(label, value, sub, subClass = "", valueClass = "") {
 function renderStats(d) {
   const hour = d.requests_hour;
   const { total, failed } = hour;
-  const success = total ? `${(((total - failed) / total) * 100).toFixed(1)}%` : "–";
+  $("hour-title").hidden = $("request-volume").hidden = !total;
+  if (!total) return setHtml("stats", '<span class="muted">No requests in the last hour.</span>');
+  const success = `${(((total - failed) / total) * 100).toFixed(1)}%`;
   const cacheHit = cachePercent(hour.cache_read, hour.cache_read + hour.cache_write + hour.input);
-  const failureRate = total ? failed / total : 0;
+  const failureRate = failed / total;
   const severityClass = failureRate >= 0.1 ? "bad" : failureRate >= 0.03 ? "warn" : "";
   setHtml("stats", [
-    stat("Total", `${total.toLocaleString()}${hour.capped ? "+" : ""}`, total ? `Across ${hour.accounts} account${hour.accounts === 1 ? "" : "s"}` : "No requests"),
-    stat("Success rate", success, total ? (failed ? `${failed} failed` : "No failures") : "No requests", severityClass, failureRate >= 0.1 ? "bad" : ""),
-    stat("Median latency", hour.latency_p50_ms === null ? "–" : seconds(hour.latency_p50_ms), hour.latency_p50_ms === null ? "No requests" : `p95 ${seconds(hour.latency_p95_ms)}`),
-    stat("Cache hit", cacheHit === null ? "–" : `${cacheHit}%`, cacheHit === null ? "No requests" : `${tokens(hour.cache_read)} tokens read`),
+    stat("Total", `${total.toLocaleString()}${hour.capped ? "+" : ""}`, `Across ${hour.accounts} account${hour.accounts === 1 ? "" : "s"}`),
+    stat("Success rate", success, failed ? `${failed} failed` : "No failures", severityClass, failureRate >= 0.1 ? "bad" : ""),
+    stat("Median latency", hour.latency_p50_ms === null ? "–" : latency(hour.latency_p50_ms), hour.latency_p95_ms === null ? "No timing data" : `p95 ${latency(hour.latency_p95_ms)}`),
+    stat("Cache hit", cacheHit === null ? "–" : `${cacheHit}%`, cacheHit === null ? "No input tokens" : `${tokens(hour.cache_read)} tokens read`),
   ].join(""));
 }
 
 function renderChart(d) {
-  const count = window.innerWidth <= 760 ? 30 : 60;
+  const count = 60;
   const lanes = [...PROVIDERS, "failed"];
   const busy = new Map(d.requests_hour.minutes.map((m) => [m.minute, m]));
   const newest = Math.max(Math.floor((Date.now() + hubClockAhead) / 60000), ...busy.keys());
@@ -1143,7 +1151,6 @@ function renderChart(d) {
   }).join("");
   const total = buckets.reduce((n, b) => n + sum(b), 0);
   const failed = buckets.reduce((n, b) => n + b.failed, 0);
-  $("chart-title").textContent = `Requests per minute, last ${count} minutes`;
   $("chart-key").hidden = !total;
   const shown = PROVIDERS.filter((p) => buckets.some((b) => b[p]));
   setHtml("chart-key", [...shown.map((p) => `<span class="key"><i style="background:var(--${p})"></i>${esc(providerName(p))}</span>`), '<span class="key"><i class="failed"></i>Failed</span>'].join(""));
@@ -1155,27 +1162,38 @@ function renderChart(d) {
   </div>`);
 }
 
+const requestTime = new Intl.DateTimeFormat([], {
+  year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+});
+
+function requestDetails(r, wide) {
+  const u = r.usage;
+  const prompt = u.input + u.cache_read + u.cache_write;
+  const hit = cachePercent(u.cache_read, prompt);
+  const split = [[u.input, "uncached"], [u.cache_read, "cache read"], [u.cache_write, "cache write"]].filter(([n]) => n).map(([n, label]) => `${n.toLocaleString()} ${label}`).join(", ");
+  const promptPending = r.streaming && !prompt;
+  const details = [requestTime.format(new Date(r.at)), !wide && r.machine, !wide && r.model, r.transport, promptPending ? "" : `${prompt.toLocaleString()} input${split ? ` (${split})` : ""}`,
+    hit === null ? "" : `${hit}% cached`, r.streaming ? "Streaming" : `${u.output.toLocaleString()} output`];
+  return details.filter(Boolean).map(masked).join(" · ");
+}
+
 function requestTable(requests) {
   if (!requests.length && requestFilter === "failed") return '<tbody><tr><td class="empty">No failures in the recent log</td></tr></tbody>';
   if (!requests.length) return '<tbody><tr><td><div class="empty"><strong>No requests yet</strong>Requests appear here once a machine sends one through the hub.</div></td></tr></tbody>';
   const head = '<thead><tr><th class="when wide">When</th><th class="acct-cell">Account</th><th class="machine wide">Machine</th><th class="model wide">Model</th><th class="num status">Status</th><th class="num lat">Latency</th></tr></thead>';
+  const wide = $("request-log").parentElement.clientWidth >= 680;
   const rows = requests.map((r) => {
-    const u = r.usage;
-    const prompt = u.input + u.cache_read + u.cache_write;
-    const hit = cachePercent(u.cache_read, prompt);
-    const split = [[u.input, "uncached"], [u.cache_read, "cache read"], [u.cache_write, "cache write"]].filter(([n]) => n).map(([n, label]) => `${n.toLocaleString()} ${label}`).join(", ");
-    const promptPending = r.streaming && !prompt;
     const expanded = openRequest === String(r.id);
-    const details = [r.machine, r.model, r.transport, promptPending ? "" : `${prompt.toLocaleString()} input${split ? ` (${split})` : ""}`,
-      hit === null ? "" : `${hit}% cached`, r.streaming ? "Streaming" : `${u.output.toLocaleString()} output`];
+    const when = esc(ago(r.at));
     return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}">
-      <td class="when wide">${esc(ago(r.at))}</td>
+      <td class="when wide">${when}</td>
       <td class="acct-cell"><button class="disclose" data-request="${r.id}" aria-expanded="${expanded}">${icon("down")}<span>${breakableEmail(mask(r.email || r.account))}</span></button>
+        <div class="cell-sub narrow">${when}</div>
         ${r.streaming ? '<span class="cell-sub">Streaming</span>' : ""}</td>
       <td class="machine wide dim">${masked(r.machine)}</td><td class="model wide dim">${esc(r.model)}</td>
       <td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td>
-      <td class="num lat">${seconds(r.latency_ms)}<div class="cell-sub narrow">${esc(ago(r.at))}</div></td>
-    </tr>${expanded ? `<tr><td class="detail" colspan="${$("request-log").parentElement.clientWidth >= 680 ? 6 : 3}">${details.filter(Boolean).map(masked).join(" · ")}</td></tr>` : ""}`;
+      <td class="num lat">${latency(r.latency_ms)}</td>
+    </tr>${expanded ? `<tr><td class="detail" colspan="${wide ? 6 : 3}">${requestDetails(r, wide)}</td></tr>` : ""}`;
   }).join("");
   return `${head}<tbody>${rows}</tbody>`;
 }
@@ -1195,7 +1213,7 @@ function renderRequestsView(d, hold = true) {
   if ($("view-requests").hidden || !d.requests) return;
   const held = hold ? heldRequestRow() : (requestHold = null);
   renderStats(d);
-  renderChart(d);
+  if (d.requests_hour.total) renderChart(d);
   renderRequests(d, held);
   if (held) holdRequestRow(held);
   scrollToRequests();
@@ -1278,7 +1296,12 @@ function updateCell(m, version) {
 
 const roleBadge = (m) => m.role === "hub" ? '<span class="badge">Hub</span>' : m.guest ? '<span class="badge" data-tip="Signs in to Tailscale as another user. It can use the hub, but the hub does not change its settings or update it.">Guest</span>' : "";
 
-const routingPill = (off) => off ? '<span class="pill warn" data-tip="Uses its own logins">Routing off</span>' : "";
+function routingPill(m, guest) {
+  if (!m.online || m.routing !== false) return "";
+  const pill = '<span class="pill warn" data-tip="Uses its own logins">Routing off</span>';
+  if (guest || m.guest) return pill;
+  return `<span class="routing-off">${pill}<button class="btn small" data-routing="${esc(m.hostname)}" data-on="true" aria-label="Turn on routing for ${esc(m.hostname)}">Turn on</button></span>`;
+}
 
 const wantsToJoin = (m) => m.access === "pending";
 
@@ -1294,9 +1317,9 @@ function machineMenuButton(m) {
   return `<button class="icon-btn" data-menu data-machine="${esc(m.hostname)}" title="More actions" aria-label="More actions for ${esc(m.hostname)}" aria-haspopup="menu">${icon("more")}</button>`;
 }
 
-function statusCell(m) {
+function statusCell(m, guest) {
   if (wantsToJoin(m)) return `<span class="status-cell"><span class="pill warn">Wants to join</span></span>`;
-  return `<span class="status-cell"><span class="state"><span class="dot ${m.online ? "on" : ""}"></span>${m.online ? "Online" : "Offline"}</span>${routingPill(m.online && m.routing === false)}</span>`;
+  return `<span class="status-cell"><span class="state"><span class="dot ${m.online ? "on" : ""}"></span>${m.online ? "Online" : "Offline"}</span>${routingPill(m, guest)}</span>`;
 }
 
 function renderMachines(d) {
@@ -1318,7 +1341,7 @@ function renderMachines(d) {
         ${m.guest ? `<div class="cell-sub">${m.user ? breakableEmail(mask(m.user)) : "Tagged machine"}</div>` : ""}
         <div class="cell-sub">v${esc(m.version)}${m.online ? "" : `, last seen ${esc(ago(m.last_seen))}`}</div>
       </div>
-      ${statusCell(m)}
+      ${statusCell(m, d.guest)}
       ${machineMenuButton(m)}
       <div class="update-cell">${wantsToJoin(m) ? guestButtons(m) : updateCell(m, d.latest_version)}</div>
     </li>`).join(""));
@@ -1792,7 +1815,7 @@ function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
   }
 
   const axis = (ay) => {
-    parts.push(`<text class="strong axis" x="${x(0)}" y="${ay}" text-anchor="middle">Now</text>`);
+    parts.push(`<text class="strong" x="${x(0)}" y="${ay}" text-anchor="middle">Now</text>`);
     let lastLabel = padL - 10;
     for (const t of midnights) {
       const date = at(t + 1);
@@ -1800,7 +1823,7 @@ function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
       const lx = x(t) + 5;
       const w = label.length * 7;
       if (lx < lastLabel || lx + w > padL + plotW || (lx < x(0) + 22 && lx + w > x(0) - 22)) continue;
-      parts.push(`<text class="axis" x="${lx}" y="${ay}">${label}</text>`);
+      parts.push(`<text x="${lx}" y="${ay}">${label}</text>`);
       lastLabel = lx + w + 8;
     }
   };
@@ -1811,8 +1834,8 @@ function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
     const refill = l.pool.size && nextRefill(l.pool);
     return `${providerName(l.pool.provider)} has ${l.pool.size ? pctLeft(l.pool.now) : "no quota data"} left${refill ? `. Next refill ${refill}` : ""}.${l.pool.size && l.pool.scope ? ` ${pctLeft(l.pool.nowScoped)} can be ${l.pool.scope}.` : ""}`;
   }).join(" ")}`;
-  poolGeom = { lanes, padL, plotW, width, pad, x, at, now, narrow, side, last };
-  setHtml("pool", `<div class="card pool-board"><div class="pool-chart${narrow ? " narrow" : " side"}"><svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" data-focus="forecast" tabindex="0" aria-label="${esc(summary)} Use left and right to inspect quota, up and down to change provider.">${parts.join("")}</svg>${lanes.map((l) => poolGutter(l, side)).join("")}${lanes.map(() => '<div class="pool-tip" hidden></div>').join("")}<div class="pool-time" hidden></div></div></div>`);
+  poolGeom = { lanes, padL, plotW, width, pad, x, at, now, narrow };
+  setHtml("pool", `<div class="card pool-board"><div class="pool-chart${narrow ? " narrow" : " side"}"><svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" data-focus="forecast" tabindex="0" aria-label="${esc(summary)} Use left and right to inspect quota, up and down to change provider.">${parts.join("")}</svg>${lanes.map((l) => poolGutter(l, side)).join("")}${lanes.map(() => '<div class="pool-tip" hidden></div>').join("")}</div></div>`);
   const heads = [...document.querySelectorAll("#pool .pool-gut")].map((el) => el.offsetHeight);
   if (!side && !remeasured && lanes.some((l, i) => heads[i] !== poolHeads[l.pool.provider])) {
     lanes.forEach((l, i) => { poolHeads[l.pool.provider] = heads[i]; });
@@ -1844,9 +1867,8 @@ function hidePoolTip() {
   const chart = document.querySelector(".pool-chart");
   if (!chart) return;
   chart.classList.remove("probing");
-  for (const el of chart.querySelectorAll(".pool-tip, .pool-time")) el.hidden = true;
+  for (const el of chart.querySelectorAll(".pool-tip")) el.hidden = true;
   for (const mark of chart.querySelectorAll(".cross, .probe")) mark.setAttribute("visibility", "hidden");
-  for (const label of chart.querySelectorAll(".axis")) label.removeAttribute("visibility");
 }
 
 function showPoolTip(ev) {
@@ -1865,15 +1887,18 @@ function showPoolTip(ev) {
   drawPoolTip();
 }
 
+const forecastTime = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 function drawPoolTip() {
   const chart = document.querySelector(".pool-chart");
-  const { lanes, padL, plotW, width, pad, x, at, now, narrow, side, last } = poolGeom;
+  const { lanes, width, pad, x, at, now, narrow } = poolGeom;
   const hovered = lanes.find((l) => l.pool.provider === poolPointer.provider);
   const t = (poolPointer.ms - now) / HOUR_MS;
   if (!chart || !hovered || hovered.empty || t < -POOL_BACK_H || t > POOL_AHEAD_H) return hidePoolTip();
   chart.classList.add("probing");
   const near = nearestRefill(hovered.pool.refills, (r) => Math.abs(r.t - t), 1 / 60);
   const tt = near ? near.t + POOL_STEP_H : t;
+  const time = Math.abs(t) < 1 / 60 ? "Now" : forecastTime.format(at(t));
   const cx = x(t);
   const svgTop = chart.querySelector("svg").getBoundingClientRect().top - chart.getBoundingClientRect().top;
   const left = (v) => (v === null ? "No data" : v <= POOL_EMPTY ? "None left" : `${esc(pctLeft(v))} left`);
@@ -1891,34 +1916,21 @@ function drawPoolTip() {
     tip.hidden = !p.size;
     if (!p.size) return;
     const scoped = p.scope ? `<div><i class="pool-fable"></i><span>Can be ${esc(p.scope)}</span><span>${left(poolValueAt(p, tt, "s"))}</span></div>` : "";
-    const why = near && lane === hovered ? `<p>${near.who.length > 2 ? `${near.who.length} accounts reset` : `${masked(near.who.join(", ") || "An account")} ${near.past || near.who.length > 1 ? "reset" : "resets"}`}, to ${pct(near.to)}</p>` : "";
+    const why = near && lane === hovered ? `<p>${near.who.length > 2 ? `${near.who.length} accounts reset` : `${masked(near.who.join(", ") || "An account")} ${near.past || near.who.length > 1 ? "reset" : "resets"}`}</p>` : "";
     tip.className = `pool-tip pool-${p.provider}${lane.stalled ? " stalled" : ""}`;
     const sv = p.scope ? poolValueAt(p, tt, "s") : null;
+    const stamp = lane === hovered ? `<time>${esc(time)}</time>` : "";
     tip.innerHTML = narrow
-      ? `<div><i></i><span>${left(v)}</span></div>${p.scope ? `<div><i class="pool-fable"></i><span>${esc(p.scope)} ${sv === null ? "no data" : esc(pctLeft(sv))}</span></div>` : ""}${why}`
-      : `<div><i></i><span>${esc(providerName(p.provider))}</span><span>${left(v)}</span></div>${scoped}${why}`;
-    const roomR = padL + plotW - cx - 12, roomL = cx - 12 - padL;
-    tip.style.maxWidth = "";
-    const right = narrow ? tip.offsetWidth <= roomR || roomR >= roomL : cx + 12 + tip.offsetWidth <= width;
-    if (narrow) tip.style.maxWidth = `${Math.min(140, right ? roomR : roomL)}px`;
+      ? `${stamp}<div><i></i><span>${left(v)}</span></div>${p.scope ? `<div><i class="pool-fable"></i><span>${esc(p.scope)} ${sv === null ? "no data" : esc(pctLeft(sv))}</span></div>` : ""}${why}`
+      : `${stamp}<div><i></i><span>${esc(providerName(p.provider))}</span><span>${left(v)}</span></div>${scoped}${why}`;
+    const roomR = width - cx - 12, roomL = cx - 12;
+    if (narrow) tip.style.maxWidth = `${Math.min(160, Math.max(roomL, roomR))}px`;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
-    tip.style.left = `${pad + (narrow ? Math.min(Math.max(padL, right ? cx + 12 : cx - tw - 12), padL + plotW - tw) : Math.max(0, right ? cx + 12 : cx - tw - 12))}px`;
+    const right = tw <= roomR || roomR > roomL;
+    tip.style.left = `${pad + (right ? cx + 12 : cx - tw - 12)}px`;
     const anchor = v === null ? lane.top + lane.h / 2 : lane.y(v);
     tip.style.top = `${Math.max(0, Math.min(svgTop + Math.min(Math.max(lane.top - (narrow ? 0 : 4), anchor - th / 2), lane.top + lane.h - th - 6), chart.clientHeight - th))}px`;
   });
-  const when = at(tt);
-  const time = chart.querySelector(".pool-time");
-  time.textContent = Math.abs(tt) < 0.6 ? "Now" : `${when.toLocaleDateString([], { weekday: "short" })} ${when.getDate()}, ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  time.hidden = false;
-  time.style.left = `${pad + Math.min(Math.max(0, cx - time.offsetWidth / 2), width - time.offsetWidth)}px`;
-  time.style.top = `${svgTop + (side ? last : hovered).top + (side ? last : hovered).h + 1}px`;
-  const pill = time.getBoundingClientRect();
-  for (const label of chart.querySelectorAll(".axis")) {
-    const box = label.getBoundingClientRect();
-    const hit = box.right > pill.left - 6 && box.left < pill.right + 6 && box.bottom > pill.top && box.top < pill.bottom;
-    if (hit) label.setAttribute("visibility", "hidden");
-    else label.removeAttribute("visibility");
-  }
 }
 
 const USAGE_REFRESH_MS = 60000;
@@ -2049,7 +2061,7 @@ function fillSelect(id, all, values, label = String, current = $(id).value) {
   if (select.value !== current) select.value = current;
 }
 
-const FOCUS_KEYS = ["data-focus", "data-request", "data-account", "data-machine", "data-guest-id", "data-update", "data-usage-break", "data-tip"];
+const FOCUS_KEYS = ["data-focus", "data-request", "data-account", "data-machine", "data-routing", "data-guest-id", "data-update", "data-usage-break", "data-tip"];
 
 function focusedIn(id) {
   const el = document.activeElement;
@@ -2299,7 +2311,8 @@ function renderUsage() {
   fillSelect("usage-machine", "All machines", u.machines);
   fillSelect("usage-provider", "All providers", u.providers, providerName);
   const t = u.total;
-  $("usage-sub").textContent = [u.machine && mask(u.machine), u.provider && providerName(u.provider), t.requests ? `${t.requests.toLocaleString()} ${t.requests === 1 ? "request" : "requests"}` : ""].filter(Boolean).join(" · ");
+  const period = u.hourly ? "24 hours" : `${USAGE_DAYS[u.range]} days`;
+  $("usage-sub").textContent = [u.machine && mask(u.machine), u.provider && providerName(u.provider), `${t.requests.toLocaleString()} ${t.requests === 1 ? "request" : "requests"} in the last ${period}`].filter(Boolean).join(" · ");
   if (!t.requests) {
     usageGeom = null;
     const filtered = u.machine || u.provider;
@@ -2885,11 +2898,12 @@ async function setRouting(button) {
   const machine = button.dataset.routing;
   const on = button.dataset.on === "true";
   closeMenu();
+  button.disabled = true;
   try {
     await api("PATCH", `/conflux/api/machines/${encodeURIComponent(machine)}`, { routing: on });
     await refresh();
     toast(on ? `New sessions on ${machine} go through conflux` : `New sessions on ${machine} use its own logins`);
-  } catch (e) { showError(e); }
+  } catch (e) { showError(e); } finally { button.disabled = false; }
 }
 
 async function decideGuest(button) {
@@ -2998,7 +3012,7 @@ $("pool").addEventListener("keydown", (ev) => {
   const tip = $("pool").querySelectorAll(".pool-tip")[lanes.indexOf(lane)];
   const fields = [...tip.querySelectorAll("span, p")].map((el) => el.textContent);
   if (poolGeom.narrow) fields.unshift(providerName(provider));
-  $("pool-status").textContent = [$("pool").querySelector(".pool-time").textContent, ...fields].join(", ");
+  $("pool-status").textContent = [tip.querySelector("time").textContent, ...fields].join(", ");
   tip.scrollIntoView({ block: "nearest" });
 });
 $("pool").addEventListener("focusout", () => requestAnimationFrame(() => {
@@ -3079,9 +3093,9 @@ document.addEventListener("click", (ev) => {
   const copy = ev.target.closest("[data-copy], [data-copy-text]");
   if (copy) return copyText(copy.dataset.copyText ?? $(copy.dataset.copy).textContent).then(() => toast("Copied"), showError);
   if (ev.target.closest("[data-close]")) return closeModal();
-  const request = ev.target.closest("[data-request]");
+  const request = ev.target.closest("#request-log tr[data-id]");
   if (request) {
-    openRequest = openRequest === request.dataset.request ? null : request.dataset.request;
+    openRequest = openRequest === request.dataset.id ? null : request.dataset.id;
     return renderRequestsView(latest);
   }
   const account = ev.target.closest("[data-account]");
