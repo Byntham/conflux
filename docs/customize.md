@@ -13,9 +13,9 @@ Open Machines and expand "Customize this dashboard". Click the button to copy a 
 
 ## What the built-in page offers
 
-Read the built-in page at `http://<hub>:8317/?default`. Its `:root` block sets the colors as CSS variables, such as `--bg`, `--fg`, `--accent`, and one per provider, like `--claude`. A second block sets the dark mode values. Cards use `--card-bg` for the background, `--card-line` for the border and `--card-edge` for the shadow. `--r-card` sets the corner radius of cards and `--r-ctl` sets it for controls. Overriding these variables is the safest way to change the look of the page.
+Read the built-in page at `http://<hub>:8317/?default`. Its `:root` block sets the colors as CSS variables, such as `--bg`, `--fg`, `--accent`, and one per provider, like `--claude`. A second block sets the dark mode values. Cards use `--card-bg` for the background and `--card-line` for the border. `--r-card` sets the corner radius of cards and `--r-ctl` sets it for controls. Overriding these variables is the safest way to change the look of the page.
 
-For layout changes, Overview uses `#view-overview`, Activity groups `#view-usage` and `#view-requests`, and Machines opens in the `#drawer` dialog.
+For layout changes, Overview uses `#view-overview`, Activity groups `#view-usage` and `#view-requests`, and Machines uses `#view-machines`.
 
 A page of your own can read the same JSON the built-in page polls:
 

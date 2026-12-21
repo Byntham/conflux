@@ -19,10 +19,10 @@ One always-on machine, the **hub**, holds your Claude, ChatGPT, Grok, and Muse l
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/dashboard-dark.png">
-  <img src="assets/dashboard-light.png" alt="Dashboard overview showing 53% of Claude quota and 93% of Codex quota left. Below the charts, four accounts show their usage limits, reset times, and availability.">
+  <img src="assets/dashboard-light.png" alt="Weekly quota left across six accounts. Claude has 53% left, Codex 93%, Grok 75%, and Muse 60%.">
 </picture>
 
-<p align="center"><sub>Two Claude and two Codex accounts across two machines. Solid lines show quota left over the past week. Dashed lines project the next week based on the last three hours of use. Each jump is a reset.</sub></p>
+<p align="center"><sub>The dots to the left of Now show how much quota remained over the past week. The lighter dots project the next week from the last three hours of use. A jump marks a refill.</sub></p>
 
 ## What you get
 

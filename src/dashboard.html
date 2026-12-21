@@ -9,37 +9,48 @@
 <style>
   @font-face { font-family: "Sofia Sans"; src: url("/conflux/api/dashboard/font.woff2?v=__VERSION__") format("woff2"); font-weight: 400 800; font-display: swap; }
   :root {
-    --bg: #fafaf8; --surface: #fff; --raised: #f4f5f4; --hover: #eeefed; --line: #e2e5e3; --line-strong: #d2d6d4;
-    --fg: #161b22; --fg-2: #3f4651; --muted: #555c68;
-    --brand: #0e5f72; --accent: #0b6478; --accent-soft: #dce8ef; --primary: #0e5f72; --primary-fg: #ffffff;
-    --track: #e3e3e3; --fill: #4d5562; --popover: #ffffff; --fail-mix: 7%;
+    --bg: #faf8f1; --surface: #fffdf7; --raised: #f0eee6; --hover: #e9e7df; --line: #dfdfd6; --line-strong: #d1d1c8;
+    --light: #ffffff7a; --shade: #8e764b0f;
+    --fg: #252722; --fg-2: #3e4842; --muted: #555d57;
+    --brand: #166d66; --accent: #105e59; --primary: #176b65; --primary-fg: #ffffff;
+    --track: #cccac0; --fill: #62675e; --popover: #fffdf7; --fail-mix: 7%;
     --ok: #187456; --warn: #8a5400; --warn-soft: #f6ead2; --warn-fill: #b06f00; --bad: #bb2a22; --bad-fill: #c4342a; --bad-soft: #f8e3e1;
-    --claude: #c2602f; --codex: #5a55d0; --grok: #2f7a45; --muse: #a8388f; --pool-area: 16%;
+    --claude: #b94a24; --codex: #187e77; --grok: #2f7a45; --muse: #a8388f;
     --shadow-pop: 0 14px 36px rgb(22 27 34 / 18%), 0 2px 6px rgb(22 27 34 / 8%);
     --backdrop: rgb(22 27 34 / 42%);
-    --card-line: var(--line); --card-bg: var(--surface); --card-edge: 0 1px 3px #25242106; --r-card: 16px; --r-ctl: 8px;
+    --card-line: color-mix(in srgb, var(--fg) 12%, transparent); --card-bg: color-mix(in srgb, var(--surface) 58%, transparent);
+    --control: color-mix(in srgb, var(--raised) 78%, transparent); --r-card: 12px; --r-ctl: 8px;
     --sans: "Sofia Sans", Bahnschrift, "DIN Alternate", system-ui, sans-serif;
     --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #131516; --surface: #1b1e20; --raised: #222629; --hover: #292d30; --line: #33383a; --line-strong: #454b4e;
-      --fg: #e8ebef; --fg-2: #bcc2cb; --muted: #9198a4;
-      --brand: #5bbcd2; --accent: #6cc6da; --accent-soft: #0f2228; --primary: #3fa2b8; --primary-fg: #04181e;
-      --track: #34383c; --fill: #a7aeb9; --popover: #141414; --fail-mix: 11%;
+      --bg: #19191d; --surface: #1e1e23; --raised: #232328; --hover: #29292e; --line: #34343a; --line-strong: #424249;
+      --light: #faf3ea0c; --shade: #00000050;
+      --fg: #f4f2ee; --fg-2: #c8c7ce; --muted: #b1b0b9;
+      --brand: #aca7ff; --accent: #c5c1ff; --primary: #b5affe; --primary-fg: #19191d;
+      --track: #515157; --fill: #b1b0b9; --popover: #242429; --fail-mix: 11%;
       --ok: #62d2ab; --warn: #f3bc4b; --warn-soft: #30270f; --warn-fill: #eba21c; --bad: #ff8378; --bad-fill: #c8323a; --bad-soft: #3a1a1b;
-      --claude: #e0835c; --codex: #9a96f7; --grok: #58bf78; --muse: #e585d4; --pool-area: 22%;
+      --claude: #f5a47e; --codex: #aca7ff; --grok: #58bf78; --muse: #e585d4;
       --shadow-pop: 0 18px 44px rgb(4 6 10 / 60%);
       --backdrop: rgb(6 8 12 / 66%);
-      --card-edge: none;
     }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body:not(.loaded) main section { display: none; }
-  body.guest :is([data-guest], [data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-view="activity"], .panels) { display: none !important; }
-  html { -webkit-text-size-adjust: 100%; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scrollbar-gutter: stable; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 420 15px/1.45 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  body.guest :is([data-guest], [data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-view="activity"], .machine-tools, #add-machine, #machine-setup) { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--line-strong) transparent; }
+  body { margin: 0; isolation: isolate; background: var(--bg); color: var(--fg); font: 420 15px/1.45 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  .grain { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none;
+    background: radial-gradient(ellipse 100% 85% at 22% 5%, var(--light), transparent), radial-gradient(ellipse 90% 92% at 100% 100%, var(--shade), transparent), var(--bg);
+    background-size: 100% 100dvh; }
+  .grain::before, .grain::after { content: ""; position: absolute; inset: -38px -5px; background: var(--tile) repeat; }
+  .grain::before { opacity: .069; background-size: 164px; transform: translate(calc(-5px * var(--drift)), calc(-34px * var(--drift))); }
+  .grain::after { opacity: .05; background-size: 278px; transform: translate(calc(9px * var(--drift)), calc(-120px * var(--drift))); }
+  @media (prefers-reduced-motion: no-preference) {
+    .grain::before, .grain::after { transition: transform 100ms ease-out; }
+  }
   svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .mono { font-family: var(--mono); font-size: 12.5px; }
   .muted { color: var(--muted); }
@@ -48,30 +59,32 @@
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   :is(h1, h2, .email, .note, .alert-text, .modal p, .steps, .panel p, .empty, .acct-sub, .cell-sub, .pool-big, .usage-big, .stat-value, .usage-provider-value) { font-variant-numeric: proportional-nums; }
 
-  :root { --topbar: 56px; --gutter: clamp(16px, 4vw, 40px); }
-  html { scroll-padding-top: var(--topbar); }
-  header { position: sticky; top: 0; z-index: 10; background: var(--surface); border-bottom: 1px solid var(--line); }
+  :root { --topbar: 64px; --gutter: clamp(16px, 4vw, 40px); }
+  header, #viewport { overflow: hidden; scrollbar-width: thin; scrollbar-gutter: stable; }
+  #viewport:focus-visible { outline-offset: -2px; }
+  #viewport { position: fixed; inset: var(--topbar) 0 0; overflow-y: auto; }
   .nav, main { max-width: 1200px; margin: auto; padding: 0 var(--gutter); }
-  .nav { display: flex; height: var(--topbar); align-items: center; gap: 24px; }
-  .nav a { display: flex; gap: 6px; align-items: center; height: 100%; color: var(--muted); text-decoration: none; font-weight: 600; }
+  .nav { position: relative; display: flex; height: var(--topbar); align-items: center; gap: 24px; }
+  .nav::before { content: ""; position: absolute; inset: auto var(--gutter) 0; height: 1px; background: var(--card-line); }
+  .nav a { position: relative; display: flex; gap: 6px; align-items: center; height: 100%; color: var(--muted); text-decoration: none; font-weight: 600; }
   .nav a:hover, .nav a[aria-current] { color: var(--fg); }
-  .nav a[aria-current] { box-shadow: 0 2px var(--fg); }
+  .nav a[aria-current] { box-shadow: inset 0 -2px var(--fg); }
   body:not(.guest) .guest-label { display: none; }
   .guest-label { font-size: 12px; color: var(--muted); }
-  #machines { margin-left: auto; font-size: 14px; }
-  #machines.warn { color: var(--warn); background: var(--warn-soft); }
-  #machines.warn .on { background: var(--warn-fill); }
-  #update-all { margin-left: auto; }
+  #machine-status { margin-left: auto; display: flex; align-items: center; gap: 7px; min-height: 40px; background: none; border: 0; padding: 0; font: 600 14px var(--sans); color: var(--fg-2); }
+  #machine-status:hover { text-decoration: underline; text-underline-offset: 3px; }
+  #machine-status.warn { color: var(--warn); }
+  #machine-status.warn .on { background: var(--warn-fill); }
   .update-all { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; height: 28px; padding: 0 10px 0 8px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
   .update-all:hover { background: var(--hover); }
   .update-all:disabled { opacity: .45; cursor: default; }
-  .update-all.check { width: 28px; padding: 0; border-color: transparent; background: transparent; color: var(--fg-2); }
+  .update-all.check { padding: 0; border: 0; font-size: inherit; background: transparent; color: var(--fg-2); }
   .update-all.check:hover { background: var(--hover); color: var(--fg); }
 
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); flex: none; }
   .dot.on { background: var(--ok); box-shadow: none; }
   .dot.down { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent); }
-  .dot.claude, .dot.codex, .dot.grok, .dot.muse { width: 9px; height: 9px; border-radius: 2px; box-shadow: none; }
+  .dot.claude, .dot.codex, .dot.grok, .dot.muse { width: 9px; height: 9px; border-radius: 50%; box-shadow: none; }
   .dot.claude { background: var(--claude); } .dot.codex { background: var(--codex); } .dot.grok { background: var(--grok); } .dot.muse { background: var(--muse); }
 
   main { padding-block: 24px 40px; }
@@ -89,15 +102,18 @@
   .key { display: inline-flex; align-items: center; gap: 6px; }
   .key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
   .key i.tick { width: 2px; height: 12px; border-radius: 1px; background: var(--fg); }
-  .key i.left { background: var(--fill); width: 18px; height: 6px; border-radius: 3px; }
+  .key i.left { width: 18px; height: 6px; color: var(--fill); }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .link { color: var(--accent); text-decoration: none; font-size: 13.5px; font-weight: 600; }
   .link:hover { text-decoration: underline; }
 
-  .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); box-shadow: var(--card-edge); }
+  .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); }
   button { font: inherit; color: inherit; cursor: pointer; }
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font-size: 15px; font-weight: 600; white-space: nowrap; }
-  .btn:hover { background: var(--hover); }
+  .btn, select, .pool-toggle, .seg { border-radius: var(--r-ctl); border: 1px solid var(--card-line); background: var(--control); color: var(--fg); }
+  .btn, select, .pool-toggle { height: 33px; padding: 0 11px; font: 550 14px var(--sans); white-space: nowrap; cursor: pointer; }
+  .btn, .pool-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  :is(.btn, select, .pool-toggle):is(:hover, [aria-expanded=true]):not(:disabled) { border-color: color-mix(in srgb, var(--fg) 23%, transparent); }
+  .btn:hover, select:hover, .pool-toggle:hover, .pool-toggle[aria-expanded=true] { background-color: var(--hover); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
   .btn.primary:hover { background: color-mix(in srgb, var(--primary) 86%, var(--fg)); }
   .btn:disabled { opacity: .45; cursor: default; }
@@ -134,10 +150,13 @@
   .pill.warn { padding: 0 8px; background: var(--warn-soft); color: var(--warn); }
   .pill.bad { padding: 0 8px; background: var(--bad-soft); color: var(--bad); }
   .ledger { overflow: clip; }
-  .acct-group + .acct-group { border-top: 1px solid var(--line-strong); }
+  .acct-group + .acct-group { border-top: 1px solid var(--card-line); }
+  .acct-group :is(.acct-cols, .acct) { border-color: var(--card-line); }
+  .acct-group .acct-cols { background: color-mix(in srgb, var(--series) 6%, var(--bg)); }
+  .acct:hover, .acct:has(.disclose[aria-expanded=true]) { background: color-mix(in srgb, var(--series) 4%, transparent); }
   .acct-cols, .acct { display: grid; grid-template-columns: minmax(230px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 30px; align-items: center; padding: 0 12px 0 20px; }
   .acct-cols > span { white-space: nowrap; }
-  .acct-cols { position: sticky; top: var(--topbar, 0px); z-index: 2; min-height: 36px; font-size: 13.5px; color: var(--muted); background: var(--raised); box-shadow: 0 1px var(--line); }
+  .acct-cols { position: sticky; top: 0; z-index: 2; min-height: 40px; font-size: 13.5px; color: var(--muted); }
   .acct-pool { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 750; color: var(--fg); }
   .acct-pool small { font-size: 13.5px; font-weight: 420; color: var(--muted); }
   .acct { padding-top: 10px; padding-bottom: 12px; border-top: 1px solid var(--line); row-gap: 8px; }
@@ -161,12 +180,13 @@
   .cell.named { grid-template-columns: auto minmax(0, 1fr) auto; }
   .cell.named .cell-name { display: block; }
   .cell.named .cell-reset { grid-column: 3; }
-  .track { position: relative; height: 5px; border-radius: 3px; background: var(--track); }
-  .track > i { display: block; height: 100%; border-radius: 3px; background: var(--series); }
-  .track > i.high { background: var(--warn-fill); }
+  .track { position: relative; height: 6px; color: var(--track); }
+  .track > i { display: block; height: 100%; color: var(--series); }
+  .track > i.high { color: var(--warn-fill); }
+  .track, .track > i, .key i.left, .usage-share { background: radial-gradient(circle, currentColor 1.8px, transparent 2.2px) left center / 6px 6px repeat-x; }
   .track > b { position: absolute; z-index: 1; top: -3px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--fg); }
   .acct-void { grid-column: 2 / -2; font-size: 13.5px; color: var(--muted); }
-  body.guest .acct-void { grid-column: 2 / -1; }
+  :where(body.guest) .ledger .acct-void { grid-column: 2 / -1; }
   .acct-more { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; font-size: 13.5px; color: var(--fg-2); }
   .note { color: var(--warn); font-weight: 600; }
   .note.bad { color: var(--bad); }
@@ -255,7 +275,7 @@
   td.when { color: var(--muted); }
   tbody tr:hover td { background: var(--raised); }
   .code { font-weight: 750; }
-  .code.ok { color: var(--muted); font-weight: 420; }
+  .code.ok { color: var(--ok); font-weight: 550; }
   .code.bad { color: var(--bad); }
   tr.failed td { background: color-mix(in srgb, var(--bad) var(--fail-mix), transparent); }
   tbody tr.failed:hover td { background: color-mix(in srgb, var(--bad) calc(var(--fail-mix) + 4%), transparent); }
@@ -286,36 +306,34 @@
   .disclose[aria-expanded=true] .i { transform: rotate(180deg); }
   .show-sm-inline { display: none; }
   .cell-sub { color: var(--muted); font-size: 13.5px; white-space: normal; }
-  .machine-name { display: flex; align-items: center; gap: 9px; font-weight: 600; }
-  #machine-list .machine-name { flex-wrap: wrap; row-gap: 2px; }
-  #machine-list .cell-sub { overflow-wrap: anywhere; }
-  .machine-name .host { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .machine-name { display: flex; align-items: center; gap: 2px 9px; flex-wrap: wrap; font-weight: 600; font-size: 16px; }
+  .machine-name .host, #machine-list .cell-sub { overflow-wrap: anywhere; }
   .offline .machine-name { color: var(--fg-2); font-weight: 420; }
-  .status-cell { display: inline-flex; align-items: center; gap: 8px; }
-  .status-cell .state { display: inline-flex; align-items: center; gap: 8px; }
-
-  .update-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .status-cell, .routing-cell, .update-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+  .update-cell { justify-content: flex-end; }
+  .routing-cell .warn { color: var(--warn); font-weight: 600; }
   .guest-actions { display: inline-flex; gap: 6px; }
   h1 .pill { vertical-align: middle; margin-left: 6px; letter-spacing: 0; }
   .badge { padding: 0 6px; border-radius: 4px; font-size: 12.5px; line-height: 18px; font-weight: 600; background: var(--hover); color: var(--fg-2); }
 
-  .seg { display: inline-flex; overflow: hidden; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); }
-  .seg button { height: 30px; padding: 0 12px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--fg-2); font-size: 15px; font-weight: 420; white-space: nowrap; }
-  .seg button:first-child { border-left: 0; border-radius: calc(var(--r-ctl) - 1px) 0 0 calc(var(--r-ctl) - 1px); }
-  .seg button:last-child { border-radius: 0 calc(var(--r-ctl) - 1px) calc(var(--r-ctl) - 1px) 0; }
-  .seg button:hover { background: var(--hover); color: var(--fg); }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; }
+  .seg button { padding: 0 11px; height: 27px; border: 0; border-radius: calc(var(--r-ctl) - 3px); background: transparent; color: var(--muted); font-size: 14px; font-weight: 550; white-space: nowrap; }
+  .seg button:hover { color: var(--fg); }
   .seg button:focus-visible { outline-offset: -2px; }
-  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 750; }
-  input[type=text], select { font: inherit; font-size: 15px; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); }
+  .seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  input[type=text] { font: inherit; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); }
   input:focus-visible, select:focus-visible { border-color: var(--accent); }
   input::placeholder { color: var(--muted); }
   .select { position: relative; display: inline-flex; }
-  .select select { appearance: none; padding-right: 28px; font-weight: 420; }
+  .select:has(select[hidden]) { display: none; }
+  .select select { appearance: none; padding-right: 29px; }
+  select option { color: var(--fg); background: var(--popover); }
   .usage-controls :is(.select, .select select) { min-width: 0; max-width: 100%; }
-  .select::after { content: ""; position: absolute; right: 12px; top: 11px; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
+  .select::after { content: ""; position: absolute; right: 12px; top: calc(50% - 5px); width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); pointer-events: none; }
 
-  .panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
-  .panel { padding: 16px 20px; min-width: 0; }
+  .machine-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin-top: 16px; color: var(--fg-2); font-size: 14px; }
+  .machine-tools details[open] { flex-basis: 100%; }
+  #machine-setup { padding: 16px 20px; margin-bottom: 18px; }
   .panel p { margin: 3px 0 0; font-size: 13.5px; color: var(--muted); }
   .panel .seg { margin-top: 12px; }
   .found { display: grid; gap: 8px; margin: 12px 0 14px; }
@@ -337,14 +355,9 @@
 
   dialog { padding: 0; border: 0; background: var(--popover); color: var(--fg); box-shadow: var(--shadow-pop); }
   dialog::backdrop { background: var(--backdrop); }
-  html:has(#drawer[open]) { overflow: hidden; }
   #modal { width: min(470px, calc(100vw - 32px)); border-radius: 10px; }
-  #drawer { width: min(100%, 580px); max-width: none; height: 100%; max-height: none; margin: 0 0 0 auto; overscroll-behavior: contain; background: var(--bg); }
-  #drawer .sheet { padding: 0 var(--gutter) 32px; min-height: 100%; }
-  #drawer .page-head { margin-bottom: 0; position: sticky; top: 0; padding-block: 18px; background: var(--bg); z-index: 1; gap: 8px; }
-  #drawer summary, #view-requests summary { cursor: pointer; font-weight: 600; }
-  #drawer summary { font-size: 17px; }
-  #drawer summary + .row { margin-top: 12px; }
+  #view-machines summary, #view-requests summary { cursor: pointer; font-weight: 600; }
+  #view-machines summary + .row { margin-top: 12px; }
   #view-requests details { margin-top: 12px; color: var(--fg-2); }
   #chart-key { margin: 10px 0; }
   #stats, #usage-summary { padding: 16px 20px; }
@@ -352,7 +365,11 @@
   #stats > .muted { grid-column: 1 / -1; }
   #usage-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; }
   #usage-summary .stat { flex: 1 1 auto; overflow-wrap: anywhere; }
-  #usage-summary .stat-value, #stats .stat-value { font-size: 22px; }
+  #usage-summary .stat-value, #stats .stat-value { font-size: 25px; letter-spacing: -.025em; }
+  #stats:has(> .muted) { background: none; border: none; padding: 0; }
+  @media (min-width: 761px) {
+    #usage-summary .stat + .stat { padding-left: 24px; border-left: 1px solid var(--card-line); }
+  }
   #usage-summary .usage-notes { flex-basis: 100%; margin: 0; }
   #range { max-width: 100%; }
   .report-actions { display: flex; align-items: center; gap: 8px; }
@@ -370,8 +387,8 @@
   .waiting svg { animation: spin .8s linear infinite; }
   .modal a { color: var(--accent); font-weight: 600; }
 
-  #menu { position: fixed; z-index: 30; min-width: 180px; max-height: calc(100dvh - 16px); overflow: auto; padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow-pop); }
-  #menu button { display: flex; align-items: center; flex-wrap: wrap; gap: 0 9px; width: 100%; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: 15px; }
+  #menu { position: fixed; z-index: 30; width: max-content; min-width: 180px; max-height: calc(100dvh - 16px); overflow: auto; overflow-wrap: anywhere; padding: 5px; border: 1px solid var(--card-line); border-radius: var(--r-card); background: var(--popover); box-shadow: var(--shadow-pop); }
+  #menu button { display: flex; align-items: center; flex-wrap: wrap; gap: 0 9px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--r-ctl); background: transparent; text-align: left; font-size: 14px; }
   #menu button:hover, #menu button:focus-visible { background: var(--hover); }
   #menu button:focus-visible { outline-offset: -2px; }
   #menu button.danger { color: var(--bad); }
@@ -382,73 +399,70 @@
   #toast { position: fixed; z-index: 50; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; max-width: calc(100vw - 32px); padding: 8px 14px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 15px; font-weight: 600; box-shadow: var(--shadow-pop); }
   #toast.bad { background: var(--bad-fill); color: #ffffff; }
 
-  .pool-board { overflow: hidden; padding-bottom: 8px; }
+  #view-overview > .page-head { margin-bottom: 0; }
   .pool-claude { --series: var(--claude); }
   .pool-codex { --series: var(--codex); }
   .pool-grok { --series: var(--grok); }
   .pool-muse { --series: var(--muse); }
-  .pool-chart { position: relative; padding: 14px 22px 0; touch-action: pan-y; }
-  .pool-chart.narrow { padding: 12px 16px 0; }
-  .pool-chart > svg { display: block; width: 100%; overflow: visible; }
-  .pool-gut { position: absolute; left: 22px; right: 22px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 32px; }
-  .pool-title { display: flex; flex-direction: column; }
-  .pool-name { display: flex; align-items: center; gap: 8px; font-size: 17px; line-height: 20px; font-weight: 750; }
-  .pool-name i { width: 10px; height: 10px; border-radius: 50%; background: var(--series); }
-  .pool-big { margin-top: 5px; font-size: 44px; line-height: .92; font-weight: 750; letter-spacing: -.02em; }
-  .pool-big.stalled { color: var(--muted); }
-  .pool-chart :is(g, .probe, .pool-tip).stalled { --series: var(--muted); }
-  .pool-gut.vacant { align-items: baseline; gap: 4px 20px; }
-  .side .pool-gut.vacant { right: 22px; flex-direction: row; align-items: baseline; gap: 20px; }
-  .pool-gut.vacant .pool-stats, .side .pool-gut.vacant .pool-stats { display: flex; flex-direction: row; align-items: baseline; gap: 4px 20px; }
-  .pool-gut.vacant .pool-stat, .side .pool-gut.vacant .pool-stat { display: flex; flex-direction: row; gap: 6px; }
-  .pool-gut.vacant .pool-value { font-size: 13.5px; }
-  .pool-big .unit { margin-left: 6px; font-size: 15px; font-weight: 420; letter-spacing: 0; color: var(--muted); }
+  .pool-lane { padding: 20px 0 16px; border-bottom: 1px solid var(--line); }
+  .pool-head, .pool-title, .pool-name, .pool-stats, .pool-key, .pool-toggle, .pool-key span { display: flex; align-items: center; }
+  .pool-head, .pool-title { gap: 14px; flex-wrap: wrap; }
+  .pool-name { gap: 9px; font-size: 18px; font-weight: 700; }
+  .pool-name i { width: 9px; height: 9px; border-radius: 50%; background: var(--series); }
+  .pool-big { font-size: 37px; font-weight: 700; line-height: 1; letter-spacing: -.04em; }
+  .pool-big .unit { margin-left: 6px; font-size: 13px; font-weight: 420; letter-spacing: 0; color: var(--muted); }
   .pool-big .pill { margin-left: 10px; vertical-align: 3px; letter-spacing: 0; }
-  .pool-chart .pool-big.stalled { font-size: 27px; }
-  .pool-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; padding-bottom: 2px; white-space: nowrap; }
-  .pool-stat { display: flex; flex-direction: column; }
-  .pool-label { font-size: 13.5px; color: var(--muted); }
-  .pool-value { font-size: 15px; font-weight: 600; }
+  .pool-big.stalled { font-size: 27px; color: var(--muted); }
+  .pool-stats { flex-wrap: wrap; margin-left: auto; gap: 6px 24px; white-space: nowrap; }
+  .pool-stat { display: flex; flex-direction: column; line-height: 1.3; }
+  .pool-label, .pool-none { color: var(--muted); font-size: 13px; }
+  .pool-none { white-space: normal; }
+  .pool-value { font-weight: 600; }
   .pool-stat.warn .pool-value { color: var(--warn); }
-  .pool-label .estimate { text-decoration: underline dotted; text-underline-offset: 3px; }
-  .pool-label .pool-fable { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px; }
-  .pool-chart i.pool-fable { box-sizing: border-box; border-radius: 2px; border-top: 2px solid var(--series); background: color-mix(in srgb, var(--series) 50%, transparent); }
-  .side .pool-gut { right: auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 6px; }
-  .side .pool-big { font-size: 44px; }
-  .side .pool-stats { display: grid; grid-template-columns: auto auto; gap: 2px 6px; padding: 0; line-height: 18px; }
-  .side .pool-stat { display: contents; }
   .pool-stat.bad .pool-value { color: var(--bad); }
-  .pool-none { font-size: 13.5px; color: var(--muted); white-space: normal; }
-  .side .pool-value { font-size: 13.5px; text-align: right; }
-  .narrow .pool-gut { left: 16px; right: 16px; align-items: center; gap: 4px 10px; }
-  .narrow .pool-title { flex-direction: row; align-items: center; gap: 10px; }
-  .narrow .pool-big { margin: 0; font-size: 32px; }
-  .narrow .pool-stats { order: 1; flex-basis: 100%; flex-wrap: wrap; gap: 0 14px; padding: 0; font-size: 13.5px; }
-  .narrow .pool-stat { flex-direction: row; gap: 5px; }
-  .narrow .pool-value { font-size: inherit; font-weight: 420; color: var(--fg-2); }
-  .pool-chart text { font-size: 12.5px; fill: var(--muted); }
-  .pool-chart text.strong { fill: var(--fg); font-weight: 600; }
-  .pool-chart text.zone { font-size: 13.5px; }
-  .pool-chart .grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 3; }
-  .pool-chart .base { stroke: var(--line-strong); stroke-width: 1; }
-  .pool-chart .staff { stroke: var(--line-strong); stroke-width: 1; }
-  .pool-chart .lane-rule { stroke: var(--line); stroke-width: 1; }
-  .pool-chart .area { fill: color-mix(in srgb, var(--series) var(--pool-area), transparent); }
-  .pool-chart .area.sched { fill: color-mix(in srgb, var(--series) 4%, transparent); }
-  .pool-chart .area.fable { fill: color-mix(in srgb, var(--series) 42%, transparent); }
-  .pool-chart .area.fable.sched { fill: color-mix(in srgb, var(--series) 20%, transparent); }
-  .pool-chart .fable:is(.trace, .level, .riser) { stroke-width: 1.5; }
-  .pool-chart .trace { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-  .pool-chart .level { fill: none; stroke: var(--series); stroke-width: 2; stroke-dasharray: 4 5; stroke-linecap: round; }
-  .pool-chart .riser { stroke: var(--series); stroke-width: 2; stroke-linecap: round; }
-  .pool-chart .nowline { stroke: var(--muted); stroke-dasharray: 3 3; }
-  .pool-chart .now { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
-  .pool-chart .cross { stroke: var(--fg-2); stroke-width: 1; }
+  .pool-label .estimate { text-decoration: underline dotted; text-underline-offset: 3px; }
+  .pool-label .pool-fable { display: inline-block; width: 9px; height: 9px; margin-right: 6px; }
+  .pool-lane i.pool-fable { border-radius: 50%; background: var(--series); box-shadow: 0 0 0 1px var(--fg); }
+  .pool-toggle { color: var(--fg-2); }
+  .pool-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+  .pool-brief { margin-top: 12px; padding-inline: 16px; border-radius: var(--r-card); border: 1px solid var(--card-line); background: var(--card-bg); }
+  .pool-brief > div { display: grid; grid-template-columns: 1.2fr 2fr; gap: 20px; padding-block: 12px; align-items: center; font-size: 13px; }
+  .pool-brief > div + div { border-top: 1px solid var(--line); }
+  .pool-brief .identity { min-width: 0; overflow-wrap: anywhere; }
+  .pool-brief .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr)); gap: 12px 20px; }
+  .pool-brief .cell-name { display: block; }
+  .pool-brief .cell-reset { display: none; }
+  .pool-brief .acct-void { grid-column: 1 / -1; }
+  .pool-chart { position: relative; margin-top: 13px; touch-action: pan-y; user-select: none; }
+  .pool-chart.stalled { --series: var(--muted); }
+  .pool-chart > svg { display: block; width: 100%; cursor: crosshair; }
+  .pool-chart text { font: 11px var(--mono); fill: var(--muted); }
+  .pool-chart text.strong { fill: var(--fg); }
+  .pool-chart .now { fill: var(--fg); stroke: var(--bg); stroke-width: 2; }
+  .pool-chart .cross { stroke: var(--fg); stroke-dasharray: 2 3; }
+  .pool-chart .probe { fill: var(--surface); stroke: var(--series); stroke-width: 2; }
+  .pool-key { margin-top: 13px; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 13px; }
+  .pool-key span { gap: 7px; }
+  .pool-key span:last-child { margin-left: auto; }
+  .refills { margin-top: 24px; }
+  .refills h2 { margin-bottom: 6px; }
+  .refills div { display: flex; align-items: center; gap: 6px 16px; padding: 10px 0; flex-wrap: wrap; font-size: 14px; }
+  .refills div + div, .refills details { border-top: 1px solid var(--line); }
+  .refills summary { padding: 10px 0; cursor: pointer; font-size: 14px; color: var(--fg-2); }
+  .refills time { margin-left: auto; color: var(--muted); }
+  .refills strong { color: var(--series); text-align: right; min-width: 70px; }
+  .pool-key i { width: 4px; height: 4px; border-radius: 50%; box-shadow: 6px 0, 0 6px, 6px 6px; margin: 0 6px 6px 0; background: currentColor; }
+  .pool-key .future { opacity: .48; }
+  .narrow .pool-head { gap: 10px 6px; }
+  .narrow .pool-toggle { margin-left: auto; padding: 5px 7px; }
+  .narrow .pool-big { font-size: 28px; }
+  .narrow .pool-name { font-size: 16px; }
+  .narrow .pool-title { gap: 8px; }
+  .narrow .pool-stats { order: 1; flex-basis: 100%; margin: 0; gap: 5px 14px; }
+  .narrow .pool-stat { flex-direction: row; align-items: baseline; gap: 4px; font-size: 13px; }
+  .narrow .pool-brief > div { grid-template-columns: 1fr; gap: 8px; }
   .pool-tip { position: absolute; top: 0; z-index: 5; padding: 5px 10px 6px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
   .pool-tip time { display: block; margin-bottom: 2px; font-weight: 600; }
-  .pool-chart .probe { fill: var(--surface); stroke: var(--series); stroke-width: 2; }
-  .pool-chart.probing .refill { visibility: hidden; }
-  .pool-chart .refill { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
   .pool-tip div { display: flex; align-items: center; gap: 7px; color: var(--fg-2); }
   .pool-tip { min-width: min-content; }
   .narrow .pool-tip { padding: 5px 8px; line-height: 1.25; }
@@ -480,11 +494,12 @@
   .usage-chart { position: relative; min-width: 0; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); touch-action: pan-y; }
   .usage-chart h2 { margin-bottom: 8px; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: 0; }
   .usage-chart svg { display: block; width: 100%; overflow: visible; }
-  .usage-chart text { font-size: 12.5px; fill: var(--muted); }
-  .usage-chart .grid { stroke: var(--line); stroke-width: 1; }
+  .usage-chart text { font: 11px var(--mono); fill: var(--muted); }
+  .usage-chart .grid { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 1 5; stroke-linecap: round; }
   .usage-chart .base { stroke: var(--line-strong); stroke-width: 1; }
   .usage-chart .cross { fill: color-mix(in srgb, var(--fg) 7%, transparent); }
   .usage-chart .bar { fill: var(--series); }
+  .usage-chart .dotted { stroke: var(--series); stroke-width: 4; stroke-linecap: round; fill: none; }
   .usage-chart .bar.part { fill: color-mix(in srgb, var(--series) 50%, var(--surface)); stroke: var(--series); stroke-width: 1; stroke-dasharray: 3 2; }
   #usage-body.loading { opacity: .55; transition: opacity .15s; }
   .partial { margin-left: .06em; color: var(--muted); font-weight: 420; }
@@ -516,18 +531,23 @@
   .usage-table td.name { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .usage-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .usage-name > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-  .usage-share { height: 3px; margin-top: 5px; border-radius: 2px; background: var(--series, var(--brand)); }
+  .usage-share { height: 6px; margin-top: 4px; color: var(--series, var(--brand)); }
   .usage-table td.rank { width: 1%; color: var(--muted); }
   .usage-table .unpriced { color: var(--muted); }
 
+  .machine-row { display: grid; grid-template-columns: minmax(0, 1.5fr) 18% 22% minmax(0, 1fr) 32px; align-items: center; gap: 10px; padding: 13px 0; border-bottom: 1px solid var(--card-line); }
+  .machine-row.labels { padding: 6px 0; font-size: 13.5px; color: var(--muted); }
   #machine-list { list-style: none; padding: 0; margin: 0; }
-  #machine-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 10px; padding: 12px 10px 12px 16px; }
-  body.guest #machine-list li { grid-template-columns: minmax(0, 1fr) auto; }
-  #machine-list li + li { border-top: 1px solid var(--line); }
-  #machine-list .update-cell { grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-start; }
-  #machine-list .update-cell:empty { display: none; }
-  #machine-list .status-cell { flex-direction: column; align-items: start; gap: 4px; }
-  .routing-off { display: flex; align-items: center; gap: 8px; }
+  #machine-list li:focus { background: var(--warn-soft); }
+  #machine-list .update-cell { overflow-wrap: anywhere; }
+  @media (max-width: 760px) {
+    .machine-row { grid-template-columns: minmax(0, 1fr) auto 40px; gap: 6px 10px; }
+    .machine-row.labels { display: none; }
+    .machine-row .icon-btn { grid-area: 1 / 3; }
+    .routing-cell, .update-cell { grid-column: 1 / -1; justify-content: flex-start; }
+    .routing-cell .sr-only { position: static; width: auto; height: auto; margin: 0; clip-path: none; color: var(--muted); }
+    .update-cell:empty { display: none; }
+  }
   @media (max-width: 380px) { .panel .seg button[data-install] { padding: 0 4px; font-size: 13.5px; line-height: 1.1; white-space: normal; } }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   @container (max-width: 860px) {
@@ -543,23 +563,22 @@
   }
   @media (max-width: 760px) {
     #quota-key { order: 1; flex-basis: 100%; font-size: 12.5px; }
-    .routing-off { flex-direction: column; align-items: start; gap: 4px; }
     .col { padding-inline: 1px; }
     .nav { gap: 12px; font-size: 14px; }
-    #nav-machines { white-space: normal; line-height: 1.1; text-align: left; }
+    #nav-machines { white-space: normal; text-wrap: balance; line-height: 1.1; text-align: left; }
     .page-head { gap: 8px; }
     h1 { font-size: 22px; }
-    .report-actions { flex-wrap: wrap; gap: 5px; }
-    #machines { font-size: 13px; min-height: 32px; height: auto; padding: 4px 8px; }
+    .report-actions { flex-wrap: wrap; }
+    #machine-status { font-size: 13px; gap: 5px; }
     main { padding-block: 16px 32px; }
     #stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #stats, #usage-summary { padding: 12px; gap: 12px; }
     #usage-summary .stat-value, #stats .stat-value { font-size: 18px; }
     #machine-list .btn.small { height: 40px; }
-    #drawer .page-head { padding-block: 12px; }
-    #range, #report, #overview-filter { height: 36px; font-size: 14px; padding-inline: 6px; }
-    .update-all { height: 40px; margin-left: 4px; }
-    .update-all.check { width: 40px; }
+    #range, #report, #overview-filter { height: 36px; }
+    #range, #overview-filter { padding-left: 9px; }
+    .seg button { padding-inline: 8px; }
+    .update-all { height: 40px; }
     #menu button { min-height: 44px; }
     .banked { padding: 11px 6px; margin: -11px -6px; }
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
@@ -579,10 +598,9 @@
     .usage-provider-sub span { display: inline; }
     .usage-provider-sub span + span::before { content: ", "; }
     .usage-big { font-size: 32px; }
-    .usage-controls { width: 100%; }
-    .usage-controls .seg { flex: 1 1 auto; }
+    .usage-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .usage-controls .seg { grid-column: 1 / -1; }
     .usage-controls .seg button { flex: 1 1 auto; padding: 0 6px; }
-    .usage-controls .select { flex: 1 1 140px; }
     .usage-controls .select select { width: 100%; height: 40px; }
     .panel .btn { height: 40px; }
     .usage-table .rank { display: none; }
@@ -595,8 +613,9 @@
     .acct-cols, .acct { padding-left: 16px; }
     .acct-menu .icon-btn, #machine-list .icon-btn { width: 40px; height: 40px; }
     .acct-menu { margin: -6px -4px -6px -6px; }
-    .panel, .first-run .empty { padding-left: 16px; padding-right: 16px; }
-    .page-head .btn, .seg button { height: 40px; }
+    #machine-setup, .first-run .empty { padding-left: 16px; padding-right: 16px; }
+    .page-head .btn { height: 40px; }
+    .seg button { height: 34px; }
     .alert-row { flex-wrap: wrap; align-items: flex-start; }
     .alert-text { flex: 1 1 calc(100% - 28px); }
     .alert-row .btn { margin-left: 28px; flex: none; height: 40px; }
@@ -613,11 +632,19 @@
     .log-scroll { max-height: none; overflow-x: auto; }
     #request-log .lat { width: 70px; padding-right: 12px; }
     #request-log .acct-cell { padding-left: 12px; }
-    .select::after { top: 15px; }
+  }
+  @media (max-width: 380px) {
+    .nav { gap: 8px; font-size: 13px; }
+  }
+  @media (max-width: 480px) {
+    .report-actions { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #range { width: 100%; }
+    .report-actions .btn { padding-inline: 6px; }
   }
 </style>
 </head>
 <body>
+<div class="grain" aria-hidden="true"></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-3.9L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 3.9L20 15M20 20v-5h-5"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
@@ -634,9 +661,11 @@
     <a href="#overview" data-view="overview">Overview</a>
     <span class="guest-label">Guest</span>
     <a href="#activity" data-view="activity">Activity</a>
-    <button class="btn" id="machines" aria-haspopup="dialog" disabled><span class="dot" id="top-dot"></span><span id="nav-machines">Machines</span></button>
+    <a href="#machines" data-view="machines">Machines</a>
+    <button id="machine-status" disabled><span class="dot" id="top-dot"></span><span id="nav-machines"></span></button>
   </nav>
 </header>
+<div id="viewport" tabindex="0">
 <main>
   <div id="connection" class="alerts" hidden></div>
   <div id="unavailable" hidden><div class="page-head"><div><h1 id="down-title"></h1></div></div><div class="unavailable"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><strong id="unavailable-title">Can't reach the hub</strong><span id="unavailable-detail">Retrying every few seconds.</span></div></div>
@@ -646,7 +675,7 @@
   <section id="view-overview" hidden>
     <div class="page-head">
       <h1 id="quota-title">Weekly quota</h1>
-      <select id="overview-filter" aria-label="Show provider" hidden></select>
+      <span class="select"><select id="overview-filter" aria-label="Show provider" hidden></select></span>
     </div>
     <div id="pool"></div>
     <div class="sr-only" role="status" id="pool-status"></div>
@@ -664,12 +693,12 @@
     <div class="page-head">
       <div><h1>Usage</h1><div class="page-sub" id="usage-sub"></div></div>
       <div class="report-actions">
-        <select id="range" aria-label="Usage period">
+        <span class="select"><select id="range" aria-label="Usage period">
           <option value="24h">Last 24 hours</option>
           <option value="7d" selected>Last 7 days</option>
           <option value="30d">Last 30 days</option>
           <option value="90d">Last 90 days</option>
-        </select>
+        </select></span>
         <button class="btn" id="report" aria-expanded="false" aria-controls="usage-controls usage-body">View report</button>
       </div>
     </div>
@@ -701,36 +730,35 @@
     </div>
     <div class="card log"><div class="log-scroll"><table id="request-log"></table></div></div>
   </section>
-</main>
-<dialog id="drawer" aria-label="Machines">
-  <div class="sheet">
+  <section id="view-machines" hidden>
     <div class="page-head">
       <div><h1>Machines</h1><div class="page-sub" id="machines-sub"></div></div>
-      <span id="update-all"></span>
-      <button id="close-drawer" class="btn" autofocus>Close</button>
+      <button class="btn" id="add-machine" aria-expanded="false" aria-controls="machine-setup"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add a machine</button>
     </div>
-    <ul class="card" id="machine-list"></ul>
-    <div class="panels">
-      <details class="card panel">
-        <summary>Add a machine</summary>
-        <div class="row"><button class="btn" id="find-machines">Find machines</button></div>
-        <div class="found" id="found-machines" hidden></div>
-        <p>To add one by hand, run this on the new machine. It must be on your tailnet.</p>
-        <div class="seg" role="group" aria-label="Install method">
-          <button data-install="command" aria-pressed="true">macOS and Linux</button>
-          <button data-install="windows_command" aria-pressed="false">Windows</button>
-          <button data-install="agent_prompt" aria-pressed="false">Agent prompt</button>
-        </div>
-        <div class="code-block"><span class="code-text" id="install-text"></span><button class="icon-btn" id="install-copy" title="Copy" aria-label="Copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
-      </details>
-      <details class="card panel">
+    <div class="card panel" id="machine-setup" hidden>
+      <div class="row"><button class="btn" id="find-machines">Find machines</button></div>
+      <div class="found" id="found-machines" hidden></div>
+      <p>To add one by hand, run this on the new machine. It must be on your tailnet.</p>
+      <div class="seg" role="group" aria-label="Install method">
+        <button data-install="command" aria-pressed="true">macOS and Linux</button>
+        <button data-install="windows_command" aria-pressed="false">Windows</button>
+        <button data-install="agent_prompt" aria-pressed="false">Agent prompt</button>
+      </div>
+      <div class="code-block"><span class="code-text" id="install-text"></span><button class="icon-btn" id="install-copy" title="Copy" aria-label="Copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+    </div>
+    <div class="machine-row labels" aria-hidden="true"><span>Machine</span><span>Status</span><span>Routing</span></div>
+    <ul id="machine-list"></ul>
+    <div class="machine-tools">
+      <span id="update-all"></span>
+      <details class="panel">
         <summary>Customize this dashboard</summary>
         <div class="row"><button class="btn" id="customize-copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy prompt</button></div>
         <p>Paste the prompt into your coding agent. It can change the colors, fonts, and layout, or build a new page.</p>
       </details>
     </div>
-  </div>
-</dialog>
+  </section>
+</main>
+</div>
 <div id="menu" role="menu" hidden></div>
 <div id="expiries" role="dialog" aria-labelledby="expiry-title" tabindex="-1" inert><strong id="expiry-title">Reset expiries</strong><ol id="expiry-list"></ol></div>
 <div id="tip" hidden></div>
@@ -791,6 +819,36 @@ let loginTimer = null;
 let toastTimer = null;
 let pollTimer = null;
 let menuAnchor = null;
+
+const viewport = $("viewport");
+
+function setupGrain() {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 224;
+  const ctx = tile.getContext("2d");
+  if (!ctx) return;
+  const image = ctx.createImageData(tile.width, tile.height);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const v = Math.random() + Math.random() - 1;
+    image.data.fill(v > 0 ? 255 : 0, i, i + 3);
+    image.data[i + 3] = Math.abs(v) * 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  const grain = document.querySelector(".grain");
+  grain.style.setProperty("--tile", `url(${tile.toDataURL()})`);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const update = () => {
+    const range = viewport.scrollHeight - viewport.clientHeight;
+    const progress = range > 0 ? Math.max(0, Math.min(1, viewport.scrollTop / range)) : 0;
+    grain.style.setProperty("--drift", reduced.matches ? 0 : progress * 0.3);
+  };
+  viewport.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  reduced.addEventListener("change", update);
+  update();
+  new ResizeObserver(update).observe(document.querySelector("main"));
+}
+setupGrain();
 
 function setHtml(id, html, { isolateLayout = false } = {}) {
   if (rendered.get(id) === html) return;
@@ -1106,7 +1164,8 @@ function renderAlerts(d) {
   $("alerts").hidden = !rows.length;
   $("alerts").classList.toggle("urgent", rows.length > 0);
   setHtml("alerts", rows.join(""));
-  if (moving && $("drawer").open) $("drawer").close();
+  $("view-machines").inert = Boolean(moving);
+  if (moving && currentView() === "machines") closeMenu();
 }
 
 function stat(label, value, sub, subClass = "", valueClass = "") {
@@ -1229,7 +1288,7 @@ function scrollToRequests() {
 
 function requestRowsTop() {
   const table = $("request-log");
-  const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar")) || 0;
+  const top = viewport.getBoundingClientRect().top;
   return Math.max(table.querySelector("th.acct-cell")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
 }
 
@@ -1255,7 +1314,7 @@ function holdRequestRow(held) {
   const offset = rowOffset(row, held.inBox);
   const shift = offset === held.before ? 0 : offset - held.at;
   if (shift && held.inBox) $("request-log").parentElement.scrollTop += shift;
-  else if (shift) window.scrollBy(0, shift);
+  else if (shift) viewport.scrollBy(0, shift);
   const landed = rowOffset(row, held.inBox);
   requestHold = { id: held.id, inBox: held.inBox, at: Math.abs(landed - held.at) < 1 ? held.at : landed, landed };
 }
@@ -1279,7 +1338,7 @@ function renderUpdateAll(d) {
   const label = `Update all machines to v${esc(d.latest_version)}`;
   const button = updatable(d).length
     ? `<button class="update-all" data-update-all data-tip="${label}" aria-label="${label}">${icon("up")}Update all</button>`
-    : `<button class="update-all check" data-check-updates data-tip="Check for updates" aria-label="Check for updates">${icon("refresh")}</button>`;
+    : `<button class="update-all check" data-check-updates>${icon("refresh")}Check for updates</button>`;
   setHtml("update-all", button);
 }
 
@@ -1290,17 +1349,18 @@ function updateCell(m, version) {
   }
   const failed = updateFailed(m) ? `<span class="pill bad" data-tip="${masked(m.update.error)}">Update failed</span>` : "";
   if (!m.outdated || m.guest) return failed;
-  if (!m.online) return `<span class="pill warn">Update available</span>`;
+  if (!m.online) return failed || `<span class="pill warn">Update available</span>`;
   return `${failed}<button class="btn small" data-update="${esc(m.hostname)}">${failed ? "Retry" : `Update to v${esc(version)}`}</button>`;
 }
 
 const roleBadge = (m) => m.role === "hub" ? '<span class="badge">Hub</span>' : m.guest ? '<span class="badge" data-tip="Signs in to Tailscale as another user. It can use the hub, but the hub does not change its settings or update it.">Guest</span>' : "";
 
-function routingPill(m, guest) {
-  if (!m.online || m.routing !== false) return "";
-  const pill = '<span class="pill warn" data-tip="Uses its own logins">Routing off</span>';
-  if (guest || m.guest) return pill;
-  return `<span class="routing-off">${pill}<button class="btn small" data-routing="${esc(m.hostname)}" data-on="true" aria-label="Turn on routing for ${esc(m.hostname)}">Turn on</button></span>`;
+function routingCell(m, guest) {
+  if (!m.online || wantsToJoin(m) || m.routing == null) return '<span class="muted">—</span>';
+  if (m.routing) return "On";
+  const off = '<span class="warn" data-tip="Uses its own logins">Off</span>';
+  if (guest || m.guest) return off;
+  return `${off}<button class="btn small" data-routing="${esc(m.hostname)}" data-on="true" aria-label="Turn on routing for ${esc(m.hostname)}">Turn on</button>`;
 }
 
 const wantsToJoin = (m) => m.access === "pending";
@@ -1317,33 +1377,34 @@ function machineMenuButton(m) {
   return `<button class="icon-btn" data-menu data-machine="${esc(m.hostname)}" title="More actions" aria-label="More actions for ${esc(m.hostname)}" aria-haspopup="menu">${icon("more")}</button>`;
 }
 
-function statusCell(m, guest) {
-  if (wantsToJoin(m)) return `<span class="status-cell"><span class="pill warn">Wants to join</span></span>`;
-  return `<span class="status-cell"><span class="state"><span class="dot ${m.online ? "on" : ""}"></span>${m.online ? "Online" : "Offline"}</span>${routingPill(m, guest)}</span>`;
-}
-
 function renderMachines(d) {
   const online = d.machines.filter((m) => m.online).length;
-  const waiting = d.machines.filter(wantsToJoin).length;
-  const issue = waiting ? `${waiting} pending` : d.machines.some(updateFailed) ? "Update failed"
-    : !d.guest && updatable(d).length ? "Update available"
-    : d.machines.some((m) => m.online && m.routing === false) ? "Routing off" : "";
-  $("machines").disabled = d.hub.state?.state === "moving";
-  $("machines").classList.toggle("warn", Boolean(issue));
-  $("nav-machines").textContent = issue ? `Machines · ${issue}` : `${online}/${d.machines.length} machines`;
+  const pending = d.machines.filter(wantsToJoin);
+  const waiting = pending.length;
+  const [target, issue] = [
+    [pending[0], `${waiting} pending`],
+    [d.machines.find(updateFailed), "Update failed"],
+    [!d.guest && updatable(d)[0], "Update available"],
+    [d.machines.find((m) => m.online && m.routing === false), "Routing off"]
+  ].find(([m]) => m) || [];
+  $("machine-status").disabled = $("view-machines").inert;
+  $("machine-status").classList.toggle("warn", Boolean(issue));
+  $("nav-machines").textContent = issue || `${online}/${d.machines.length} online`;
+  $("machine-status").setAttribute("aria-label", `Machines, ${$("nav-machines").textContent}${target ? ", " + target.hostname : ""}`);
   $("machines-sub").textContent = `${online} of ${d.machines.length} online${waiting ? ` · ${waiting} pending` : ""}`;
   const machines = [...d.machines].sort((a, b) => Number(wantsToJoin(b)) - Number(wantsToJoin(a)));
   const focus = focusedIn("machine-list");
   setHtml("machine-list", machines.map((m) => `
-    <li class="${m.online ? "" : "offline"}">
+    <li class="machine-row${m.online ? "" : " offline"}"${m === target ? ` id="machine-issue" tabindex="-1" data-focus="issue-${esc(m.id || m.hostname)}"` : ""}>
       <div>
         <span class="machine-name"><span class="host">${esc(m.hostname)}</span>${roleBadge(m)}</span>
         ${m.guest ? `<div class="cell-sub">${m.user ? breakableEmail(mask(m.user)) : "Tagged machine"}</div>` : ""}
         <div class="cell-sub">v${esc(m.version)}${m.online ? "" : `, last seen ${esc(ago(m.last_seen))}`}</div>
       </div>
-      ${statusCell(m, d.guest)}
-      ${machineMenuButton(m)}
+      <div class="status-cell">${wantsToJoin(m) ? '<span class="pill warn">Wants to join</span>' : `<span class="dot ${m.online ? "on" : ""}"></span>${m.online ? "Online" : "Offline"}`}</div>
+      <div class="routing-cell"><span class="sr-only">Routing </span>${routingCell(m, d.guest)}</div>
       <div class="update-cell">${wantsToJoin(m) ? guestButtons(m) : updateCell(m, d.latest_version)}</div>
+      ${machineMenuButton(m)}
     </li>`).join(""));
   refocus("machine-list", focus);
   renderInstall();
@@ -1456,7 +1517,6 @@ const POOL_NOISE = 1.5;
 const FABLE_SHARE_OF_WEEKLY = 0.5;
 let poolGeom = null;
 let poolPointer = null;
-const poolHeads = {};
 
 const pct = (v) => `${Math.round(v)}%`;
 const pctLeft = (v) => (v > POOL_EMPTY && v < 0.5 ? "<1%" : pct(v));
@@ -1639,35 +1699,95 @@ function poolStats(p) {
   const off = !enabled;
   const guest = document.body.classList.contains("guest");
   if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No enabled account reports quota"}</div>`;
-  stats.push(poolStat(`Burn<span class="since">, last ${POOL_BURN_H}h</span>`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
+  stats.push(poolStat(`Burn`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
   const refill = nextRefill(p);
   if (refill) stats.push(poolStat(`<span class="estimate" tabindex="0" data-focus="refill-${esc(p.provider)}" data-tip="${REFILL_TIP}">Next refill<span class="sr-only">. ${REFILL_TIP}</span></span>`, refill, p.now <= POOL_EMPTY ? "warn" : ""));
   if (p.scope) stats.push(poolStat(`<i class="pool-fable"></i>Can be ${esc(p.scope)}`, pctLeft(p.nowScoped), p.nowScoped <= POOL_EMPTY ? "warn" : ""));
   return stats.join("");
 }
 
-function poolGutter(l, side) {
-  const p = l.pool;
-  const none = l.stalled ? '<span class="pill bad">None ready</span>' : "";
-  const name = `<div class="pool-name"><i></i>${esc(providerName(p.provider))}</div>`;
-  if (l.empty) return `<div class="pool-gut vacant pool-${esc(p.provider)}" style="top:${l.headTop}px">${name}${none}<div class="pool-stats">${poolStats(p)}</div></div>`;
-  return `<div class="pool-gut pool-${esc(p.provider)}" style="top:${l.headTop}px${side ? `;width:${side}px` : ""}">
-    <div class="pool-title">${name}<div class="pool-big${l.stalled ? " stalled" : ""}">${esc(pctLeft(p.now))}<span class="unit">left</span>${none}</div></div>
+const openPools = new Set();
+
+function poolHeader(lane) {
+  const p = lane.pool;
+  const n = p.accounts.length;
+  const none = lane.stalled ? '<span class="pill bad">None ready</span>' : "";
+  const quota = lane.empty ? none : `<div class="pool-big${lane.stalled ? " stalled" : ""}">${esc(pctLeft(p.now))}<span class="unit">left</span>${none}</div>`;
+  return `<div class="pool-head">
+    <div class="pool-title"><h2 class="pool-name"><i></i>${esc(providerName(p.provider))}</h2>${quota}</div>
     <div class="pool-stats">${poolStats(p)}</div>
+    <button class="pool-toggle" data-focus="accounts-${esc(p.provider)}" aria-controls="brief-${esc(p.provider)}" aria-expanded="${openPools.has(p.provider)}">${n} account${n === 1 ? "" : "s"}${icon("down")}</button>
   </div>`;
 }
 
-let labelProbe = null;
-function labelWidth(text) {
-  if (!labelProbe) {
-    document.body.insertAdjacentHTML("beforeend", '<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><text style="font-size:12.5px;font-weight:600"></text></svg>');
-    labelProbe = document.body.lastElementChild.firstChild;
-  }
-  labelProbe.textContent = text;
-  return labelProbe.getComputedTextLength();
+function poolBrief(p) {
+  if (!openPools.has(p.provider)) return "";
+  return p.accounts.map((a) => {
+    const cols = windowColumns([a]);
+    return `<div><div class="identity">${masked(a.email || a.id)} · ${statusPill(a) || "Ready"}</div><div class="meters">${renderMeters(a, cols, cols.length)}</div></div>`;
+  }).join("");
 }
 
-function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
+function poolPlot(lane, width) {
+  const { pool: p, h, y } = lane;
+  const half = Math.max(1, Math.floor((width - 8) / 11.4));
+  const dx = (width - 8) / (2 * half);
+  const rows = Math.round((h - 10) / dx);
+  const dy = (h - 10) / rows;
+  const base = y(0);
+  const dots = { empty: "", past: "", future: "", edge: "", scope: "", now: "" };
+  for (let i = -half; i <= half; i++) {
+    const x = (width / 2 + i * dx).toFixed(2);
+    const t = i / half * POOL_AHEAD_H;
+    const v = poolValueAt(p, t);
+    const column = (n, from = 0) => `M${x} ${(base - from * dy).toFixed(2)}v-${((n - from) * dy + 0.1).toFixed(2)}`;
+    const top = v === null || v <= POOL_EMPTY ? -1 : Math.round((v / 100) * rows);
+    if (top < rows) dots.empty += column(rows, top + 1);
+    if (top < 0) continue;
+    dots[i === 0 ? "now" : i < 0 ? "past" : "future"] += column(top);
+    if (i > 0) dots.edge += column(top, top);
+    const scoped = p.scope && poolValueAt(p, t, "s");
+    if (scoped > POOL_EMPTY && i !== 0) {
+      const cap = Math.round((scoped / 100) * rows);
+      dots.scope += column(cap, cap);
+    }
+  }
+  const ticks = width < 320 ? [-7, 0, 7] : [-7, -3, 0, 3, 7];
+  const axis = ticks.map((day) => {
+    const anchor = day === -7 ? "start" : day === 7 ? "end" : "middle";
+    const label = day ? `${day > 0 ? "+" : "−"}${Math.abs(day)}d` : "Now";
+    return `<text x="${width * (day + 7) / 14}" y="${h + 15}" class="${day ? "" : "strong"}" text-anchor="${anchor}">${label}</text>`;
+  }).join("");
+  const summary = `${providerName(p.provider)}, ${pctLeft(p.now)} left. Last seven days and next seven days. Click or use left and right to inspect quota, up and down to change provider.`;
+  return `<div class="pool-chart${lane.stalled ? " stalled" : ""}" data-provider="${esc(p.provider)}">
+    <svg viewBox="0 0 ${width} ${h + 21}" role="img" tabindex="0" data-focus="forecast" aria-label="${esc(summary)}">
+      <g fill="none" stroke="var(--series)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 ${dy}">
+        <path d="${dots.empty}" stroke="var(--line-strong)" stroke-width="2"/>
+        <path d="${dots.past}"/><path d="${dots.future}" opacity=".47"/><path d="${dots.edge}"/>
+        <path d="${dots.scope}" stroke="var(--fg)" stroke-width="1.6" opacity=".8"/>
+        <path d="${dots.now}" stroke="var(--fg)"/>
+      </g>
+      <circle class="now" cx="${width / 2}" cy="${y(p.now)}" r="4.1"/>
+      <line class="cross" y1="0" y2="${h}" visibility="hidden"/><circle class="probe" r="4" visibility="hidden"/>
+      ${axis}
+    </svg><div class="pool-tip" hidden></div>
+  </div>`;
+}
+
+function upcomingRefills(lanes, at) {
+  const refills = lanes.flatMap(({ pool }) => pool.refills.filter((r) => !r.past).map((r) => ({ ...r, provider: pool.provider })));
+  if (!refills.length) return "";
+  const rows = refills.sort((a, b) => a.t - b.t).map((r) =>
+    `<div class="pool-${esc(r.provider)}"><span><i class="dot ${esc(r.provider)}"></i> ${esc(providerName(r.provider))}</span>
+      <time>${esc(forecastTime.format(at(r.t)))}</time><strong>to ${esc(pctLeft(r.to))}</strong></div>`);
+  const limit = 4;
+  const more = rows.length > limit ? `<details id="more-refills" ${$("more-refills")?.open ? "open" : ""}>
+    <summary data-focus="more-refills">${rows.length - limit} more</summary>${rows.slice(limit).join("")}</details>` : "";
+  return `<div class="refills"><h2>Upcoming refills</h2>${rows.slice(0, limit).join("")}${more}</div>`;
+}
+
+function renderPools(d) {
+  const focus = focusedIn("pool");
   if ($("view-overview").hidden) return;
   const { all, shown } = overviewProviders(d);
   $("overview-filter").hidden = all.length < 2;
@@ -1686,161 +1806,30 @@ function renderPools(d, remeasured = false, focus = focusedIn("pool")) {
   const windows = lanes.flatMap(({ pool }) => pool.accounts.filter((a) => a.enabled).map(poolWindow)).filter(Boolean);
   const weekly = windows.length && windows.every((w) => w.duration_secs === 7 * 86400);
   $("quota-title").textContent = weekly ? "Weekly quota" : "Pooled quota";
-  const outer = $("pool").clientWidth;
-  if (!outer) return;
-  const side = outer >= 610 ? 218 : 0;
-  const narrow = !side;
-  const pad = narrow ? 16 : 22;
-  const width = outer - 2 - pad * 2;
-  const padL = side ? side + 62 : 40, padR = narrow ? 6 : 14;
-  const plotW = width - padL - padR;
-  for (const l of lanes) {
-    l.empty = !l.pool.size;
-    l.stalled = l.pool.accounts.some((a) => a.enabled) && !l.pool.accounts.some(isReady);
-  }
-  const charted = lanes.filter((l) => !l.empty);
-  const last = charted[charted.length - 1];
-  let y = 22;
-  for (const l of lanes) {
-    l.rule = side ? y - 8 : y;
-    l.headTop = side ? y + (l.empty ? 24 : 14) : y + 26;
-    l.top = side ? y + 12 : l.headTop + (poolHeads[l.pool.provider] ?? 52) + (l.empty ? 0 : 12);
-    l.h = l.empty ? (side ? 20 : 0) : side ? 144 : 120;
-    y = l.top + l.h + (side ? (l === last && l !== lanes[lanes.length - 1] ? 46 : 24) : l.empty ? 4 : 34);
-  }
-  const bottom = lanes[lanes.length - 1].top + lanes[lanes.length - 1].h;
-  const height = bottom + 22;
-  const x = (t) => padL + ((t + POOL_BACK_H) / (POOL_BACK_H + POOL_AHEAD_H)) * plotW;
+  const width = $("pool").clientWidth;
+  if (!width) return;
+  const narrow = width < 680;
+  const h = narrow ? 102 : 120;
+  const y = (v) => h - 5 - (v / 100) * (h - 10);
+  const plotW = width - 8;
+  const x = (t) => 4 + ((t + POOL_BACK_H) / (POOL_BACK_H + POOL_AHEAD_H)) * plotW;
   const at = (hours) => new Date(now + hours * HOUR_MS);
-  const day = (date) => date.toLocaleDateString([], { weekday: "short" });
-  const parts = [];
-
-  const midnights = [];
-  const first = new Date(now - POOL_BACK_H * HOUR_MS);
-  first.setHours(24, 0, 0, 0);
-  for (let m = first.getTime(); (m - now) / HOUR_MS <= POOL_AHEAD_H; m += 24 * HOUR_MS) midnights.push((m - now) / HOUR_MS);
-  for (const l of charted) for (const t of midnights) parts.push(`<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${l.top}" y2="${l.top + l.h}"/>`);
-  for (const l of lanes.slice(1)) parts.push(`<line class="lane-rule" x1="${-pad}" x2="${width + pad}" y1="${l.rule}" y2="${l.rule}"/>`);
-  const nowSpans = [...(last ? [[2, 18]] : []), ...charted.map((l) => [l.top, l.top + l.h + (narrow || l === last ? 6 : 0)])];
-  for (const [y1, y2] of nowSpans) parts.push(`<line class="nowline" x1="${x(0)}" x2="${x(0)}" y1="${y1}" y2="${y2}"/>`);
-  const projected = lanes.some((l) => l.pool.size && l.pool.burn !== null);
-  if (last) parts.push(`<text class="zone" x="${x(0) - 10}" y="13" text-anchor="end">History</text><text class="zone" x="${x(0) + 10}" y="13">${projected ? "Forecast" : "Scheduled resets"}</text>`);
-
-  for (const l of lanes) {
+  const rows = lanes.map((l) => {
     const p = l.pool;
-    const yv = (v) => l.top + l.h - (v / 100) * l.h;
-    const base = l.top + l.h;
-    const g = [];
-    l.y = yv;
-    if (l.empty) continue;
-    for (const v of [25, 50, 75, 100]) g.push(`<line class="grid" x1="${padL}" x2="${padL + plotW}" y1="${yv(v)}" y2="${yv(v)}"/>${narrow && v % 50 ? "" : `<text x="${padL - 12}" y="${yv(v) + 4}" text-anchor="end">${v}%</text>`}`);
-    g.push(`<text x="${padL - 12}" y="${base + 4}" text-anchor="end">0</text>`);
-    for (let v = 0; v <= 100; v += 10) g.push(`<line class="staff" x1="${padL - (v % 50 ? 4 : 8)}" x2="${padL}" y1="${yv(v)}" y2="${yv(v)}"/>`);
-    g.push(`<line class="staff" x1="${padL}" x2="${padL}" y1="${l.top}" y2="${base}"/>`);
-    const path = (pts, k = "v") => pts.map((pt, i) => `${i ? "L" : "M"}${x(pt.t).toFixed(1)} ${yv(pt[k]).toFixed(1)}`).join("");
-    const area = (pts, k = "v") => `${path(pts, k)}L${x(pts[pts.length - 1].t).toFixed(1)} ${base}L${x(pts[0].t).toFixed(1)} ${base}Z`;
-    const level = (pts, k = "v") => pts.map((pt, i) => (i && pts[i - 1].t !== pt.t ? `${i === 1 || pts[i - 2].t === pts[i - 1].t ? `M${x(pts[i - 1].t).toFixed(1)} ${yv(pts[i - 1][k]).toFixed(1)}` : ""}L${x(pt.t).toFixed(1)} ${yv(pt[k]).toFixed(1)}` : "")).join("");
-    const risers = (pts, k = "v", cls = "riser") => pts.map((pt, i) => (pts[i + 1] && pts[i + 1].t === pt.t && pts[i + 1][k] - pt[k] > 0.5 ? `<line class="${cls}" x1="${x(pt.t).toFixed(1)}" x2="${x(pt.t).toFixed(1)}" y1="${yv(pt[k]).toFixed(1)}" y2="${yv(pts[i + 1][k]).toFixed(1)}"/>` : "")).join("");
-    {
-      if (p.past.length) g.push(`<path class="area" d="${area(p.past)}"/>`);
-      g.push(`<path class="area sched" d="${area(p.future)}"/>`);
-      if (p.scope) {
-        const runs = [[]];
-        for (const pt of p.past) {
-          if (pt.s === null) runs.push([]);
-          else runs[runs.length - 1].push(pt);
-        }
-        for (const run of runs.filter((r) => r.length > 1)) g.push(`<path class="area fable" d="${area(run, "s")}"/><path class="trace fable" d="${path(run, "s")}"/>`);
-        g.push(`<path class="area fable sched" d="${area(p.future, "s")}"/><path class="level fable" d="${level(p.future, "s")}"/>${risers(p.future, "s", "riser fable")}`);
-      }
-      g.push(`<line class="base" x1="${padL}" x2="${padL + plotW}" y1="${base}" y2="${base}"/>`);
-      g.push(`${p.past.length ? `<path class="trace" d="${path(p.past)}"/>` : ""}<path class="level" d="${level(p.future)}"/>${risers(p.future)}`);
-      const ahead = p.refills.filter((r) => !r.past);
-      const gap = narrow ? 3 : 6;
-      const segs = [];
-      for (const [pts, k] of [[p.past, "v"], [p.future, "v"], ...(p.scope ? [[p.past, "s"], [p.future, "s"]] : [])]) {
-        for (let i = 1; i < pts.length; i++) if (pts[i - 1][k] !== null && pts[i][k] !== null) segs.push([x(pts[i - 1].t), yv(pts[i - 1][k]), x(pts[i].t), yv(pts[i][k])]);
-      }
-      const crossed = (from, to) => segs.filter(([x1, , x2]) => Math.max(x1, x2) >= from && Math.min(x1, x2) <= to).map(([x1, y1, x2, y2]) => {
-        if (x1 === x2) return [Math.min(y1, y2), Math.max(y1, y2)];
-        const yat = (t) => y1 + (y2 - y1) * (Math.min(Math.max(t, Math.min(x1, x2)), Math.max(x1, x2)) - x1) / (x2 - x1);
-        return [Math.min(yat(from), yat(to)), Math.max(yat(from), yat(to))];
-      });
-      const row = (from, to, ty, reach = 26) => {
-        const lines = crossed(from, to);
-        const ok = (yy) => Math.abs(yy - ty) <= reach && yy >= l.top + 13 && yy <= base - 4 && lines.every(([a, b]) => b < yy - 12 || a > yy + 4);
-        return [ty, ...lines.flatMap(([a, b]) => [b + 13, a - 5]).sort((m, n) => Math.abs(m - ty) - Math.abs(n - ty))].find(ok) ?? null;
-      };
-      const layout = (force) => {
-        const taken = [], filled = new Set(), out = [];
-        for (const [i, r] of ahead.entries()) {
-          const lx = x(r.t);
-          const full = `to ${pct(r.to)} in ${hourSpan(r.t)}`, short = `to ${pct(r.to)}`;
-          const span = (text, side) => {
-            const wide = labelWidth(text);
-            return side === "left" ? [lx - gap - wide, lx - gap] : side === "right" ? [lx + gap, lx + gap + wide] : [lx - wide / 2, lx + wide / 2];
-          };
-          const clear = (from, to, m, room) => to <= m - room || from >= m + room;
-          const fits = (text, side) => {
-            const [from, to] = span(text, side);
-            if (side === "above" && yv(r.to) - 6 < l.top + 13) return false;
-            return row(from, to, ty) !== null && from >= x(0) + (text === full ? 8 : narrow ? 2 : 4) && to <= padL + plotW && taken.every(([a, b]) => from >= b + 6 || to <= a - 6) && ahead.every((q) => x(q.t) === lx || clear(from, to, x(q.t), 4));
-          };
-          const ty = Math.min(base - 4, Math.max(l.top + 13, yv(r.to) - 6));
-          const prefer = filled.has(i) ? "right" : "left", other = prefer === "left" ? "right" : "left";
-          const tries = !i && force ? [[full, force], [short, force], [short, "above"]] : [[full, prefer], [full, other], [short, prefer], [short, other], [short, "above"]];
-          const hit = tries.find(([t, sd]) => fits(t, sd));
-          const [text, side] = hit ?? (i ? [] : [short, lx - x(0) > padL + plotW - lx && span(short, "left")[0] >= x(0) + 4 ? "left" : "right"]);
-          out.push(text ? { r, text, side } : null);
-          if (!text) continue;
-          const [from, to] = span(text, side);
-          const shift = Math.min(0, padL + plotW - to) + Math.max(0, padL - from);
-          taken.push([from + shift, to + shift]);
-          if (side !== "right") filled.add(i);
-          if (side !== "left") filled.add(i + 1);
-          out[i].tx = (side === "left" ? lx - gap : side === "right" ? lx + gap : lx) + shift;
-          out[i].ty = row(from + shift, to + shift, ty, hit ? 26 : Infinity) ?? ty;
-        }
-        return out;
-      };
-      let placed = layout();
-      if (placed.length > 1 && !placed[1]) {
-        const second = layout(placed[0].side === "left" ? "right" : "left");
-        if (second[1]) placed = second;
-      }
-      for (const lab of placed) if (lab) g.push(`<text class="strong refill" x="${lab.tx}" y="${lab.ty.toFixed(1)}" text-anchor="${{ left: "end", right: "start", above: "middle" }[lab.side]}">${lab.text}</text>`);
-      g.push(`<circle class="now" cx="${x(0)}" cy="${yv(p.now)}" r="5"/>`);
-    }
-    parts.push(`<g class="pool-${esc(p.provider)}${l.stalled ? " stalled" : ""}">${g.join("")}</g>`);
-  }
-
-  const axis = (ay) => {
-    parts.push(`<text class="strong" x="${x(0)}" y="${ay}" text-anchor="middle">Now</text>`);
-    let lastLabel = padL - 10;
-    for (const t of midnights) {
-      const date = at(t + 1);
-      const label = `${day(date)} ${date.getDate()}`;
-      const lx = x(t) + 5;
-      const w = label.length * 7;
-      if (lx < lastLabel || lx + w > padL + plotW || (lx < x(0) + 22 && lx + w > x(0) - 22)) continue;
-      parts.push(`<text x="${lx}" y="${ay}">${label}</text>`);
-      lastLabel = lx + w + 8;
-    }
-  };
-  for (const l of side ? charted.slice(-1) : charted) axis(l.top + l.h + 17);
-  for (const l of lanes) parts.push(`<line class="cross" x1="0" x2="0" y1="${l.top}" y2="${l.top + l.h}" visibility="hidden"/><circle class="probe pool-${esc(l.pool.provider)}${l.stalled ? " stalled" : ""}" r="4" visibility="hidden"/>`);
-
-  const summary = `Pooled quota left over the past 7 days, and a projection of the next 7 days. ${lanes.map((l) => {
-    const refill = l.pool.size && nextRefill(l.pool);
-    return `${providerName(l.pool.provider)} has ${l.pool.size ? pctLeft(l.pool.now) : "no quota data"} left${refill ? `. Next refill ${refill}` : ""}.${l.pool.size && l.pool.scope ? ` ${pctLeft(l.pool.nowScoped)} can be ${l.pool.scope}.` : ""}`;
-  }).join(" ")}`;
-  poolGeom = { lanes, padL, plotW, width, pad, x, at, now, narrow };
-  setHtml("pool", `<div class="card pool-board"><div class="pool-chart${narrow ? " narrow" : " side"}"><svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" data-focus="forecast" tabindex="0" aria-label="${esc(summary)} Use left and right to inspect quota, up and down to change provider.">${parts.join("")}</svg>${lanes.map((l) => poolGutter(l, side)).join("")}${lanes.map(() => '<div class="pool-tip" hidden></div>').join("")}</div></div>`);
-  const heads = [...document.querySelectorAll("#pool .pool-gut")].map((el) => el.offsetHeight);
-  if (!side && !remeasured && lanes.some((l, i) => heads[i] !== poolHeads[l.pool.provider])) {
-    lanes.forEach((l, i) => { poolHeads[l.pool.provider] = heads[i]; });
-    return renderPools(d, true, focus);
-  }
+    l.empty = !p.size;
+    l.stalled = p.accounts.some((a) => a.enabled) && !p.accounts.some(isReady);
+    l.h = h;
+    l.y = y;
+    return `<div class="pool-lane pool-${esc(p.provider)}">
+      ${poolHeader(l)}${l.empty ? "" : poolPlot(l, width)}
+      <div class="pool-brief" id="brief-${esc(p.provider)}" ${openPools.has(p.provider) ? "" : "hidden"}>${poolBrief(p)}</div>
+    </div>`;
+  });
+  const charted = lanes.filter((l) => !l.empty);
+  const projected = charted.some((l) => l.pool.burn !== null);
+  const key = charted.length ? `<div class="pool-key"><span><i></i>History</span><span><i class="future"></i>${projected ? "Forecast" : "Scheduled resets"}</span><span>${weekly ? "7-day quota" : "Pooled quota"} · Burn over last ${POOL_BURN_H}h</span></div>` : "";
+  poolGeom = { lanes: charted, width, plotW, x, at, now, narrow };
+  setHtml("pool", `<div class="${narrow ? "narrow" : ""}">${rows.join("")}${key}${upcomingRefills(charted, at)}</div>`);
   refocus("pool", focus);
   if (poolPointer) drawPoolTip();
 }
@@ -1864,25 +1853,28 @@ function nearestRefill(refills, gap, limit) {
 function hidePoolTip() {
   poolPointer = null;
   $("pool-status").textContent = "";
-  const chart = document.querySelector(".pool-chart");
-  if (!chart) return;
-  chart.classList.remove("probing");
-  for (const el of chart.querySelectorAll(".pool-tip")) el.hidden = true;
-  for (const mark of chart.querySelectorAll(".cross, .probe")) mark.setAttribute("visibility", "hidden");
+  for (const el of $("pool").querySelectorAll(".pool-tip")) el.hidden = true;
+  for (const mark of $("pool").querySelectorAll(".cross, .probe")) mark.setAttribute("visibility", "hidden");
 }
+
+$("pool").addEventListener("click", (ev) => {
+  const btn = ev.target.closest(".pool-toggle");
+  if (!btn) return;
+  const provider = btn.getAttribute("aria-controls").slice("brief-".length);
+  if (openPools.has(provider)) openPools.delete(provider);
+  else openPools.add(provider);
+  renderPools(latest);
+});
 
 function showPoolTip(ev) {
   const chart = ev.target.closest(".pool-chart");
-  if (!chart || !poolGeom || ev.target.closest(".pool-gut")) return hidePoolTip();
-  const { lanes, padL, plotW, pad, x, now } = poolGeom;
-  const px = ev.clientX - chart.getBoundingClientRect().left - pad;
-  if (px < padL - 30) return hidePoolTip();
-  const py = ev.clientY - chart.querySelector("svg").getBoundingClientRect().top;
-  const lane = lanes.find((l) => !l.empty && py >= l.top - 20 && py <= l.top + l.h + 8);
-  if (!lane) return hidePoolTip();
-  const cx = Math.min(Math.max(px, padL), padL + plotW);
+  if (!chart || !poolGeom) return hidePoolTip();
+  const { lanes, plotW, x, now } = poolGeom;
+  const lane = lanes.find((l) => l.pool.provider === chart.dataset.provider);
+  const px = ev.clientX - chart.getBoundingClientRect().left;
+  const cx = Math.min(Math.max(px, 4), plotW + 4);
   const near = nearestRefill(lane.pool.refills, (r) => Math.abs(x(r.t) - cx), 9);
-  const t = near ? near.t : ((cx - padL) / plotW) * (POOL_BACK_H + POOL_AHEAD_H) - POOL_BACK_H;
+  const t = near ? near.t : ((cx - 4) / plotW) * (POOL_BACK_H + POOL_AHEAD_H) - POOL_BACK_H;
   poolPointer = { provider: lane.pool.provider, ms: now + t * HOUR_MS };
   drawPoolTip();
 }
@@ -1890,31 +1882,27 @@ function showPoolTip(ev) {
 const forecastTime = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function drawPoolTip() {
-  const chart = document.querySelector(".pool-chart");
-  const { lanes, width, pad, x, at, now, narrow } = poolGeom;
+  const { lanes, width, x, at, now, narrow } = poolGeom;
   const hovered = lanes.find((l) => l.pool.provider === poolPointer.provider);
   const t = (poolPointer.ms - now) / HOUR_MS;
-  if (!chart || !hovered || hovered.empty || t < -POOL_BACK_H || t > POOL_AHEAD_H) return hidePoolTip();
-  chart.classList.add("probing");
+  if (!hovered || t < -POOL_BACK_H || t > POOL_AHEAD_H) return hidePoolTip();
   const near = nearestRefill(hovered.pool.refills, (r) => Math.abs(r.t - t), 1 / 60);
   const tt = near ? near.t + POOL_STEP_H : t;
   const time = Math.abs(t) < 1 / 60 ? "Now" : forecastTime.format(at(t));
   const cx = x(t);
-  const svgTop = chart.querySelector("svg").getBoundingClientRect().top - chart.getBoundingClientRect().top;
   const left = (v) => (v === null ? "No data" : v <= POOL_EMPTY ? "None left" : `${esc(pctLeft(v))} left`);
-  const crosses = chart.querySelectorAll(".cross"), probes = chart.querySelectorAll(".probe"), tips = chart.querySelectorAll(".pool-tip");
+  const crosses = $("pool").querySelectorAll(".cross"), probes = $("pool").querySelectorAll(".probe"), tips = $("pool").querySelectorAll(".pool-tip");
   lanes.forEach((lane, i) => {
     const p = lane.pool;
-    const v = !p.size ? null : near && lane === hovered ? near.to : poolValueAt(p, tt);
+    const v = near && lane === hovered ? near.to : poolValueAt(p, tt);
     crosses[i].setAttribute("x1", cx);
     crosses[i].setAttribute("x2", cx);
-    crosses[i].setAttribute("visibility", p.size ? "visible" : "hidden");
+    crosses[i].setAttribute("visibility", "visible");
     probes[i].setAttribute("cx", cx);
     probes[i].setAttribute("cy", v === null ? 0 : lane.y(v));
     probes[i].setAttribute("visibility", v === null ? "hidden" : "visible");
     const tip = tips[i];
-    tip.hidden = !p.size;
-    if (!p.size) return;
+    tip.hidden = false;
     const scoped = p.scope ? `<div><i class="pool-fable"></i><span>Can be ${esc(p.scope)}</span><span>${left(poolValueAt(p, tt, "s"))}</span></div>` : "";
     const why = near && lane === hovered ? `<p>${near.who.length > 2 ? `${near.who.length} accounts reset` : `${masked(near.who.join(", ") || "An account")} ${near.past || near.who.length > 1 ? "reset" : "resets"}`}</p>` : "";
     tip.className = `pool-tip pool-${p.provider}${lane.stalled ? " stalled" : ""}`;
@@ -1927,9 +1915,9 @@ function drawPoolTip() {
     if (narrow) tip.style.maxWidth = `${Math.min(160, Math.max(roomL, roomR))}px`;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     const right = tw <= roomR || roomR > roomL;
-    tip.style.left = `${pad + (right ? cx + 12 : cx - tw - 12)}px`;
-    const anchor = v === null ? lane.top + lane.h / 2 : lane.y(v);
-    tip.style.top = `${Math.max(0, Math.min(svgTop + Math.min(Math.max(lane.top - (narrow ? 0 : 4), anchor - th / 2), lane.top + lane.h - th - 6), chart.clientHeight - th))}px`;
+    tip.style.left = `${Math.max(0, Math.min(width - tw, right ? cx + 12 : cx - tw - 12))}px`;
+    const anchor = v === null ? lane.h / 2 : lane.y(v);
+    tip.style.top = `${Math.max(0, Math.min(anchor - th / 2, lane.h - th))}px`;
   });
 }
 
@@ -2066,7 +2054,7 @@ const FOCUS_KEYS = ["data-focus", "data-request", "data-account", "data-machine"
 function focusedIn(id) {
   const el = document.activeElement;
   const key = FOCUS_KEYS.find((k) => el?.hasAttribute?.(k));
-  if (!key || !$(id).contains(el) || !el.matches(":focus-visible, .disclose, [data-focus=forecast]")) return null;
+  if (!key || !$(id).contains(el) || !el.matches(":focus-visible, .disclose, [data-focus=forecast], #machine-issue")) return null;
   const selector = `[${key}="${CSS.escape(el.getAttribute(key))}"]`;
   return { selector, index: [...$(id).querySelectorAll(selector)].indexOf(el), tip: !$("tip").hidden };
 }
@@ -2165,7 +2153,15 @@ function usageChart(u, width) {
       const v = s.series[p][i];
       if (!v) continue;
       const top = y(below + v), tall = Math.max(1, y(below) - top - (below ? 1 : 0));
-      parts.push(`<rect class="bar${i === n - 1 ? " part" : ""} series-${esc(p)}" x="${(x(i) - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${tall.toFixed(1)}"/>`);
+      if (i < n - 1 && barW >= 12 && tall >= 10) {
+        const cols = Math.floor(barW / 6);
+        const step = (tall - 4) / Math.round((tall - 4) / 6);
+        const path = Array.from({ length: cols }, (_, j) =>
+          `M${(x(i) + (j - (cols - 1) / 2) * 6).toFixed(1)} ${(top + 2).toFixed(1)}v${(tall - 3.9).toFixed(2)}`).join("");
+        parts.push(`<path class="dotted series-${esc(p)}" stroke-dasharray="0 ${step}" d="${path}"/>`);
+      } else {
+        parts.push(`<rect class="bar${i === n - 1 ? " part" : ""} series-${esc(p)}" x="${(x(i) - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${tall.toFixed(1)}"/>`);
+      }
       below += v;
     }
   });
@@ -2372,6 +2368,7 @@ function setConnection(ok, message, refused = false) {
 }
 
 function currentView() {
+  if (location.hash === "#machines") return "machines";
   return core && !core.guest && ["#activity", "#usage", "#requests"].includes(location.hash) ? "activity" : "overview";
 }
 
@@ -2502,7 +2499,7 @@ function refresh() {
   return pass.done;
 }
 
-const topLayer = () => $("modal").open ? $("modal") : $("drawer").open ? $("drawer") : document.body;
+const topLayer = () => $("modal").open ? $("modal") : document.body;
 
 function placeToast() {
   const host = topLayer();
@@ -2534,6 +2531,7 @@ function showView() {
   const name = currentView();
   requestsLink = name === "activity" && location.hash === "#requests";
   $("view-overview").hidden = name !== "overview";
+  $("view-machines").hidden = name !== "machines";
   $("view-requests").hidden = $("view-usage").hidden = name !== "activity";
   document.querySelectorAll(".nav a").forEach((a) => {
     if (a.dataset.view === name) a.setAttribute("aria-current", "page");
@@ -2541,14 +2539,14 @@ function showView() {
   });
   closeMenu();
   hidePoolTip();
-  window.scrollTo(0, 0);
+  viewport.scrollTo(0, 0);
   $("request-log").parentElement.scrollTop = 0;
   requestHold = null;
-  if (!latest) return;
+  $("tip").hidden = true;
+  if (!latest || name === "machines") return;
   if (name === "overview") {
     renderPools(latest);
     fitLedger();
-    if (location.hash === "#machines") openDrawer();
     return;
   }
   showReport(location.hash === "#usage" || (location.hash !== "#requests" && !$("usage-controls").hidden));
@@ -2556,31 +2554,24 @@ function showView() {
   renderRequestsView(latest, false);
 }
 
-function openDrawer() {
-  if ($("machines").disabled || $("drawer").open) return;
-  closeMenu();
-  const drawer = $("drawer");
-  $("tip").hidden = true;
-  drawer.append($("menu"), $("tip"));
-  drawer.showModal();
-  drawer.scrollTop = 0;
-  placeToast();
-}
+$("machine-status").onclick = () => {
+  const highlight = () => {
+    const row = $("machine-issue");
+    if (!row) return viewport.scrollTo(0, 0);
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
+  };
+  if (currentView() === "machines") return highlight();
+  window.addEventListener("hashchange", highlight, { once: true });
+  location.hash = "machines";
+};
 
-$("machines").onclick = openDrawer;
-$("close-drawer").onclick = () => $("drawer").close();
-$("drawer").onclick = (ev) => { if (ev.target === $("drawer")) $("drawer").close(); };
-$("drawer").onscroll = () => {
-  closeMenu();
-  $("tip").hidden = true;
+$("add-machine").onclick = () => {
+  const setup = $("machine-setup");
+  setup.hidden = !setup.hidden;
+  $("add-machine").setAttribute("aria-expanded", String(!setup.hidden));
 };
-$("drawer").onclose = () => {
-  closeMenu();
-  $("tip").hidden = true;
-  document.body.append($("menu"), $("tip"));
-  placeToast();
-  if (location.hash === "#machines") history.replaceState(null, "", "#overview");
-};
+
 $("report").onclick = () => showReport($("usage-controls").hidden);
 $("range").onchange = () => {
   usageRange = $("range").value;
@@ -2754,8 +2745,10 @@ function openMenu(button) {
   menu.innerHTML = adding !== undefined ? addMenu() : guestId !== undefined ? guestMenu(target) : machine === undefined ? accountMenu(target) : machineMenu(target);
   menu.hidden = false;
   const rect = button.getBoundingClientRect();
-  const start = rect.right - menu.offsetWidth < rect.left && rect.left < window.innerWidth / 2 ? rect.left : rect.right - menu.offsetWidth;
-  const left = Math.max(8, Math.min(start, window.innerWidth - menu.offsetWidth - 8));
+  const width = viewport.clientWidth;
+  menu.style.maxWidth = `${width - 16}px`;
+  const start = rect.right - menu.offsetWidth < rect.left && rect.left < width / 2 ? rect.left : rect.right - menu.offsetWidth;
+  const left = Math.max(8, Math.min(start, width - menu.offsetWidth - 8));
   const below = rect.bottom + 4 + menu.offsetHeight < window.innerHeight;
   menu.style.left = `${left}px`;
   menu.style.top = `${below ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
@@ -2961,7 +2954,6 @@ $("customize-copy").onclick = () => copyText(customizePrompt(latest.hub)).then((
 $("modal").addEventListener("close", () => { clearInterval(loginTimer); placeToast(); });
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {
-  if ($("drawer").open && location.hash !== "#machines") $("drawer").close();
   const view = currentView();
   if (sections[view]) sections[view].dueAt = 0;
   if (core && sectionDue(view)) fetchSection(view).catch(() => {});
@@ -2991,9 +2983,9 @@ $("pool").addEventListener("keydown", (ev) => {
   if (!ev.target.matches('[data-focus="forecast"]') || !poolGeom) return;
   if (ev.key === "Escape") return hidePoolTip();
   const { lanes, now } = poolGeom;
-  const available = lanes.filter((l) => !l.empty);
-  if (!available.length) return;
-  let index = Math.max(0, available.findIndex((l) => l.pool.provider === poolPointer?.provider));
+  const current = poolPointer?.provider ?? ev.target.closest(".pool-chart").dataset.provider;
+  let index = lanes.findIndex((l) => l.pool.provider === current);
+  if (index < 0) return;
   let hour = Math.round(((poolPointer?.ms ?? now) - now) / HOUR_MS);
   switch (ev.key) {
     case "ArrowLeft": hour--; break;
@@ -3001,29 +2993,32 @@ $("pool").addEventListener("keydown", (ev) => {
     case "Home": hour = -POOL_BACK_H; break;
     case "End": hour = POOL_AHEAD_H; break;
     case "ArrowUp": index = Math.max(0, index - 1); break;
-    case "ArrowDown": index = Math.min(available.length - 1, index + 1); break;
+    case "ArrowDown": index = Math.min(lanes.length - 1, index + 1); break;
     default: return;
   }
   ev.preventDefault();
-  const lane = available[index];
-  const provider = lane.pool.provider;
+  const provider = lanes[index].pool.provider;
   poolPointer = { provider, ms: now + Math.max(-POOL_BACK_H, Math.min(POOL_AHEAD_H, hour)) * HOUR_MS };
+  $("pool").querySelectorAll('[data-focus="forecast"]')[index]?.focus({ preventScroll: true });
   drawPoolTip();
-  const tip = $("pool").querySelectorAll(".pool-tip")[lanes.indexOf(lane)];
+  const tip = $("pool").querySelectorAll(".pool-tip")[index];
   const fields = [...tip.querySelectorAll("span, p")].map((el) => el.textContent);
   if (poolGeom.narrow) fields.unshift(providerName(provider));
   $("pool-status").textContent = [tip.querySelector("time").textContent, ...fields].join(", ");
   tip.scrollIntoView({ block: "nearest" });
 });
+$("pool").addEventListener("focusin", (ev) => {
+  const chart = ev.target.closest(".pool-chart");
+  if (poolPointer && chart?.dataset.provider !== poolPointer.provider) hidePoolTip();
+});
 $("pool").addEventListener("focusout", () => requestAnimationFrame(() => {
   if (!$("pool").contains(document.activeElement)) hidePoolTip();
 }));
-$("pool").addEventListener("pointermove", showPoolTip);
+$("pool").addEventListener("pointermove", (ev) => { if (ev.buttons === 1) showPoolTip(ev); });
 $("pool").addEventListener("pointerdown", showPoolTip);
-$("pool").addEventListener("pointerleave", (ev) => { if (ev.pointerType !== "touch") hidePoolTip(); });
 $("pool").addEventListener("pointercancel", hidePoolTip);
 document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".pool-chart")) hidePoolTip(); });
-window.addEventListener("scroll", () => {
+viewport.addEventListener("scroll", () => {
   closeMenu();
   const rect = tipFor?.getBoundingClientRect();
   const onScreen = rect && rect.bottom > 0 && rect.top < window.innerHeight;
@@ -3046,6 +3041,16 @@ $("menu").addEventListener("keydown", (ev) => {
 });
 
 document.addEventListener("keydown", (ev) => {
+  if (!ev.defaultPrevented && !ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.target === document.body || ev.target.closest("header"))) {
+    const page = viewport.clientHeight * 0.9;
+    const step = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page, Home: -viewport.scrollHeight, End: viewport.scrollHeight };
+    if (!ev.target.closest("button")) step[" "] = ev.shiftKey ? -page : page;
+    if (Object.hasOwn(step, ev.key)) {
+      ev.preventDefault();
+      viewport.scrollBy(0, step[ev.key]);
+      return;
+    }
+  }
   if (ev.key === "Escape") {
     $("tip").hidden = true;
     if (menuAnchor) ev.preventDefault();
