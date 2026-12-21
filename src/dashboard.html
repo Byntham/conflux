@@ -280,18 +280,21 @@
   th:last-child, td:last-child { padding-right: 20px; }
   td.num, th.num { text-align: right; }
   td.when { color: var(--muted); }
-  tbody tr:hover td { background: var(--raised); }
   .code { font-weight: 750; }
   .code.ok { color: var(--ok); font-weight: 550; }
   .code.bad { color: var(--bad); }
   tr.failed td { background: color-mix(in srgb, var(--bad) var(--fail-mix), transparent); }
-  tbody tr.failed:hover td { background: color-mix(in srgb, var(--bad) calc(var(--fail-mix) + 4%), transparent); }
+  @media (hover: hover) {
+    tbody tr:hover td { background: var(--raised); }
+    tbody tr.failed:hover td { background: color-mix(in srgb, var(--bad) calc(var(--fail-mix) + 4%), transparent); }
+    .disclose:hover, #request-log tr[data-id]:hover .disclose { color: var(--accent); }
+  }
   .log { position: relative; overflow: hidden; }
   .log:has(> .log-scroll:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .log-scroll { max-height: calc(100vh - 110px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; container-type: inline-size; }
+  .log-scroll { max-height: calc(100vh - 110px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
   .log-scroll:focus-visible { outline: 0; }
   .log th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px var(--line); }
-  .log tbody tr:first-child td { border-top: 0; }
+  .log thead + tbody tr:first-child td { border-top: 0; }
   #request-log { table-layout: fixed; }
   #request-log tr[data-id] { cursor: pointer; }
   #request-log .acct-cell, #request-log .machine, #request-log .model { white-space: normal; overflow-wrap: anywhere; }
@@ -299,16 +302,11 @@
   #request-log .acct-cell { padding-left: 20px; }
   #request-log .status { width: 64px; }
   #request-log .lat { width: 84px; padding-right: 20px; }
-  #request-log .wide { display: none; }
+  #request-log:not(.roomy) .wide, #request-log.roomy .narrow { display: none; }
   #request-log .detail { color: var(--fg-2); background: var(--raised); white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
-  @container (min-width: 680px) {
-    #request-log .wide { display: table-cell; }
-    #request-log .narrow { display: none; }
-    #request-log .acct-cell { padding-left: 12px; }
-    #request-log .when { width: 92px; }
-  }
+  #request-log.roomy .acct-cell { padding-left: 12px; }
+  #request-log .when { width: 92px; }
   .disclose { border: 0; background: none; display: flex; align-items: center; gap: 6px; text-align: left; padding: 2px 0; max-width: 100%; overflow-wrap: anywhere; }
-  .disclose:hover, #request-log tr[data-id]:hover .disclose { color: var(--accent); }
   .disclose .i { width: 13px; color: var(--muted); }
   .disclose[aria-expanded=true] .i { transform: rotate(180deg); }
   .show-sm-inline { display: none; }
@@ -735,7 +733,7 @@
         <button data-filter="failed" aria-pressed="false">Failed</button>
       </div>
     </div>
-    <div class="card log"><div class="log-scroll"><table id="request-log"></table></div></div>
+    <div class="card log"><div class="log-scroll"><table id="request-log"><thead><tr><th class="when wide">When</th><th class="acct-cell">Account</th><th class="machine wide">Machine</th><th class="model wide">Model</th><th class="num status">Status</th><th class="num lat">Latency</th></tr></thead></table></div></div>
   </section>
   <section id="view-machines" hidden>
     <div class="page-head">
@@ -857,13 +855,10 @@ function setupGrain() {
 }
 setupGrain();
 
-function setHtml(id, html, { isolateLayout = false } = {}) {
+function setHtml(id, html) {
   if (rendered.get(id) === html) return;
   rendered.set(id, html);
-  const el = $(id);
-  if (isolateLayout) el.getBoundingClientRect();
-  el.innerHTML = html;
-  if (isolateLayout) el.getBoundingClientRect();
+  $(id).innerHTML = html;
 }
 
 async function answer(res) {
@@ -1243,46 +1238,89 @@ function requestDetails(r, wide) {
   return details.filter(Boolean).map(masked).join(" · ");
 }
 
-function requestTable(requests) {
-  if (!requests.length && requestFilter === "failed") return '<tbody><tr><td class="empty">No failures in the recent log</td></tr></tbody>';
-  if (!requests.length) return '<tbody><tr><td><div class="empty"><strong>No requests yet</strong>Requests appear here once a machine sends one through the hub.</div></td></tr></tbody>';
-  const head = '<thead><tr><th class="when wide">When</th><th class="acct-cell">Account</th><th class="machine wide">Machine</th><th class="model wide">Model</th><th class="num status">Status</th><th class="num lat">Latency</th></tr></thead>';
-  const wide = $("request-log").parentElement.clientWidth >= 680;
-  const rows = requests.map((r) => {
-    const expanded = openRequest === String(r.id);
-    const when = esc(ago(r.at));
-    return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}">
+function requestRow(r, wide) {
+  const expanded = openRequest === String(r.id);
+  const when = esc(ago(r.at));
+  return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}">
       <td class="when wide">${when}</td>
-      <td class="acct-cell"><button class="disclose" data-request="${r.id}" aria-expanded="${expanded}">${icon("down")}<span>${breakableEmail(mask(r.email || r.account))}</span></button>
-        <div class="cell-sub narrow">${when}</div>
-        ${r.streaming ? '<span class="cell-sub">Streaming</span>' : ""}</td>
+      <td class="acct-cell"><button class="disclose" data-request="${r.id}" aria-expanded="${expanded}">${icon("down")}<span>${breakableEmail(mask(r.email || r.account))}</span>${wide && r.streaming ? '<span class="cell-sub">Streaming</span>' : ""}</button>
+        <div class="cell-sub narrow">${when}${r.streaming ? " · Streaming" : ""}</div></td>
       <td class="machine wide dim">${masked(r.machine)}</td><td class="model wide dim">${esc(r.model)}</td>
       <td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td>
       <td class="num lat">${latency(r.latency_ms)}</td>
     </tr>${expanded ? `<tr><td class="detail" colspan="${wide ? 6 : 3}">${requestDetails(r, wide)}</td></tr>` : ""}`;
-  }).join("");
-  return `${head}<tbody>${rows}</tbody>`;
 }
 
-function renderRequests(d, held) {
-  if (pressing === "request-log") return;
+function noRequests() {
+  return requestFilter === "failed"
+    ? '<tr><td class="empty">No failures in the recent log</td></tr>'
+    : '<tr><td><div class="empty"><strong>No requests yet</strong>Requests appear here once a machine sends one through the hub.</div></td></tr>';
+}
+
+function patchRequestLog(rows) {
+  const table = $("request-log");
+  const old = new Map([...table.tBodies].map((body) => [body.dataset.key, body]));
+  let next = table.tBodies[0] ?? null;
+  for (const [key, html] of rows) {
+    const body = old.get(key) ?? document.createElement("tbody");
+    old.delete(key);
+    body.dataset.key = key;
+    if (body === next) next = next.nextElementSibling;
+    else table.insertBefore(body, next);
+    if (rendered.get(body) !== html) {
+      rendered.set(body, html);
+      body.innerHTML = html;
+    }
+  }
+  for (const body of old.values()) {
+    rendered.delete(body);
+    body.remove();
+  }
+}
+
+let shownRequests = [];
+let scrolledAt = -Infinity;
+document.addEventListener("scroll", () => { scrolledAt = performance.now(); }, { capture: true, passive: true });
+
+function readingOlder() {
+  const table = $("request-log");
+  const first = table.querySelector("tr[data-id]");
+  if (!first) return false;
+  const top = Math.max(table.tHead.getBoundingClientRect().bottom, table.parentElement.getBoundingClientRect().top, viewport.getBoundingClientRect().top);
+  return first.getBoundingClientRect().top < top - 1;
+}
+
+function renderRequests(d, { now, live }) {
+  if (!now && (pressing === "request-log" || performance.now() - scrolledAt < 200)) return;
   const list = requestFilter === "failed" ? d.requests.filter((r) => r.status >= 400) : d.requests;
-  const kept = held ? list.filter((r) => r.id >= held.oldest).length : 0;
-  const shown = list.slice(0, Math.max(REQUEST_ROWS, kept));
-  $("requests-sub").textContent = list.length > shown.length ? `Latest ${shown.length} of ${list.length} logged` : `${shown.length} logged`;
+  shownRequests = !live && (now || readingOlder()) ? shownRequests.map((r) => requestRows.get(r.id) ?? r) : list.slice(0, REQUEST_ROWS);
+  $("requests-sub").textContent = list.length > shownRequests.length ? `Latest ${shownRequests.length} of ${list.length} logged` : `${shownRequests.length} logged`;
+  const table = $("request-log");
+  const wide = table.parentElement.clientWidth >= 680;
+  table.classList.toggle("roomy", wide);
+  table.tHead.hidden = !shownRequests.length;
   const focus = focusedIn("request-log");
-  setHtml("request-log", requestTable(shown), { isolateLayout: true });
+  patchRequestLog(shownRequests.length ? shownRequests.map((r) => [String(r.id), requestRow(r, wide)]) : [["empty", noRequests()]]);
   refocus("request-log", focus);
 }
 
-function renderRequestsView(d, hold = true) {
+function renderRequestsView(d, { now = false, live = false } = {}) {
   if ($("view-requests").hidden || !d.requests) return;
-  const held = hold ? heldRequestRow() : (requestHold = null);
   renderStats(d);
   if (d.requests_hour.total) renderChart(d);
-  renderRequests(d, held);
-  if (held) holdRequestRow(held);
+  renderRequests(d, { now, live });
   scrollToRequests();
+}
+
+function toggleRequest(row) {
+  const { id } = row.dataset;
+  const before = row.getBoundingClientRect().top;
+  openRequest = openRequest === id ? null : id;
+  renderRequestsView(latest, { now: true });
+  const moved = $("request-log").querySelector(`tr[data-id="${id}"]`).getBoundingClientRect().top - before;
+  if (!moved) return;
+  const box = $("request-log").parentElement;
+  (box.scrollHeight > box.clientHeight + 1 ? box : viewport).scrollBy(0, moved);
 }
 
 let requestsLink = false;
@@ -1291,39 +1329,6 @@ function scrollToRequests() {
   if (!requestsLink || !latest?.requests || (!usage && usageInFlight)) return;
   requestsLink = false;
   $("view-requests").scrollIntoView();
-}
-
-function requestRowsTop() {
-  const table = $("request-log");
-  const top = viewport.getBoundingClientRect().top;
-  return Math.max(table.querySelector("th.acct-cell")?.getBoundingClientRect().bottom ?? 0, table.parentElement.getBoundingClientRect().top, top);
-}
-
-const rowOffset = (row, inBox) => row.getBoundingClientRect().top - (inBox ? $("request-log").parentElement.getBoundingClientRect().top : 0);
-let requestHold = null;
-
-function heldRequestRow() {
-  const box = $("request-log").parentElement;
-  const rows = [...box.querySelectorAll("tr[data-id]")];
-  const top = requestRowsTop();
-  if (!rows.length || rows[0].getBoundingClientRect().top >= top - 1) return (requestHold = null);
-  const inBox = box.scrollHeight > box.clientHeight + 1;
-  const last = requestHold && box.querySelector(`tr[data-id="${requestHold.id}"]`);
-  const untouched = last && requestHold.inBox === inBox && Math.abs(rowOffset(last, inBox) - requestHold.landed) < 1;
-  const row = untouched ? last : rows.find((r) => r.getBoundingClientRect().bottom > top) || rows.at(-1);
-  const before = rowOffset(row, inBox);
-  return { id: row.dataset.id, inBox, before, at: untouched ? requestHold.at : before, oldest: Number(rows.at(-1).dataset.id) };
-}
-
-function holdRequestRow(held) {
-  const row = $("request-log").querySelector(`tr[data-id="${held.id}"]`);
-  if (!row) return (requestHold = null);
-  const offset = rowOffset(row, held.inBox);
-  const shift = offset === held.before ? 0 : offset - held.at;
-  if (shift && held.inBox) $("request-log").parentElement.scrollTop += shift;
-  else if (shift) viewport.scrollBy(0, shift);
-  const landed = rowOffset(row, held.inBox);
-  requestHold = { id: held.id, inBox: held.inBox, at: Math.abs(landed - held.at) < 1 ? held.at : landed, landed };
 }
 
 const UPDATE_REPORT_STALE_MS = 60000;
@@ -2548,7 +2553,6 @@ function showView() {
   hidePoolTip();
   viewport.scrollTo(0, 0);
   $("request-log").parentElement.scrollTop = 0;
-  requestHold = null;
   $("tip").hidden = true;
   if (!latest || name === "machines") return;
   if (name === "overview") {
@@ -2558,7 +2562,7 @@ function showView() {
   }
   showReport(location.hash === "#usage" || (location.hash !== "#requests" && !$("usage-controls").hidden));
   if (!usage && !usageInFlight) loadUsage();
-  renderRequestsView(latest, false);
+  renderRequestsView(latest, { now: true, live: true });
 }
 
 $("machine-status").onclick = () => {
@@ -3109,10 +3113,7 @@ document.addEventListener("click", (ev) => {
   if (copy) return copyText(copy.dataset.copyText ?? $(copy.dataset.copy).textContent).then(() => toast("Copied"), showError);
   if (ev.target.closest("[data-close]")) return closeModal();
   const request = ev.target.closest("#request-log tr[data-id]");
-  if (request) {
-    openRequest = openRequest === request.dataset.id ? null : request.dataset.id;
-    return renderRequestsView(latest);
-  }
+  if (request) return toggleRequest(request);
   const account = ev.target.closest("[data-account]");
   if (account) {
     openAccount = openAccount === account.dataset.account ? null : account.dataset.account;
@@ -3124,7 +3125,7 @@ document.addEventListener("click", (ev) => {
     requestFilter = filter.dataset.filter;
     document.querySelectorAll("[data-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b === filter)));
     $("request-log").parentElement.scrollTop = 0;
-    return latest && renderRequestsView(latest, false);
+    return latest && renderRequestsView(latest, { now: true, live: true });
   }
   const metric = ev.target.closest("[data-usage-metric]");
   if (metric) {
