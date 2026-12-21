@@ -305,7 +305,7 @@
   #request-log:not(.roomy) .wide, #request-log.roomy .narrow { display: none; }
   #request-log .detail { color: var(--fg-2); background: var(--raised); white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
   #request-log.roomy .acct-cell { padding-left: 12px; }
-  #request-log .when { width: 92px; }
+  #request-log .when { width: 104px; }
   .disclose { border: 0; background: none; display: flex; align-items: center; gap: 6px; text-align: left; padding: 2px 0; max-width: 100%; overflow-wrap: anywhere; }
   .disclose .i { width: 13px; color: var(--muted); }
   .disclose[aria-expanded=true] .i { transform: rotate(180deg); }
@@ -733,7 +733,7 @@
         <button data-filter="failed" aria-pressed="false">Failed</button>
       </div>
     </div>
-    <div class="card log"><div class="log-scroll"><table id="request-log"><thead><tr><th class="when wide">When</th><th class="acct-cell">Account</th><th class="machine wide">Machine</th><th class="model wide">Model</th><th class="num status">Status</th><th class="num lat">Latency</th></tr></thead></table></div></div>
+    <div class="card log"><div class="log-scroll"><table id="request-log"><thead hidden><tr><th class="when wide">When</th><th class="acct-cell">Account</th><th class="machine wide">Machine</th><th class="model wide">Model</th><th class="num status">Status</th><th class="num lat">Latency</th></tr></thead></table></div></div>
   </section>
   <section id="view-machines" hidden>
     <div class="page-head">
@@ -1242,8 +1242,8 @@ function requestRow(r, wide) {
   const expanded = openRequest === String(r.id);
   const when = esc(ago(r.at));
   return `<tr class="${r.status < 400 ? "" : "failed"}" data-id="${r.id}">
-      <td class="when wide">${when}</td>
-      <td class="acct-cell"><button class="disclose" data-request="${r.id}" aria-expanded="${expanded}">${icon("down")}<span>${breakableEmail(mask(r.email || r.account))}</span>${wide && r.streaming ? '<span class="cell-sub">Streaming</span>' : ""}</button>
+      <td class="when wide">${r.streaming ? "Streaming" : when}</td>
+      <td class="acct-cell"><button class="disclose" data-request="${r.id}" aria-expanded="${expanded}">${icon("down")}<span>${breakableEmail(mask(r.email || r.account))}</span></button>
         <div class="cell-sub narrow">${when}${r.streaming ? " · Streaming" : ""}</div></td>
       <td class="machine wide dim">${masked(r.machine)}</td><td class="model wide dim">${esc(r.model)}</td>
       <td class="num status"><span class="code ${r.status < 400 ? "ok" : "bad"}">${r.status}</span></td>
@@ -1286,15 +1286,15 @@ function readingOlder() {
   const table = $("request-log");
   const first = table.querySelector("tr[data-id]");
   if (!first) return false;
-  const top = Math.max(table.tHead.getBoundingClientRect().bottom, table.parentElement.getBoundingClientRect().top, viewport.getBoundingClientRect().top);
+  const top = Math.max(table.querySelector("th.acct-cell").getBoundingClientRect().bottom, table.parentElement.getBoundingClientRect().top, viewport.getBoundingClientRect().top);
   return first.getBoundingClientRect().top < top - 1;
 }
 
 function renderRequests(d, { now, live }) {
   if (!now && (pressing === "request-log" || performance.now() - scrolledAt < 200)) return;
   const list = requestFilter === "failed" ? d.requests.filter((r) => r.status >= 400) : d.requests;
-  shownRequests = !live && (now || readingOlder()) ? shownRequests.map((r) => requestRows.get(r.id) ?? r) : list.slice(0, REQUEST_ROWS);
-  $("requests-sub").textContent = list.length > shownRequests.length ? `Latest ${shownRequests.length} of ${list.length} logged` : `${shownRequests.length} logged`;
+  shownRequests = shownRequests.length && !live && (now || readingOlder()) ? shownRequests.map((r) => requestRows.get(r.id) ?? r) : list.slice(0, REQUEST_ROWS);
+  $("requests-sub").textContent = list.length > shownRequests.length ? `Showing ${shownRequests.length} of ${list.length} logged` : `${shownRequests.length} logged`;
   const table = $("request-log");
   const wide = table.parentElement.clientWidth >= 680;
   table.classList.toggle("roomy", wide);
@@ -2409,7 +2409,11 @@ function render(d) {
 let movingTo = null;
 
 function mergeRequests(answer) {
-  if (answer.full) requestRows = new Map();
+  if (answer.full) {
+    requestRows = new Map();
+    shownRequests = [];
+    openRequest = null;
+  }
   for (const r of answer.requests) requestRows.set(r.id, r);
   const requests = [...requestRows.values()].sort((a, b) => b.id - a.id).slice(0, REQUESTS_KEPT);
   requestRows = new Map(requests.map((r) => [r.id, r]));
@@ -2982,9 +2986,13 @@ let usageWidth = window.innerWidth;
 window.addEventListener("resize", () => {
   closeMenu();
   if (!latest) return;
-  renderRequestsView(latest);
   fitLedger();
-  if (window.innerWidth !== usageWidth) { usageWidth = window.innerWidth; renderPools(latest); renderUsage(); }
+  if (window.innerWidth !== usageWidth) {
+    usageWidth = window.innerWidth;
+    renderRequestsView(latest, { now: true });
+    renderPools(latest);
+    renderUsage();
+  }
 });
 $("usage-body").addEventListener("pointermove", showUsageTip);
 $("usage-body").addEventListener("pointerdown", showUsageTip);
