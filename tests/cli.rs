@@ -162,3 +162,55 @@ async fn join_takes_an_ipv6_address_and_notices_a_machine_that_is_no_hub() {
     assert!(ok && said.contains("Reached the hub at ::1."), "{said}");
     assert_eq!(Config::load(&paths).unwrap().hub.as_deref(), Some("[::1]"));
 }
+
+async fn log_in(answers: Vec<Option<(StatusCode, serde_json::Value)>>) -> (bool, String) {
+    let answers = std::sync::Arc::new(std::sync::Mutex::new(answers.into_iter()));
+    let routes = axum::Router::new()
+        .route(
+            "/conflux/api/login/codex/start",
+            post(|| async { Json(json!({ "login_id": "one", "status": { "state": "pending" } })) }),
+        )
+        .route(
+            "/conflux/api/login/one",
+            get(move || {
+                let answer = answers.lock().unwrap().next().expect("polled after the last answer");
+                async move {
+                    answer
+                        .map(|(status, body)| (status, Json(body)))
+                        .expect("cut the connection")
+                }
+            }),
+        );
+    let port = serve(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), routes).await;
+    let dir = tempfile::tempdir().unwrap();
+    configure(&dir, Role::Hub, port);
+    run(&dir, &["login", "codex"], &[]).await
+}
+
+#[tokio::test]
+async fn a_login_outlasts_failed_polls() {
+    let (ok, said) = log_in(vec![
+        None,
+        Some((StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "busy" }))),
+        Some((StatusCode::OK, json!({ "state": "done", "account": "codex-a" }))),
+    ])
+    .await;
+    assert!(ok && said.contains("as account codex-a"), "{said}");
+}
+
+#[tokio::test]
+async fn a_login_ends_on_a_real_answer() {
+    for (answer, reason) in [
+        (
+            (StatusCode::NOT_FOUND, json!({ "error": "no such login" })),
+            "no such login",
+        ),
+        (
+            (StatusCode::OK, json!({ "state": "failed", "error": "denied" })),
+            "denied",
+        ),
+    ] {
+        let (ok, said) = log_in(vec![Some(answer)]).await;
+        assert!(!ok && said.contains(reason), "{said}");
+    }
+}

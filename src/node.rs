@@ -96,6 +96,14 @@ fn copy_headers(src: &HeaderMap, skip: &[&[&str]]) -> HeaderMap {
     out
 }
 
+fn failure(path: &str, headers: &HeaderMap, status: StatusCode, kind: &str, message: &str) -> Response {
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
+    match proxy::provider_for(path, ua) {
+        Some(p) => proxy::provider_error(p, status, kind, message),
+        None => refuse(status, message),
+    }
+}
+
 pub fn hub_port(port: u16) -> u16 {
     std::env::var("CONFLUX_HUB_PORT")
         .ok()
@@ -163,11 +171,7 @@ impl Node {
             "conflux: the hub ({}) is unreachable. Run `conflux off` to use this machine's own logins until it is back.",
             self.hub()
         );
-        let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
-        match proxy::provider_for(path, ua) {
-            Some(p) => proxy::provider_error(p, StatusCode::SERVICE_UNAVAILABLE, "api_error", &message),
-            None => refuse(StatusCode::SERVICE_UNAVAILABLE, message),
-        }
+        failure(path, headers, StatusCode::SERVICE_UNAVAILABLE, "api_error", &message)
     }
 
     pub fn routes(self: &Arc<Self>) -> axum::Router {
@@ -570,6 +574,17 @@ async fn forward(State(node): State<Arc<Node>>, req: Request) -> Response {
     let resp = match sent {
         Ok(r) => r,
         Err(e) => {
+            let e = anyhow::Error::new(e);
+            if e.chain().any(|cause| cause.is::<axum::Error>()) {
+                tracing::warn!("could not read a request body: {e:#}");
+                return failure(
+                    &path,
+                    &parts.headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "conflux: could not read the request body",
+                );
+            }
             tracing::warn!("hub request failed: {e}");
             return node.hub_down(&path, &parts.headers);
         }
@@ -621,10 +636,7 @@ async fn pipe(
         tokio::select! {
             biased;
             msg = client.recv() => {
-                let Some(Ok(msg)) = msg else {
-                    let _ = up_tx.send(tungstenite::Message::Close(None)).await;
-                    break;
-                };
+                let Some(Ok(msg)) = msg else { break };
                 turns.client_sent(&msg);
                 let closing = matches!(msg, ClientMsg::Close(_));
                 if up_tx.send(ws::to_upstream(msg)).await.is_err() || closing {
@@ -632,10 +644,7 @@ async fn pipe(
                 }
             }
             msg = up_rx.next() => {
-                let Some(Ok(msg)) = msg else {
-                    let _ = client.send(ClientMsg::Close(None)).await;
-                    break;
-                };
+                let Some(Ok(msg)) = msg else { break };
                 if let Message::Text(text) = &msg {
                     turns.upstream_sent(text.as_str());
                 }
@@ -645,13 +654,11 @@ async fn pipe(
                     break;
                 }
             }
-            () = ws::stop_requested(&mut drain), if turns.idle() => {
-                let _ = client.send(ClientMsg::Close(None)).await;
-                let _ = up_tx.send(Message::Close(None)).await;
-                break;
-            }
+            () = ws::stop_requested(&mut drain), if turns.idle() => break,
         }
     }
+    let _ = client.close().await;
+    let _ = up_tx.close().await;
 }
 
 pub async fn serve(cfg: Config, paths: Paths) -> Result<()> {

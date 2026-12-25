@@ -816,3 +816,76 @@ async fn a_restart_removes_an_import_that_was_cut_off() {
     assert!(!node.resume_move().await.unwrap());
     assert!(!import.exists(), "the copied tokens are gone");
 }
+
+async fn resume_during_a_refresh(
+    h: &Harness,
+) -> (
+    Socket,
+    tokio::task::JoinHandle<RefreshResult>,
+    tokio::task::JoinHandle<reqwest::Result<reqwest::Response>>,
+) {
+    let id = h.add(Provider::Claude, "a").await;
+    let account = h.app.store.get(&id).unwrap();
+    let node = fake_node(h, report()).await;
+    let tokens = json!({"access_token": "n", "refresh_token": "m", "expires_in": 100});
+    let tokens = common::Reply::Json(200, vec![], tokens.to_string());
+    let slow = common::Reply::Delayed(Duration::from_secs(4), Box::new(tokens));
+    h.fake.refresh_replies.lock().unwrap().push_back(slow);
+    let refresher = h.app.refresher.clone();
+    let refresh = tokio::spawn(async move { refresher.refresh(&account).await });
+    eventually(|| (!h.fake.hits.lock().unwrap().is_empty()).then_some(())).await;
+    let ask = |path: &str, body: Value| tokio::spawn(h.http.post(format!("{}{path}", h.base)).json(&body).send());
+    ask("/conflux/api/hub/move", json!({ "machine": "node-one" }));
+    eventually(|| matches!(h.app.hub_state.get(), HubState::Moving { .. }).then_some(())).await;
+    let resume = ask("/conflux/api/hub/resume", json!({}));
+    eventually(|| matches!(h.app.hub_state.get(), HubState::Aborted { .. }).then_some(())).await;
+    (node, refresh, resume)
+}
+
+fn stop_saving_the_hub_state(h: &Harness) -> std::path::PathBuf {
+    let state_file = hubmove::hub_state_file(&paths(h));
+    std::fs::remove_file(&state_file).unwrap();
+    std::fs::create_dir_all(state_file.join("full")).unwrap();
+    state_file
+}
+
+#[tokio::test]
+async fn a_client_that_gives_up_does_not_stop_the_hub_from_resuming() {
+    let h = hub().await;
+    let (_node, refresh, resume) = resume_during_a_refresh(&h).await;
+    resume.abort();
+    assert!(resume.await.unwrap_err().is_cancelled());
+    assert_eq!(refresh.await.unwrap(), RefreshResult::Refreshed);
+    eventually(|| (h.app.hub_state.get() == HubState::Active).then_some(())).await;
+    assert_eq!(h.claude(json!({})).send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn resume_reports_a_failed_save_and_the_hub_still_comes_back() {
+    let h = hub().await;
+    let (_node, _refresh, resume) = resume_during_a_refresh(&h).await;
+    let state_file = stop_saving_the_hub_state(&h);
+    let answer = tokio::time::timeout(Duration::from_secs(10), resume).await;
+    let answer = answer.expect("resume answers").unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(answer.text().await.unwrap().contains("when it can save its state"));
+    assert!(matches!(h.app.hub_state.get(), HubState::Aborted { .. }));
+    std::fs::remove_dir_all(&state_file).unwrap();
+    eventually(|| (h.app.hub_state.get() == HubState::Active).then_some(())).await;
+    assert_eq!(h.claude(json!({})).send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn a_move_that_timed_out_keeps_trying_to_resume_the_hub() {
+    let h = hub().await;
+    h.add(Provider::Claude, "a").await;
+    let (_ws, bundle) = moving(&h).await;
+    let state_file = stop_saving_the_hub_state(&h);
+    let resuming = tokio::spawn(hubmove::resume_after(h.app.clone(), bundle.id, Duration::ZERO));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(matches!(h.app.hub_state.get(), HubState::Moving { .. }));
+    std::fs::remove_dir_all(&state_file).unwrap();
+    resuming.await.unwrap();
+    assert_eq!(h.app.hub_state.get(), HubState::Active);
+    assert_eq!(h.claude(json!({})).send().await.unwrap().status(), 200);
+}

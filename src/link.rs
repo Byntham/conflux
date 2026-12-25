@@ -24,7 +24,7 @@ use crate::lifecycle::Lifecycle;
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, Caller, Peer, TailnetSelf, Tailscale};
 use crate::update::{UpdateStatus, Updater};
-use crate::{dashboard, hubmove, node, update};
+use crate::{dashboard, hubmove, node, service, update};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const LINK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -308,8 +308,14 @@ pub async fn install(State(app): State<Arc<App>>, Json(req): Json<LinkRequest>) 
 }
 
 pub fn become_waiting(paths: &Paths) -> Result<Option<Role>> {
+    become_waiting_unless_linked(paths, service::installed())
+}
+
+pub fn become_waiting_unless_linked(paths: &Paths, service_installed: bool) -> Result<Option<Role>> {
     let cfg = Config::load(paths)?;
-    if setup::load_joined(&paths.config_dir)?.is_some() || paths.has_accounts() {
+    let has_not_left = service_installed || setup::lock_path(&paths.config_dir).exists();
+    let still_linked = cfg.role == Role::Node && cfg.hub.is_some() && has_not_left;
+    if still_linked || setup::load_joined(&paths.config_dir)?.is_some() || paths.has_accounts() {
         return Ok(Some(cfg.role));
     }
     Config {

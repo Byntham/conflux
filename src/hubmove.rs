@@ -112,28 +112,48 @@ pub fn export_accounts(accounts_dir: &Path) -> Result<Vec<BundleFile>> {
     Ok(files)
 }
 
-async fn restore_service(app: &App, id: &str) -> Result<bool> {
+async fn restore_service(app: &Arc<App>, id: &str) -> Result<bool> {
+    let (app, id) = (app.clone(), id.to_string());
+    tokio::spawn(restore(app, id)).await?
+}
+
+async fn restore(app: Arc<App>, id: String) -> Result<bool> {
     let moving = app.hub_state.get();
-    if !matches!(&moving, HubState::Moving { id: current, .. } if current == id) {
+    if !matches!(&moving, HubState::Moving { id: current, .. } if *current == id) {
         return Ok(false);
     }
-    let aborted = HubState::Aborted { id: id.to_string() };
+    let aborted = HubState::Aborted { id };
     if !app.hub_state.compare_and_set(&moving, aborted.clone())? {
         return Ok(false);
     }
     app.refresher.open_gate().await;
     app.usage.set_paused(false);
     app.ws_shutdown.send_replace(false);
-    app.hub_state.compare_and_set(&aborted, HubState::Active)?;
-    Ok(true)
+    let saved = app.hub_state.compare_and_set(&aborted, HubState::Active);
+    if saved.is_err() {
+        tokio::spawn(async move {
+            while app.hub_state.compare_and_set(&aborted, HubState::Active).is_err() {
+                tokio::time::sleep(RETRY_EVERY).await;
+            }
+            tracing::info!("the hub is back in service");
+        });
+    }
+    saved.context("the hub comes back when it can save its state")
 }
 
-pub async fn resume_after(app: Arc<App>, id: String, wait: Duration) {
-    tokio::time::sleep(wait).await;
-    match restore_service(&app, &id).await {
-        Ok(true) => tracing::warn!("the hub move did not finish in time; the hub is back in service"),
-        Ok(false) => {}
-        Err(e) => tracing::error!("could not put the hub back in service: {e:#}"),
+pub async fn resume_after(app: Arc<App>, id: String, mut wait: Duration) {
+    loop {
+        tokio::time::sleep(wait).await;
+        match restore_service(&app, &id).await {
+            Ok(true) => tracing::warn!("the hub move did not finish in time; the hub is back in service"),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::error!("could not put the hub back in service: {e:#}");
+                wait = RETRY_EVERY;
+                continue;
+            }
+        }
+        return;
     }
 }
 
