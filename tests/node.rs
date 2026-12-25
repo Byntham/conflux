@@ -830,6 +830,42 @@ async fn update_reaches_connected_nodes_and_shows_their_failures() {
 }
 
 #[tokio::test]
+async fn commands_reach_each_of_two_machines_with_one_name() {
+    let tailnet = Tailnet::new();
+    let hub = hub_on(&tailnet).await;
+    *hub.fake.release.lock().unwrap() = Some(("9.9.9".into(), "unused".into()));
+    let mut sockets = Vec::new();
+    for id in ["n1", "n2"] {
+        let mut caller = whois(1, &[]);
+        caller["Node"]["StableID"] = json!(id);
+        tailnet.calls_from(&hub, caller);
+        let report = json!({ "hostname": "studio", "version": "0.1.0", "routing": id == "n2" });
+        sockets.push(open_control(&hub, report).await.unwrap());
+        eventually(|| (online_named(&hub, "studio").len() == sockets.len()).then_some(())).await;
+    }
+    tailnet.calls_from(&hub, Value::Null);
+
+    let (_, v) = ask(
+        &hub,
+        Method::POST,
+        "/conflux/api/update",
+        json!({ "machines": ["studio"] }),
+    )
+    .await;
+    assert_eq!(v["started"], json!(["studio", "studio"]));
+    for socket in &mut sockets {
+        assert_eq!(next_command(socket).await["type"], "update");
+    }
+
+    let unconfirmed = set_routing(&hub, "studio", true).await;
+    assert_eq!(unconfirmed.status(), StatusCode::GATEWAY_TIMEOUT);
+    drop(sockets.remove(0));
+    eventually(|| (online_named(&hub, "studio").len() == 1).then_some(())).await;
+    assert_eq!(set_routing(&hub, "studio", true).await.status(), StatusCode::OK);
+    assert_eq!(next_command(&mut sockets[0]).await["type"], "routing");
+}
+
+#[tokio::test]
 async fn a_draining_node_closes_the_socket_only_after_the_turn_ends() {
     let hub = Harness::new().await;
     hub.add(Provider::Codex, "c").await;

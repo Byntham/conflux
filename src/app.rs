@@ -223,25 +223,31 @@ impl App {
         self.machines.refresh_names(&names);
     }
 
+    async fn update_tailnet(&self) {
+        let tailscale = self.tailscale.clone();
+        let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
+            .await
+            .ok()
+            .flatten();
+        if let Some(status) = status {
+            self.refresh_names(&status);
+            let found = TailnetSelf::from_status(&status);
+            if found != *self.tailnet.read().unwrap() {
+                self.apply_tailnet(found);
+            }
+        }
+    }
+
     async fn watch_tailnet(self: Arc<Self>, mut bound: HashSet<IpAddr>) {
         let mut warned = false;
         loop {
-            let tailscale = self.tailscale.clone();
-            let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            self.refresh_names(&status);
-            let found = TailnetSelf::from_status(&status);
-            if found.ips.is_empty() && !warned {
+            self.update_tailnet().await;
+            let ips = self.tailnet.read().unwrap().ips.clone();
+            if ips.is_empty() && !warned {
                 tracing::warn!("Tailscale was not detected; the hub is only reachable from this machine for now");
                 warned = true;
             }
-            if found != *self.tailnet.read().unwrap() {
-                self.apply_tailnet(found.clone());
-            }
-            for ip in found.ips {
+            for ip in ips {
                 if bound.contains(&ip) {
                     continue;
                 }
@@ -609,4 +615,35 @@ pub async fn serve(cfg: Config, paths: Paths, ep: Endpoints) -> Result<()> {
     }
     lifecycle.drained().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_status_keeps_the_hubs_names_until_tailscale_reports_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Arc::new(Mutex::new(None));
+        let answer = status.clone();
+        let app = App::on_tailnet(
+            Config::default(),
+            &Paths::under(dir.path()),
+            Endpoints::all_at("http://127.0.0.1:9"),
+            Arc::new(move |_: &[&str]| answer.lock().unwrap().clone()),
+        )
+        .unwrap();
+        let poll_once = async |answer: Option<Value>| {
+            *status.lock().unwrap() = answer;
+            app.update_tailnet().await;
+            app.allowed_hosts.read().unwrap()[3..].to_vec()
+        };
+        let named = |name: &str| Some(json!({ "Self": { "HostName": name } }));
+
+        assert_eq!(poll_once(named("old-hub")).await, ["old-hub:8317"]);
+        assert_eq!(poll_once(None).await, ["old-hub:8317"]);
+        let restarting = json!({ "BackendState": "NoState", "Self": { "HostName": "os-name" } });
+        assert_eq!(poll_once(Some(restarting)).await, ["old-hub:8317"]);
+        assert_eq!(poll_once(named("new-hub")).await, ["new-hub:8317"]);
+    }
 }

@@ -230,7 +230,7 @@ pub async fn update(State(app): State<Arc<App>>, Json(req): Json<UpdateRequest>)
         } else if !is_hub
             && !app
                 .machines
-                .send(&m.hostname, json!({ "type": "update", "version": version }))
+                .send(m.key(), json!({ "type": "update", "version": version }))
         {
             Some("offline")
         } else {
@@ -282,17 +282,7 @@ pub async fn update_machine(
             .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
         return Ok(Json(done));
     }
-    let named: Vec<_> = app
-        .machines
-        .list()
-        .into_iter()
-        .filter(|m| m.hostname == hostname)
-        .collect();
-    let machine = named
-        .iter()
-        .find(|m| !m.guest)
-        .or(named.first())
-        .ok_or_else(|| not_found("machine"))?;
+    let (machine, _) = app.machines.find(&hostname).ok_or_else(|| not_found("machine"))?;
     if machine.guest {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -309,12 +299,12 @@ pub async fn update_machine(
             format!("{hostname} runs an older conflux. Update it to change its routing from here."),
         ));
     }
-    if !app.machines.send(&hostname, machines::set_routing(on)) {
+    if !app.machines.send(machine.key(), machines::set_routing(on)) {
         return Err(offline());
     }
     if !app
         .machines
-        .wait_for(&hostname, ROUTING_CONFIRM_LIMIT, |m| m.routing == Some(on))
+        .wait_for(machine.key(), ROUTING_CONFIRM_LIMIT, |m| m.routing == Some(on))
         .await
     {
         return Err(ApiError(

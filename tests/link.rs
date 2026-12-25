@@ -252,6 +252,29 @@ async fn a_waiting_machine_refuses_links_it_should_not_take() {
     assert!(!machine.clients.claude_settings.exists());
 }
 
+#[tokio::test]
+async fn a_waiting_machine_takes_update_commands_only_from_its_owner() {
+    let machine = waiting_machine(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()).await;
+    let owned = json!({ "Self": { "UserID": 1 } });
+    for (caller, status) in [
+        (whois(2, &[]), &owned),
+        (whois(1, &["tag:server"]), &owned),
+        (whois(1, &[]), &Value::Null),
+    ] {
+        *machine.caller.lock().unwrap() = caller;
+        *machine.tailnet.lock().unwrap() = status.clone();
+        for path in ["update", "update/check"] {
+            let r = reqwest::Client::new()
+                .post(format!("{}/conflux/api/{path}", machine.base))
+                .json(&json!({ "machines": [] }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 403, "{path}");
+        }
+    }
+}
+
 async fn find_hubs(machine: &Machine) -> Value {
     let r = reqwest::get(format!("{}/conflux/api/hubs", machine.base))
         .await

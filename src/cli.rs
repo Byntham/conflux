@@ -392,6 +392,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     }
     let paths = Paths::from_env()?;
     let cfg = Config::load(&paths)?;
+    if cfg.port == 80 && !matches!(cli.command, Some(Command::Serve | Command::Off | Command::Leave)) {
+        bail!(
+            "conflux cannot use port 80. Set another port in config.toml. \
+             If your coding tools already use conflux, run `conflux on` after that."
+        );
+    }
     let daemon = Daemon::new(&cfg);
     let Some(command) = cli.command else {
         Cli::command().print_help()?;

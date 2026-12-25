@@ -74,6 +74,12 @@ struct Entry {
     link: Option<Link>,
 }
 
+impl Machine {
+    pub fn key(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.hostname)
+    }
+}
+
 impl Entry {
     fn key(&self) -> String {
         self.node.clone().unwrap_or_else(|| self.report.hostname.clone())
@@ -199,17 +205,13 @@ impl Machines {
         }
     }
 
-    pub async fn wait_for(&self, hostname: &str, limit: Duration, done: impl Fn(&Machine) -> bool) -> bool {
+    pub async fn wait_for(&self, key: &str, limit: Duration, done: impl Fn(&Machine) -> bool) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
         loop {
             let reported = self.reported.notified();
             tokio::pin!(reported);
             reported.as_mut().enable();
-            if self
-                .list()
-                .iter()
-                .any(|m| m.hostname == hostname && !m.guest && done(m))
-            {
+            if self.list().iter().any(|m| m.key() == key && !m.guest && done(m)) {
                 return true;
             }
             if tokio::time::timeout_at(deadline, reported).await.is_err() {
@@ -228,11 +230,11 @@ impl Machines {
         }
     }
 
-    pub fn send(&self, hostname: &str, command: Value) -> bool {
+    pub fn send(&self, key: &str, command: Value) -> bool {
         let map = self.map.lock().unwrap();
-        map.values()
-            .filter(|e| !e.guest && e.report.hostname == hostname)
-            .find_map(|e| e.link.as_ref())
+        map.get(key)
+            .filter(|e| !e.guest)
+            .and_then(|e| e.link.as_ref())
             .is_some_and(|l| l.commands.send(command).is_ok())
     }
 

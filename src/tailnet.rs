@@ -32,7 +32,7 @@ fn run_tailscale(args: &[&str]) -> Option<Value> {
 }
 
 pub fn status(tailscale: &Tailscale) -> Option<Value> {
-    tailscale(&["status", "--json"])
+    tailscale(&["status", "--json"]).filter(|status| status["BackendState"] != "NoState")
 }
 
 #[derive(Clone, Debug, PartialEq)]
