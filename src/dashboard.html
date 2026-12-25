@@ -925,12 +925,6 @@ function windowName(w) {
   return w.key;
 }
 
-function tokens(n) {
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
-  return String(n);
-}
-
 function latency(ms) {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)}s`;
 }
@@ -959,7 +953,7 @@ function atPlanLimit(a) {
   return a.usage.overage_in_use || a.usage.windows.some((w) => !w.model_scope && w.used_pct >= 100 && (w.resets_at ? new Date(w.resets_at) > now : fresh));
 }
 
-const quotaExhausted = (a) => !a.allow_overage && atPlanLimit(a);
+const quotaExhausted = (a) => !a.serves_past_limit && atPlanLimit(a);
 
 function isReady(a) {
   return a.enabled && !a.needs_login && !a.billing_blocked && !accountCooldown(a) && !quotaExhausted(a);
@@ -985,11 +979,10 @@ function statusPill(a) {
   if (!a.enabled) return '<span class="pill">Disabled</span>';
   const cooling = accountCooldown(a);
   if (cooling) return `<span class="pill warn" title="${masked(cooling.reason)}">Cooling ${esc(until(cooling.until))}</span>`;
-  const limit = atPlanLimit(a);
-  if (limit && (!a.allow_overage || (a.usage.extra_usage?.enabled === false && !a.usage.overage_in_use))) return '<span class="pill warn">Out of quota</span>';
+  if (quotaExhausted(a)) return '<span class="pill warn">Out of quota</span>';
   const n = a.cooldowns.length;
   if (n) return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
-  return limit ? '<span class="pill" title="Requests here spend credits, not plan quota.">Credits only</span>' : "";
+  return a.allow_overage && atPlanLimit(a) ? '<span class="pill" title="Requests here spend credits, not plan quota.">Credits only</span>' : "";
 }
 
 function windowTimeLeft(w) {
@@ -1187,7 +1180,7 @@ function renderStats(d) {
     stat("Total", `${total.toLocaleString()}${hour.capped ? "+" : ""}`, `Across ${hour.accounts} account${hour.accounts === 1 ? "" : "s"}`),
     stat("Success rate", success, failed ? `${failed} failed` : "No failures", severityClass, failureRate >= 0.1 ? "bad" : ""),
     stat("Median latency", hour.latency_p50_ms === null ? "–" : latency(hour.latency_p50_ms), hour.latency_p95_ms === null ? "No timing data" : `p95 ${latency(hour.latency_p95_ms)}`),
-    stat("Cache hit", cacheHit === null ? "–" : `${cacheHit}%`, cacheHit === null ? "No input tokens" : `${tokens(hour.cache_read)} tokens read`),
+    stat("Cache hit", cacheHit === null ? "–" : `${cacheHit}%`, cacheHit === null ? "No input tokens" : `${amount(hour.cache_read)} tokens read`),
   ].join(""));
 }
 
@@ -1572,7 +1565,7 @@ function fableWindow(a) {
 
 function buildPool(provider, d, now) {
   const accounts = d.accounts.filter((a) => a.provider === provider);
-  const members = accounts.filter((a) => a.enabled && !a.needs_login && poolWindow(a));
+  const members = accounts.filter((a) => a.enabled && !a.needs_login && !a.billing_blocked && poolWindow(a));
   const scope = members.some(fableWindow) ? "Fable" : null;
   const pool = { provider, accounts, size: members.length, scope, past: [], future: [], refills: [], now: 0, nowScoped: 0 };
   if (!members.length) return pool;
@@ -1667,9 +1660,8 @@ function buildPool(provider, d, now) {
       all -= fromAll;
     }
   };
-  const live = series.filter((_, i) => !members[i].billing_blocked);
   const due = new Map();
-  for (const { state } of live) if (state.allLeft < 100 && state.allReset < Infinity) due.set(state.allReset, (due.get(state.allReset) || 0) + 100 - state.allLeft);
+  for (const { state } of series) if (state.allLeft < 100 && state.allReset < Infinity) due.set(state.allReset, (due.get(state.allReset) || 0) + 100 - state.allLeft);
   pool.nextRefill = [...due].sort((p, q) => p[0] - q[0]).map(([t, used]) => ({ t, gain: used / series.length })).find((r) => r.gain >= 0.5);
   pool.future = [total(0)];
   pool.now = pool.future[0].v;
@@ -1710,7 +1702,7 @@ function poolStats(p) {
   const stats = [poolStat("Ready", `${ready} of ${enabled || p.accounts.length}`, !ready && p.size ? "bad" : ready < enabled ? "warn" : "")];
   const off = !enabled;
   const guest = document.body.classList.contains("guest");
-  if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No enabled account reports quota"}</div>`;
+  if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No usable account reports quota"}</div>`;
   stats.push(poolStat(`Burn`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
   const refill = nextRefill(p);
   if (refill) stats.push(poolStat(`<span class="estimate" tabindex="0" data-focus="refill-${esc(p.provider)}" data-tip="${REFILL_TIP}">Next refill<span class="sr-only">. ${REFILL_TIP}</span></span>`, refill, p.now <= POOL_EMPTY ? "warn" : ""));
@@ -2231,10 +2223,10 @@ function showUsageTip(ev) {
   tip.style.top = `${box.top - chartBox.top + 4}px`;
 }
 
-function usageNotes(u) {
+function usageNotes(u, charted) {
   const notes = [];
   const fetched = u.prices_fetched_at && new Date(u.prices_fetched_at).getTime();
-  if (!fetched && (!byCost() || u.total.cost)) notes.push("Prices haven't loaded yet, so costs show as unpriced.");
+  if (!fetched && !(charted && byCost() && !u.total.cost)) notes.push("Prices haven't loaded yet, so costs show as unpriced.");
   else if (fetched && new Date(u.now).getTime() - fetched > 2 * 24 * HOUR_MS) notes.push(`Prices are from ${esc(shortDay(fetched))}. The hub couldn't refresh them since.`);
   if (fetched && u.unpriced_models.length) notes.push(`No public price for ${u.unpriced_models.map(esc).join(", ")}.${u.total.cost ? " Costs marked + leave these out." : ""}`);
   return notes.length ? `<div class="usage-notes">${notes.map((n) => `<span>${n}</span>`).join("")}</div>` : "";
@@ -2332,7 +2324,7 @@ function renderUsage() {
       ${stat("Tokens", esc(amount(t.tokens)), "")}
       ${stat("API estimate", moneyOf(t), "")}
       ${stat("Sessions", t.sessions.toLocaleString(), "")}
-      ${usageNotes(u)}
+      ${usageNotes(u, false)}
     </div>`);
   }
   const total = metricOf(t);
@@ -2350,7 +2342,7 @@ function renderUsage() {
         </div>
         <div class="usage-providers">${providers.map((g) => usageProvider(g, total || 0, t.unpriced_tokens > 0)).join("")}</div>
       </div>
-      ${usageNotes(u)}
+      ${usageNotes(u, true)}
       ${usageChart(u, width)}
     </div>
     <div class="section"><div class="section-head"><h2>Totals</h2></div><div class="stats gauges">
@@ -2370,13 +2362,14 @@ function renderUsage() {
 
 function setConnection(ok, message, refused = false) {
   $("top-dot").className = `dot ${ok ? "on" : "down"}`;
-  const detail = message ? message[0].toUpperCase() + message.slice(1) : "";
+  const detail = message ? message[0].toUpperCase() + message.slice(1).replace(/\.$/, "") : "";
+  const title = refused ? masked(detail) : "Can't reach the hub";
   $("connection").hidden = ok || !latest;
   $("unavailable").hidden = ok || Boolean(latest);
   $("down-title").textContent = titleCase(currentView());
-  setHtml("unavailable-title", refused ? masked(detail) : "Can't reach the hub");
+  setHtml("unavailable-title", title);
   $("unavailable-detail").textContent = refused ? "This page fills in once you're approved." : "Retrying every few seconds.";
-  setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">Can't reach the hub</div><div class="alert-detail">${masked(detail)}. Showing the last data received, retrying every few seconds.</div></div></div>`);
+  setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">${title}</div><div class="alert-detail">${refused ? "" : `${masked(detail)}. `}Showing the last data received, retrying every few seconds.</div></div></div>`);
 }
 
 function currentView() {
@@ -2486,7 +2479,7 @@ async function load() {
       if (currentView() === view) failed = e;
     }
   }
-  setConnection(!failed, failed?.message);
+  setConnection(!failed, failed?.message, failed?.status === 403);
   if (!onUsage || $("view-usage").hidden || document.hidden) return;
   const written = core.usage_written_at ?? null;
   const since = performance.now() - usageLoadedAt;
@@ -2608,6 +2601,8 @@ function closeModal() {
   if ($("modal").open) $("modal").close();
 }
 
+const closeDialogOf = (button) => { if (button.isConnected) closeModal(); };
+
 function loginDone(account) {
   openModal(`<h2>Account added</h2><p>${masked(account)} is ready to take requests.</p><div class="modal-actions"><button class="btn primary" data-close>Done</button></div>`);
   refresh();
@@ -2722,14 +2717,14 @@ function confirmMakeHub(name) {
   if (!m) return;
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. If it leaves home or changes its IP address, your other machines lose the hub.</p>` : "";
   openModal(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the usage report on ${esc(name)} shows only what it has served as hub.</p>${battery}<div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-make-hub">${m.has_battery ? "Make hub anyway" : "Make hub"}</button></div>`);
-  $("confirm-make-hub").onclick = async (ev) => {
-    ev.currentTarget.disabled = true;
+  $("confirm-make-hub").onclick = async ({ currentTarget: button }) => {
+    button.disabled = true;
     try {
       movingTo = (await api("POST", "/conflux/api/hub/move", { machine: name, force: m.has_battery })).hub;
-      closeModal();
+      closeDialogOf(button);
       toast(`Moving the hub to ${name}`);
       await refresh();
-    } catch (e) { closeModal(); showError(e); }
+    } catch (e) { closeDialogOf(button); showError(e); }
   };
 }
 
@@ -2796,26 +2791,26 @@ function chooseCredits(id, path) {
   openModal(`<h2>Use ${providerName(a.provider)} credits</h2><p>${masked(a.email || id)} · ${creditBalance(a)}</p>
     ${choices}<p class="small">${a.provider === "grok" ? "Third-party models can spend credits even before the limit. Turn off Auto Top-up in Grok to avoid new charges." : "Automatic reload in ChatGPT can charge you for more credits. Turn it off there to spend only your current balance."}</p>
     <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="save-credits">Save</button></div>`);
-  $("save-credits").onclick = async (ev) => {
-    ev.currentTarget.disabled = true;
+  $("save-credits").onclick = async ({ currentTarget: button }) => {
+    button.disabled = true;
     try {
       await api("PATCH", path, { credit_mode: $("modal").querySelector("input:checked").value });
-      closeModal();
+      closeDialogOf(button);
       await refresh();
-    } catch (e) { closeModal(); showError(e); }
+    } catch (e) { closeDialogOf(button); showError(e); }
   };
 }
 
 function confirmReset(id, name) {
   openModal(`<h2>Use a banked reset?</h2><p>Codex refills the usage windows of ${masked(name)} now. A used reset cannot be given back.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
-  $("confirm-reset").onclick = async (ev) => {
-    ev.currentTarget.disabled = true;
+  $("confirm-reset").onclick = async ({ currentTarget: button }) => {
+    button.disabled = true;
     try {
       await api("POST", `/conflux/api/accounts/${encodeURIComponent(id)}/reset`, {});
-      closeModal();
+      closeDialogOf(button);
       toast("Reset used. The bars refill within 30 seconds.");
       await refresh();
-    } catch (e) { closeModal(); showError(e); }
+    } catch (e) { closeDialogOf(button); showError(e); }
   };
 }
 
@@ -2970,7 +2965,9 @@ $("find-machines").onclick = (ev) => findMachines(ev.currentTarget);
 $("install-copy").onclick = () => copyText(latest.add_machine[installKey]).then(() => toast("Copied"), showError);
 $("customize-copy").onclick = () => copyText(customizePrompt(latest.hub)).then(() => toast("Copied"), showError);
 $("modal").addEventListener("close", () => { clearInterval(loginTimer); placeToast(); });
-$("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
+let pressedBackdrop = false;
+$("modal").addEventListener("pointerdown", (ev) => { pressedBackdrop = ev.target === $("modal"); });
+$("modal").addEventListener("click", (ev) => { if (pressedBackdrop && ev.target === $("modal")) closeModal(); });
 window.addEventListener("hashchange", () => {
   const view = currentView();
   if (sections[view]) sections[view].dueAt = 0;
