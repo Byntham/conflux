@@ -14,6 +14,13 @@ pub fn home_dir() -> Result<PathBuf> {
         .context("neither HOME nor USERPROFILE is set")
 }
 
+pub fn env_dir(name: &str, default: PathBuf) -> PathBuf {
+    std::env::var(name)
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .map_or(default, PathBuf::from)
+}
+
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub config_dir: PathBuf,
@@ -26,15 +33,10 @@ impl Paths {
             return Ok(Self::under(std::path::Path::new(&home)));
         }
         let home = home_dir()?;
-        let config_dir = std::env::var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".config"))
-            .join("conflux");
-        let data_dir = std::env::var("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".local/share"))
-            .join("conflux");
-        Ok(Self { config_dir, data_dir })
+        Ok(Self {
+            config_dir: env_dir("XDG_CONFIG_HOME", home.join(".config")).join("conflux"),
+            data_dir: env_dir("XDG_DATA_HOME", home.join(".local/share")).join("conflux"),
+        })
     }
 
     pub fn under(base: &std::path::Path) -> Self {
