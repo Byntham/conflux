@@ -138,8 +138,8 @@ impl Journal {
         self.dir.join(format!("receipt-{n}"))
     }
 
-    pub fn has_claim(&self, n: u64) -> bool {
-        self.claim_path(n).exists()
+    pub fn has_claim(&self, n: u64) -> Result<bool> {
+        Ok(self.claim_path(n).try_exists()?)
     }
 
     pub fn write_claim(&self, n: u64) -> Result<()> {
@@ -262,7 +262,10 @@ impl AccountEntry {
 
     pub fn save_if_unsaved(&self) -> Result<()> {
         if self.is_unsaved() {
-            self.apply_ok(self.credentials())?;
+            let creds = self.credentials();
+            fsutil::write_json_durable(&self.creds_path(), &creds)?;
+            self.unsaved.store(false, Ordering::SeqCst);
+            self.journal.cleanup(creds.generation)?;
         }
         Ok(())
     }
@@ -425,7 +428,7 @@ fn recover(e: &AccountEntry) -> Result<()> {
         }
         Some(Receipt::Rejected { reason }) => e.set_refresh_state(RefreshState::Rejected(reason)),
         Some(Receipt::Unknown) => e.set_refresh_state(RefreshState::Unknown),
-        None if e.journal.has_claim(n) => e.set_refresh_state(RefreshState::Unknown),
+        None if e.journal.has_claim(n)? => e.set_refresh_state(RefreshState::Unknown),
         None => {}
     }
     Ok(())
@@ -480,7 +483,25 @@ pub(crate) mod tests {
         assert_eq!(e.credentials().generation, 2);
         assert_eq!(e.credentials().grant.refresh_token, "rt-2");
         assert_eq!(e.refresh_state(), RefreshState::Normal);
-        assert!(!j.has_claim(2), "journal cleaned up");
+        assert!(!j.has_claim(2).unwrap(), "journal cleaned up");
+    }
+
+    #[test]
+    fn a_late_save_keeps_a_newer_backoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = sample_creds(Provider::Muse, "u", 1);
+        write_account(dir.path(), &old);
+        let e = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
+        e.apply_unsaved(sample_creds(Provider::Muse, "u", 2));
+        let backoff = RefreshState::RetryAt {
+            at: Utc::now() + chrono::Duration::hours(1),
+            retries: 0,
+        };
+        e.set_refresh_state(backoff.clone());
+        e.save_if_unsaved().unwrap();
+        assert_eq!(e.refresh_state(), backoff);
+        let saved = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
+        assert_eq!(saved.credentials().generation, 2);
     }
 
     #[test]

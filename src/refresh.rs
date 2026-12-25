@@ -122,11 +122,13 @@ impl Refresher {
 
         let mut retries = 0u32;
         let repeatable = e.provider == Provider::Muse;
-        let receipt = e.journal.read_receipt(n);
-        let first_attempt = matches!(receipt, Ok(None));
-        match receipt {
+        let claimed = match e.journal.has_claim(n) {
+            Ok(claimed) => claimed,
+            Err(err) => return RefreshResult::LocalError(format!("journal unreadable: {err}")),
+        };
+        match e.journal.read_receipt(n) {
             Ok(None) => {
-                if e.journal.has_claim(n) && !repeatable {
+                if claimed && !repeatable {
                     e.set_refresh_state(RefreshState::Unknown);
                     return RefreshResult::Unknown;
                 }
@@ -159,13 +161,9 @@ impl Refresher {
             Err(err) => return RefreshResult::LocalError(format!("journal unreadable: {err}")),
         }
 
-        let claimed = if e.journal.has_claim(n) {
-            Ok(())
-        } else {
-            e.journal.write_claim(n)
-        };
-        if let Err(err) = claimed.and_then(|()| e.journal.write_receipt(n, &Receipt::Unknown)) {
-            if first_attempt && let Err(err) = e.journal.withdraw(n) {
+        let claim = if claimed { Ok(()) } else { e.journal.write_claim(n) };
+        if let Err(err) = claim.and_then(|()| e.journal.write_receipt(n, &Receipt::Unknown)) {
+            if !claimed && let Err(err) = e.journal.withdraw(n) {
                 tracing::error!(account = %e.id, "could not withdraw an unused claim: {err:#}");
             }
             return RefreshResult::LocalError(err.to_string());
@@ -199,15 +197,10 @@ impl Refresher {
                     },
                 ) {
                     tracing::error!(account = %e.id, "could not write ok receipt: {err}");
-                    e.apply_unsaved(next);
-                    if let Err(err) = e.save_if_unsaved() {
-                        tracing::error!(account = %e.id, "could not save refreshed tokens; they stay in memory: {err:#}");
-                    }
-                    return RefreshResult::Refreshed;
                 }
-                if let Err(err) = e.apply_ok(next) {
-                    tracing::error!(account = %e.id, "could not write account file: {err}");
-                    return RefreshResult::LocalError(err.to_string());
+                e.apply_unsaved(next);
+                if let Err(err) = e.save_if_unsaved() {
+                    tracing::error!(account = %e.id, "could not save refreshed tokens; they stay in memory: {err:#}");
                 }
                 RefreshResult::Refreshed
             }
