@@ -205,6 +205,7 @@ const state = {
   dashboard: null,
   waiting: null,
   hubs: null,
+  hubFailure: null,
   node: null,
   busy: null,
   failure: null,
@@ -265,77 +266,71 @@ function refresh() {
       } while (pass.again);
     } finally {
       state.refreshing = null;
+      if (!state.busy) focusTarget = null;
     }
   })();
   state.refreshing = pass;
   return pass.done;
 }
 
+const UNREADABLE = { kind: "problem", message: "This app can't read conflux's status. Update conflux on this PC and on the hub." };
+
 async function load() {
   state.now = Date.now();
   state.lastRefresh = state.now;
-  let waitingNow = null;
+  const next = { node: null, dashboard: null, waiting: null, hubs: null, hubFailure: null, phase: UNREADABLE };
   try {
     state.local = (await call("local")) || state.local;
     applyAccent();
     const nodeAnswer = await get("/conflux/node");
-    state.node = nodeAnswer.status === 200 ? parse(nodeAnswer.body) || null : null;
-    if (state.node && state.node.access && state.node.access.state !== "approved") {
-      state.dashboard = null;
-      state.phase = { kind: "notApproved" };
+    const node = nodeAnswer.status === 200 ? parse(nodeAnswer.body) || null : null;
+    next.node = node;
+    if (node && node.access && node.access.state !== "approved") {
+      next.phase = { kind: "notApproved" };
       return;
     }
     const answer = await get("/conflux/api/dashboard");
     if (answer.unreachable) {
-      state.dashboard = null;
-      if (state.node) state.phase = { kind: "hubUnreachable" };
-      else state.phase = { kind: state.local.serviceInstalled ? "notRunning" : "notSetUp" };
+      if (node) next.phase = { kind: "hubUnreachable" };
+      else next.phase = { kind: state.local.serviceInstalled ? "notRunning" : "notSetUp" };
     } else if (answer.status === 200) {
       const dashboard = parse(answer.body);
       if (readable(dashboard)) {
-        state.dashboard = dashboard;
-        state.phase = { kind: "ready" };
-      } else {
-        state.dashboard = null;
-        state.phase = { kind: "problem", message: UNREADABLE };
+        next.dashboard = dashboard;
+        next.phase = { kind: "ready" };
       }
     } else if (answer.status === 409) {
-      state.dashboard = null;
-      state.phase = { kind: "waiting" };
+      next.phase = { kind: "waiting" };
       const status = await get("/conflux/api/status");
       const waiting = status.status === 200 ? parse(status.body) : null;
-      if (waiting && Array.isArray(waiting.machines)) waitingNow = waiting;
-      if (state.open || !state.hubs) {
+      if (waiting && Array.isArray(waiting.machines)) next.waiting = waiting;
+      next.hubs = state.hubs;
+      next.hubFailure = state.hubFailure;
+      if (state.open || !next.hubs) {
         const found = await get("/conflux/api/hubs");
-        state.hubs = found.status === 200 ? ((parse(found.body) || {}).hubs || []) : [];
+        const fields = parse(found.body) || {};
+        const searched = found.status === 200 && Array.isArray(fields.hubs);
+        next.hubs = searched ? fields.hubs : [];
+        next.hubFailure = searched ? null : fields.error || "conflux gave no usable answer";
       }
+    } else if (node && node.hub_link && !node.hub_link.connected) {
+      next.phase = { kind: "hubUnreachable" };
     } else {
-      state.dashboard = null;
-      if (state.node && state.node.hub_link && !state.node.hub_link.connected) {
-        state.phase = { kind: "hubUnreachable" };
-      } else {
-        const error = (parse(answer.body) || {}).error;
-        state.phase = { kind: "problem", message: withoutHubAddress(error || `conflux answered HTTP ${answer.status}.`) };
-      }
+      const error = (parse(answer.body) || {}).error;
+      next.phase = { kind: "problem", message: withoutHubAddress(error || `conflux answered HTTP ${answer.status}.`, node) };
     }
   } catch {
-    state.dashboard = null;
-    state.phase = { kind: "problem", message: UNREADABLE };
+    next.phase = UNREADABLE;
   } finally {
-    state.waiting = waitingNow;
-    if (state.phase.kind !== "waiting") state.hubs = null;
+    Object.assign(state, next);
     try {
       render();
     } catch {
-      state.dashboard = null;
-      state.waiting = null;
-      state.phase = { kind: "problem", message: UNREADABLE };
+      Object.assign(state, { dashboard: null, waiting: null, phase: UNREADABLE });
       render();
     }
   }
 }
-
-const UNREADABLE = "This app can't read conflux's status. Update conflux on this PC and on the hub.";
 
 function readable(dashboard) {
   return !!dashboard && !!dashboard.hub && Array.isArray(dashboard.machines) && Array.isArray(dashboard.accounts)
@@ -350,13 +345,13 @@ function applyAccent() {
   document.documentElement.style.setProperty("--accent-dark", accent.dark);
 }
 
-function withoutHubAddress(text) {
-  return state.node ? text.split(` (${state.node.hub})`).join("") : text;
+function withoutHubAddress(text, node = state.node) {
+  return node ? text.split(` (${node.hub})`).join("") : text;
 }
 
 const accounts = () => (state.dashboard ? state.dashboard.accounts : []);
 const updates = () => state.node?.guest_updates ?? state.dashboard ?? state.waiting;
-const machines = () => updates()?.machines ?? [];
+const machines = () => (updates()?.machines ?? []).filter(canUpdate);
 const isUpdating = m => !!m.update && m.update.state !== "failed";
 const updating = () => machines().some(m => m.online && isUpdating(m));
 const guestsWaiting = () => (state.dashboard ? state.dashboard.machines.filter(m => m.access === "pending") : []);
@@ -370,7 +365,7 @@ function canUpdate(machine) {
   return isThisPC(machine) || (!(state.node && state.node.guest) && !machine.guest);
 }
 
-const outdatedMachines = () => machines().filter(m => m.outdated && m.online && !isUpdating(m) && canUpdate(m));
+const outdatedMachines = () => machines().filter(m => m.outdated && m.online && !isUpdating(m));
 
 const offersUpdate = () => !updating() && Boolean(latestVersion());
 
@@ -384,7 +379,7 @@ function updateFailure() {
   return machine ? `${machine.hostname}: ${machine.update.error || "update failed"}` : null;
 }
 
-const upToDate = () => state.checkedForUpdates && !updating() && !machines().some(m => m.outdated && canUpdate(m));
+const upToDate = () => state.checkedForUpdates && !updating() && !machines().some(m => m.outdated);
 
 function accountState(account, now) {
   if (!account.enabled) return { kind: "disabled" };
@@ -404,7 +399,8 @@ const sameState = (a, b) => a.kind === b.kind && a.until === b.until && a.count 
 function quotaFull(account, now) {
   const updated = time(account.usage.updated_at);
   const fresh = updated != null && now - updated < 30 * 60 * 1000;
-  if (account.allow_overage || (!fresh && account.provider !== "codex" && account.provider !== "grok")) return false;
+  if (!fresh && account.provider !== "codex" && account.provider !== "grok") return false;
+  if (account.allow_overage && (account.usage.overage_in_use || account.usage.extra_usage?.enabled !== false)) return false;
   return account.usage.overage_in_use || account.usage.windows.some(w => {
     const resets = time(w.resets_at);
     return w.model_scope == null && w.used_pct >= 100 && (resets == null ? fresh : resets > now);
@@ -427,8 +423,6 @@ function pools() {
 }
 
 function poolName(provider) {
-  if (provider === "claude") return "Claude";
-  if (provider === "codex") return "Codex";
   return provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
@@ -465,8 +459,6 @@ function poolWindows(pool, now) {
 }
 
 function windowName(w) {
-  if (w.key === "five_hour") return "5 hour";
-  if (w.key === "seven_day") return "7 day";
   if (w.durationSecs == null) return w.key;
   const hours = w.durationSecs / 3600;
   return hours >= 48 ? `${Math.round(hours / 24)} day` : `${Math.round(hours)} hour`;
@@ -553,20 +545,18 @@ function roleLine() {
   }
 }
 
-function perform(label, work) {
+async function perform(label, work) {
   if (state.busy) return;
   state.busy = label;
   state.failure = null;
-  render();
-  (async () => {
-    try {
-      await work();
-    } catch (error) {
-      state.failure = withoutHubAddress(error.message || String(error));
-    }
-    state.busy = null;
-    await refresh();
-  })();
+  try {
+    render();
+    await work();
+  } catch (error) {
+    state.failure = withoutHubAddress(error.message || String(error));
+  }
+  state.busy = null;
+  await refresh();
 }
 
 async function run(op, args = {}) {
@@ -604,12 +594,8 @@ async function post(path, body = {}) {
   return fields;
 }
 
-function openDashboard() {
-  call("openDashboard");
-}
-
 const actions = {
-  openDashboard,
+  openDashboard: () => call("openDashboard"),
   toggleRouting: () => {
     const on = !(state.local && state.local.routing);
     perform(on ? "Turning on…" : "Turning off…", () => run("routing", { on }));
@@ -678,8 +664,8 @@ const button = (label, action, { accent = false, arg = "" } = {}) =>
   `<button class="${accent ? "accent" : ""}" data-action="${action}" data-arg="${esc(arg)}"${state.busy ? " disabled" : ""}>${esc(label)}</button>`;
 
 function waitingDetail() {
+  if (state.hubFailure) return `Couldn't look for your hub: ${state.hubFailure}.`;
   const hubs = state.hubs;
-  if (!hubs) return "Looking for your hub on the tailnet…";
   if (hubs.length === 0) return "No hub found on your tailnet. On your hub's dashboard, open Machines and click Find machines.";
   if (hubs.length === 1 && hubs[0].guest) {
     return `Found ${hubs[0].name} on your tailnet. Joining sends the coding tools on this PC through ${hubs[0].owner || "its owner"}'s hub, once they approve.`;
@@ -713,7 +699,7 @@ function content() {
         button("Start conflux", "start", { accent: true }),
       );
     case "waiting": {
-      const hubs = (state.hubs || []).map(hub => button(linkTitle(hub), "link", { accent: true, arg: hub.address })).join("");
+      const hubs = state.hubs.map(hub => button(linkTitle(hub), "link", { accent: true, arg: hub.address })).join("");
       return `<div class="notice pad"><h2>Waiting to be linked</h2><p class="caption muted">${esc(waitingDetail())}</p>
         <div class="buttons stack">${hubs}${button("Make this the hub", "setUpHub")}</div></div>${updateBanner()}`;
     }
@@ -727,8 +713,8 @@ function content() {
           : "The hub isn't answering.",
       );
     case "notApproved": {
-      const owner = state.node && state.node.access && state.node.access.owner;
-      if (state.node.access.state === "pending") {
+      const { state: access, owner } = state.node.access;
+      if (access === "pending") {
         return notice(`Waiting for ${owner || "the hub's owner"} to approve this PC`, "Your coding tools use this PC's own logins until then.");
       }
       return notice(
@@ -892,10 +878,9 @@ function footer() {
 let lastIcon = "";
 let lastHeight = 0;
 let lastHtml = "";
+let focusTarget = null;
 
-function sameTarget(element) {
-  const action = element.dataset.action;
-  const arg = element.dataset.arg;
+function sameTarget({ action, arg }) {
   return [...document.querySelectorAll("[data-action]")]
     .filter(e => e.dataset.action === action && e.dataset.arg === arg);
 }
@@ -918,15 +903,14 @@ function render() {
   if (html !== lastHtml) {
     lastHtml = html;
     panel.classList.toggle("footed", !!bottom);
-    const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.action
-      ? document.activeElement : null;
-    const target = focused && { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
+    const focused = document.activeElement;
+    if (focused && focused.dataset.action) {
+      focusTarget = { ...focused.dataset, index: sameTarget(focused.dataset).indexOf(focused) };
+    }
     panel.innerHTML = html;
     reserveFooter(panel);
-    if (target) {
-      const again = [...panel.querySelectorAll("[data-action]")]
-        .filter(e => e.dataset.action === target.action && e.dataset.arg === target.arg)[target.index];
-      if (again) again.focus();
+    if (focusTarget) {
+      sameTarget(focusTarget)[focusTarget.index]?.focus();
     }
   } else {
     reserveFooter(panel);
@@ -953,6 +937,8 @@ document.addEventListener("click", event => {
   const arg = target.dataset.arg;
   action(arg);
 });
+
+document.addEventListener("pointerdown", () => { focusTarget = null; });
 
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") call("hide");

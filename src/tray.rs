@@ -18,7 +18,7 @@ use tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -41,7 +41,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-use crate::config::{Config, Paths};
+use crate::config::{Config, DEFAULT_PORT, Paths};
 
 const PAGE: &str = include_str!("tray.html");
 const LOGO: &str = include_str!("../assets/icon.svg");
@@ -115,7 +115,12 @@ pub fn run() -> Result<()> {
     let paths = Paths::from_env()?;
     let exe = std::env::current_exe().context("find the conflux binary")?;
     let quiet = std::env::var(MODE).is_ok_and(|mode| mode == "quiet");
-    let Some(reopened) = single_instance(&paths.config_dir, !quiet) else {
+    let report = |failed: &anyhow::Error| {
+        if !quiet && !in_terminal() {
+            alert(&format!("conflux could not open its tray app: {failed:#}"));
+        }
+    };
+    let Some(reopened) = single_instance(&paths.config_dir, !quiet).inspect_err(report)? else {
         return Ok(());
     };
     if in_terminal() {
@@ -128,11 +133,8 @@ pub fn run() -> Result<()> {
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         return spawn(&exe, Launch::Open, None).context("start the tray app");
     }
-    let open = !quiet;
-    let failed = serve(paths, exe, reopened, open).unwrap_err();
-    if open {
-        alert(&format!("conflux could not open its tray app: {failed:#}"));
-    }
+    let failed = serve(paths, exe, reopened, !quiet).unwrap_err();
+    report(&failed);
     Err(failed)
 }
 
@@ -384,10 +386,7 @@ impl Update {
         let Some(now) = modified(exe) else {
             return false;
         };
-        if self.built.is_none() {
-            self.built = Some(now);
-        }
-        if Some(now) == self.built {
+        if now == *self.built.get_or_insert(now) {
             self.seen = None;
             return false;
         }
@@ -541,18 +540,8 @@ struct Bridge {
 
 impl Bridge {
     fn base(&self) -> Option<String> {
-        let port = Config::load(&self.paths).map(|c| c.port);
-        if self.dev_copy
-            && (!self.paths.config_file().exists() || port.as_ref().is_ok_and(|p| *p == crate::config::DEFAULT_PORT))
-        {
-            return None;
-        }
-        let port = match port {
-            Ok(port) => port,
-            Err(_) if self.dev_copy => return None,
-            Err(_) => crate::config::DEFAULT_PORT,
-        };
-        Some(format!("http://127.0.0.1:{port}/"))
+        let port = Config::load(&self.paths).map_or(DEFAULT_PORT, |c| c.port);
+        (!self.dev_copy || port != DEFAULT_PORT).then(|| format!("http://127.0.0.1:{port}/"))
     }
 
     fn url(&self, path: &str) -> Option<url::Url> {
@@ -564,23 +553,8 @@ impl Bridge {
     async fn answer(&self, request: Request) -> Value {
         match request {
             Request::Local => tokio::task::block_in_place(|| self.local()),
-            Request::Get { path } => match self.url(&path) {
-                Some(url) => self.unless_seen(url).await,
-                None => json!({ "unreachable": true }),
-            },
-            Request::Post { path, body } => match self.url(&path) {
-                Some(url) => {
-                    let sent = self
-                        .http
-                        .post(url)
-                        .timeout(Duration::from_secs(30))
-                        .json(&body)
-                        .send()
-                        .await;
-                    answered(sent).await
-                }
-                None => json!({ "unreachable": true }),
-            },
+            Request::Get { path } => reached(self.get(&path).await),
+            Request::Post { path, body } => reached(self.post(&path, &body).await),
             Request::Routing { .. } if self.dev_copy && !isolated_clients(&self.paths) => json!({
                 "ok": false,
                 "output": "This dev copy would change your real coding tool settings. Start it with `cargo run --example dev -- --app`."
@@ -600,23 +574,20 @@ impl Bridge {
         }
     }
 
-    async fn unless_seen(&self, url: url::Url) -> Value {
+    async fn get(&self, path: &str) -> Option<Value> {
+        let url = self.url(path)?;
         let known = self.seen.lock().unwrap().get(&url).cloned();
         let mut asked = self.http.get(url.clone());
         if let Some((tag, _)) = &known {
             asked = asked.header(reqwest::header::IF_NONE_MATCH, tag);
         }
-        let Ok(response) = asked.send().await else {
-            return json!({ "unreachable": true });
-        };
+        let response = asked.send().await.ok()?;
         if let (reqwest::StatusCode::NOT_MODIFIED, Some((_, body))) = (response.status(), known) {
-            return json!({ "status": 200, "body": body });
+            return Some(json!({ "status": 200, "body": body }));
         }
         let status = response.status();
         let tag = response.headers().get(reqwest::header::ETAG).cloned();
-        let Ok(body) = response.text().await else {
-            return json!({ "unreachable": true });
-        };
+        let body = response.text().await.ok()?;
         if status == reqwest::StatusCode::OK {
             let mut seen = self.seen.lock().unwrap();
             match tag {
@@ -624,7 +595,15 @@ impl Bridge {
                 None => seen.remove(&url),
             };
         }
-        json!({ "status": status.as_u16(), "body": body })
+        Some(json!({ "status": status.as_u16(), "body": body }))
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Option<Value> {
+        let asked = self.http.post(self.url(path)?).timeout(Duration::from_secs(30));
+        let response = asked.json(body).send().await.ok()?;
+        let status = response.status().as_u16();
+        let body = response.text().await.ok()?;
+        Some(json!({ "status": status, "body": body }))
     }
 
     async fn conflux(&self, args: &[&'static str]) -> Value {
@@ -666,15 +645,8 @@ impl Bridge {
     }
 }
 
-async fn answered(sent: reqwest::Result<reqwest::Response>) -> Value {
-    let Ok(response) = sent else {
-        return json!({ "unreachable": true });
-    };
-    let status = response.status().as_u16();
-    match response.text().await {
-        Ok(body) => json!({ "status": status, "body": body }),
-        Err(_) => json!({ "unreachable": true }),
-    }
+fn reached(answer: Option<Value>) -> Value {
+    answer.unwrap_or_else(|| json!({ "unreachable": true }))
 }
 
 fn check_focus_soon(proxy: &EventLoopProxy<Message>, shown: u64) {
@@ -719,7 +691,14 @@ impl Drop for Signal {
     }
 }
 
-fn single_instance(config_dir: &Path, show_running: bool) -> Option<Signal> {
+fn instance_name(config_dir: &Path) -> Vec<u16> {
+    let config_dir = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+    let digest = Sha256::digest(config_dir.to_string_lossy().to_lowercase().as_bytes());
+    let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    wide(&format!("Local\\conflux-tray-{tag}"))
+}
+
+fn single_instance(config_dir: &Path, show_running: bool) -> Result<Option<Signal>> {
     if let Some(pid) = std::env::var(REPLACES).ok().and_then(|pid| pid.parse().ok()) {
         unsafe {
             let previous = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
@@ -729,14 +708,15 @@ fn single_instance(config_dir: &Path, show_running: bool) -> Option<Signal> {
             }
         }
     }
-    let config_dir = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
-    let digest = Sha256::digest(config_dir.to_string_lossy().to_lowercase().as_bytes());
-    let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let name = wide(&format!("Local\\conflux-tray-{tag}"));
+    let name = instance_name(config_dir);
     unsafe {
         let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
         if event.is_null() {
-            return None;
+            let failed = std::io::Error::last_os_error();
+            if failed.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                bail!("the tray app is already running as administrator. Click its icon, or exit it and try again");
+            }
+            return Err(failed).context("check whether the tray app is already running");
         }
         let signal = Signal(event);
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -744,9 +724,9 @@ fn single_instance(config_dir: &Path, show_running: bool) -> Option<Signal> {
                 AllowSetForegroundWindow(ASFW_ANY);
                 SetEvent(signal.0);
             }
-            return None;
+            return Ok(None);
         }
-        Some(signal)
+        Ok(Some(signal))
     }
 }
 
@@ -913,10 +893,7 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     let side = size as f32;
     let light = light_taskbar();
     let mut pixmap = Pixmap::new(size, size).expect("icon size is not zero");
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
+    let mut paint = Paint::default();
     let glyph = if light { 0x1c } else { 0xff };
     paint.set_color_rgba8(glyph, glyph, glyph, if dimmed { 140 } else { 255 });
     let growth = if size <= 48 { SMALL_LOGO_DOT_GROWTH } else { 0.0 };
@@ -934,12 +911,10 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     if let Some(color) = badge.map(|name| badge_color(name, light)) {
         let radius = side * 0.2;
         let (cx, cy) = (side - radius, side - radius);
-        let mut clear = Paint {
-            anti_alias: true,
+        let clear = Paint {
             blend_mode: BlendMode::Clear,
             ..Paint::default()
         };
-        clear.set_color_rgba8(0, 0, 0, 255);
         if let Some(ring) = PathBuilder::from_circle(cx, cy, radius + side * 0.09) {
             pixmap.fill_path(&ring, &clear, FillRule::Winding, Transform::identity(), None);
         }
@@ -948,15 +923,7 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
             pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
         }
     }
-    let rgba = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect();
-    Icon::from_rgba(rgba, size, size).expect("icon pixels match its size")
+    Icon::from_rgba(pixmap.take_demultiplied(), size, size).expect("icon pixels match its size")
 }
 
 fn badge_color(name: &str, light: bool) -> [u8; 3] {
@@ -972,7 +939,48 @@ fn badge_color(name: &str, light: bool) -> [u8; 3] {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Security::{
+        ACL, ACL_REVISION, InitializeAcl, InitializeSecurityDescriptor, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        SetSecurityDescriptorDacl,
+    };
+
     use super::*;
+
+    #[test]
+    fn a_running_tray_this_one_may_not_reach_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = instance_name(dir.path());
+        let elevated = unsafe {
+            let mut nobody: ACL = std::mem::zeroed();
+            assert_ne!(InitializeAcl(&mut nobody, size_of::<ACL>() as u32, ACL_REVISION), 0);
+            let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
+            let descriptor = (&raw mut descriptor).cast();
+            assert_ne!(InitializeSecurityDescriptor(descriptor, 1), 0);
+            assert_ne!(SetSecurityDescriptorDacl(descriptor, 1, &nobody, 0), 0);
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            Signal(CreateEventW(&attributes, 0, 0, name.as_ptr()))
+        };
+        assert!(!elevated.0.is_null());
+        let failed = single_instance(dir.path(), true)
+            .err()
+            .expect("not taken for a normal launch");
+        assert!(
+            failed.to_string().contains("already running as administrator"),
+            "{failed:#}"
+        );
+    }
+
+    #[test]
+    fn a_second_tray_leaves_the_first_one_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = single_instance(dir.path(), true).unwrap();
+        assert!(first.is_some());
+        assert!(single_instance(dir.path(), true).unwrap().is_none());
+    }
 
     #[test]
     fn the_tray_draws_every_dot_in_the_logo() {
