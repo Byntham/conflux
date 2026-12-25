@@ -59,7 +59,13 @@ async fn status_skips_the_shell_proxy_and_shows_an_exhausted_account() {
     let dir = tempfile::tempdir().unwrap();
     configure(&dir, Role::Hub, hub.port);
     let dead = "http://127.0.0.1:1";
-    let (ok, said) = run(&dir, &["status"], &[("HTTP_PROXY", dead), ("http_proxy", dead)]).await;
+    let proxied = [
+        ("HTTP_PROXY", dead),
+        ("http_proxy", dead),
+        ("NO_PROXY", ""),
+        ("no_proxy", ""),
+    ];
+    let (ok, said) = run(&dir, &["status"], &proxied).await;
     assert!(ok, "{said}");
     let row = |id: &str| said.lines().find(|l| l.starts_with(id)).unwrap();
     assert!(
@@ -102,9 +108,11 @@ async fn a_guest_that_waits_for_approval_sees_its_own_update_finish() {
 }
 
 #[tokio::test]
-async fn on_refuses_a_machine_that_never_joined() {
+async fn off_and_on_say_when_a_machine_has_not_joined() {
     let dir = tempfile::tempdir().unwrap();
-    let paths = configure(&dir, Role::Waiting, 1);
+    let paths = configure(&dir, Role::Node, 1);
+    let (ok, said) = run(&dir, &["off"], &[]).await;
+    assert!(ok && said.contains("has not joined a hub"), "{said}");
     let (ok, said) = run(&dir, &["on"], &[]).await;
     assert!(!ok && said.contains("has not joined a hub"), "{said}");
     assert!(setup::load_joined(&paths.config_dir).unwrap().is_none());

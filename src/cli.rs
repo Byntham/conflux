@@ -307,7 +307,7 @@ const HOW_TO_LINK: &str = "To link it, run `conflux join` here. conflux finds th
                            Or run `conflux add` on the hub, or open Machines on its dashboard and click Find machines. \
                            To make this machine the hub, run `conflux join self`.";
 
-const REPORT_LIMIT: Duration = Duration::from_secs(2);
+const LOCAL_LIMIT: Duration = Duration::from_secs(2);
 
 fn direct_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -365,7 +365,10 @@ impl Daemon {
         if cfg.role != Role::Node {
             return Value::Null;
         }
-        self.get("/conflux/node").await.unwrap_or(Value::Null)
+        match tokio::time::timeout(LOCAL_LIMIT, self.get("/conflux/node")).await {
+            Ok(Ok(node)) => node,
+            _ => Value::Null,
+        }
     }
 
     async fn report_to_hub(&self, cfg: &Config) {
@@ -373,7 +376,7 @@ impl Daemon {
             return;
         }
         let report = self.call(reqwest::Method::POST, "/conflux/node/report", None);
-        let _ = tokio::time::timeout(REPORT_LIMIT, report).await;
+        let _ = tokio::time::timeout(LOCAL_LIMIT, report).await;
     }
 
     async fn get(&self, path: &str) -> Result<Value> {
@@ -509,15 +512,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Off => {
-            if cfg.route_once_approved {
-                cfg.route_once_approved = false;
+            let was_waiting = std::mem::take(&mut cfg.route_once_approved);
+            if was_waiting {
                 cfg.save(&paths)?;
             }
             let restored = setup::restore(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
             daemon.report_to_hub(&cfg).await;
             println!(
                 "{}",
-                if restored.is_some() || cfg.role == Role::Node {
+                if restored.is_some() || was_waiting || daemon.own_node(&cfg).await["guest"] == true {
                     "The coding tools now use this machine's own logins. Run `conflux on` to go back."
                 } else {
                     "This machine has not joined a hub."
@@ -527,7 +530,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::On => {
             let node = daemon.own_node(&cfg).await;
-            if node["guest"] == true && node["access"]["state"] != "approved" {
+            let approved = node["access"]["state"] == "approved";
+            if node["guest"] == true && !approved {
                 cfg.route_once_approved = true;
                 cfg.save(&paths)?;
                 println!(
@@ -535,7 +539,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 );
                 return Ok(());
             }
-            if setup::load_joined(&paths.config_dir)?.is_none() && !paths.has_accounts() {
+            if !approved && setup::load_joined(&paths.config_dir)?.is_none() && !paths.has_accounts() {
                 bail!(
                     "this machine has not joined a hub, or the hub's owner has not approved it yet. \
                      To join one, run `conflux join <hub>`."
@@ -1009,7 +1013,7 @@ fn print_access(node: &Value) {
         Some("pending") => println!("Waiting for {owner} to approve this machine.\n"),
         Some("denied") => println!(
             "{owner} did not approve this machine. To ask again, run `conflux join {}`.\n",
-            node["hub"].as_str().unwrap_or("<hub>")
+            node["hub"].as_str().unwrap_or("<hub>").trim_matches(['[', ']'])
         ),
         _ => {}
     }
@@ -1042,11 +1046,10 @@ fn print_status(v: &Value) -> Result<()> {
         println!("{HOW_TO_LINK}");
         return Ok(());
     }
-    if v["accounts"].is_null() {
-        println!(
-            "This machine is a guest of the hub {}. Only the hub's owner can see its accounts.",
-            v["hub"].as_str().unwrap_or("?")
-        );
+    if v["accounts"].is_null()
+        && let Some(hub) = v["hub"].as_str()
+    {
+        println!("This machine is a guest of the hub {hub}. Only the hub's owner can see its accounts.");
         return Ok(());
     }
     if let Some(waiting) = v["guests_waiting"].as_array().filter(|w| !w.is_empty()) {

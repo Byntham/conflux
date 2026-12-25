@@ -148,7 +148,7 @@ Options:
 
 `join` refuses while this machine is in the middle of a hub move. Wait for the move to finish, or run `conflux hub resume`.
 
-If the hub belongs to another Tailscale user, this machine is a guest, and the hub's owner must approve it first. `join` installs the service but leaves the coding tools alone. Once the owner approves the machine, conflux points them at the hub. Until then they keep using this machine's own logins. If the owner turns the machine down, run `conflux join <hub>` again to ask again.
+If the hub belongs to another Tailscale user, this machine is a guest, and the hub's owner must approve it first. `join` installs the service but leaves the coding tools alone. Once the owner approves the machine, conflux points them at the hub. Until then they keep using this machine's own logins. If the owner turns the machine down, run `conflux join <hub>` to ask again.
 
 ### `conflux wait`
 

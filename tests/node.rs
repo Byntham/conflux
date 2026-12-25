@@ -1506,7 +1506,6 @@ async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
     let tailnet = Tailnet::new();
     *tailnet.caller.lock().unwrap() = whois(2, &[]);
     let hub = hub_on(&tailnet).await;
-    hub.add(Provider::Claude, "a").await;
     let hub_owner = Tailnet::new();
     *hub_owner.caller.lock().unwrap() = whois(2, &[]);
     let n = start_node_on(hub.port, hub_owner.fake(), "").await;
@@ -1539,7 +1538,9 @@ async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
     assert!(conflux("on").await.contains("has not approved this machine"));
     assert!(routes_once_approved());
     assert!(setup::load_joined(&paths.config_dir).unwrap().is_none());
-    conflux("off").await;
+    for _ in 0..2 {
+        assert!(conflux("off").await.contains("this machine's own logins"));
+    }
 
     let approve = hub
         .http
@@ -1547,8 +1548,9 @@ async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
         .json(&json!({ "approve": true }));
     as_owner(&hub, &tailnet, approve).await;
     node_access(&n, "approved").await;
-    assert_eq!(claude_base_url(&n.clients), None);
+    assert!(!setup::routing(&paths.config_dir));
     conflux("on").await;
+    hub.add(Provider::Claude, "a").await;
     let routed = Some(format!("http://127.0.0.1:{}", n.port));
     eventually(|| (claude_base_url(&n.clients) == routed).then_some(())).await;
 }
