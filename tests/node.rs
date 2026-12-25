@@ -1500,3 +1500,82 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
+    let tailnet = Tailnet::new();
+    *tailnet.caller.lock().unwrap() = whois(2, &[]);
+    let hub = hub_on(&tailnet).await;
+    let hub_owner = Tailnet::new();
+    *hub_owner.caller.lock().unwrap() = whois(2, &[]);
+    let n = start_node_on(hub.port, hub_owner.fake(), "").await;
+    let paths = Paths::under(n.dir.path());
+    Config {
+        role: Role::Node,
+        port: n.port,
+        ask: Some("first".into()),
+        route_once_approved: true,
+        ..Config::default()
+    }
+    .save(&paths)
+    .unwrap();
+    tokio::spawn(n.node.clone().run_control());
+    node_access(&n, "pending").await;
+
+    let conflux = async |command: &str| {
+        let ran = tokio::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
+            .arg(command)
+            .envs(common::isolated_env(&n.dir))
+            .output()
+            .await
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let routes_once_approved = || Config::load(&paths).unwrap().route_once_approved;
+    assert!(conflux("off").await.contains("this machine's own logins"));
+    assert!(!routes_once_approved());
+    assert!(conflux("on").await.contains("until the hub's owner approves it"));
+    assert!(routes_once_approved());
+    assert!(setup::load_joined(&paths.config_dir).unwrap().is_none());
+    for _ in 0..2 {
+        assert!(conflux("off").await.contains("this machine's own logins"));
+    }
+
+    let approve = hub
+        .http
+        .post(format!("{}/conflux/api/guests/node-one", hub.base))
+        .json(&json!({ "approve": true }));
+    as_owner(&hub, &tailnet, approve).await;
+    node_access(&n, "approved").await;
+    assert!(!setup::routing(&paths.config_dir));
+    conflux("on").await;
+    hub.add(Provider::Claude, "a").await;
+    let routed = Some(format!("http://127.0.0.1:{}", n.port));
+    eventually(|| (claude_base_url(&n.clients) == routed).then_some(())).await;
+}
+
+#[tokio::test]
+async fn on_routes_a_node_that_is_no_longer_a_guest() {
+    let hub = Harness::new().await;
+    let n = start_node(hub.port).await;
+    let paths = Paths::under(n.dir.path());
+    Config {
+        role: Role::Node,
+        port: n.port,
+        route_once_approved: true,
+        ..Config::default()
+    }
+    .save(&paths)
+    .unwrap();
+    connect(&hub, &n).await;
+    let ran = tokio::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
+        .arg("on")
+        .envs(common::isolated_env(&n.dir))
+        .output()
+        .await
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(setup::routing(&paths.config_dir), "{ran:?}");
+    assert!(!Config::load(&paths).unwrap().route_once_approved);
+}

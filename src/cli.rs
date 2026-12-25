@@ -1,14 +1,17 @@
 use std::io::{BufRead, Write};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use chrono::{SecondsFormat, Utc};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
-use crate::accounts::CreditMode;
+use crate::accounts::{CreditMode, Provider};
 use crate::config::{Config, Endpoints, Paths, Role};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, TailnetSelf};
+use crate::usage::Snapshot;
 use crate::{app, hubmove, link, node, service, supervisor};
 
 #[derive(Parser)]
@@ -54,26 +57,16 @@ pub enum Command {
         provider: LoginProvider,
     },
     #[command(about = "Check an account's usage now and show it")]
-    Usage {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Usage(AccountArg),
     #[command(
         about = "Use one of a Codex account's banked resets now",
         long_about = "Use one of a Codex account's banked resets now.\n\n\
                       It refills the account's usage windows. A used reset cannot be \
                       given back. `conflux status` shows how many each account has banked."
     )]
-    Reset {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Reset(AccountArg),
     #[command(about = "Use banked Codex resets in the last 10 minutes before they expire (on by default)")]
-    AutoReset {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-        setting: OnOff,
-    },
+    AutoReset(AccountSetting),
     #[command(
         about = "Start an account's next five-hour window as soon as it resets (off by default)",
         long_about = "Start a Claude, Codex or Muse account's next five-hour window as soon as it resets \
@@ -82,24 +75,14 @@ pub enum Command {
                       tiny request, so the next reset comes five hours later instead of five hours \
                       after your next request."
     )]
-    KeepRolling {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-        setting: OnOff,
-    },
+    KeepRolling(AccountSetting),
     #[command(about = "Let conflux send requests to an account again")]
-    Enable {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Enable(AccountArg),
     #[command(
         about = "Stop using an account for new requests. Its login stays",
         long_about = "Stop using an account for new requests. Its login stays, and `conflux enable` brings it back."
     )]
-    Disable {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Disable(AccountArg),
     #[command(
         about = "Choose when a Codex or Grok account can spend usage credits",
         long_about = "Choose when a Codex or Grok account can spend usage credits.\n\n\
@@ -109,8 +92,8 @@ pub enum Command {
                       Third-party Grok models can use credit even before the limit."
     )]
     Credits {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
+        #[command(flatten)]
+        account: AccountArg,
         mode: CreditMode,
     },
     #[command(
@@ -119,19 +102,12 @@ pub enum Command {
                       It is off by default. When on, conflux uses extra usage only when no other \
                       account has room. Claude controls billing. Fast mode can spend credits before the limit."
     )]
-    Overage {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-        setting: OnOff,
-    },
+    Overage(AccountSetting),
     #[command(
         about = "Delete an account and its tokens from the hub",
         long_about = "Delete an account and its tokens from the hub. To use it again, run `conflux login`."
     )]
-    Remove {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Remove(AccountArg),
     #[command(
         about = "Make this machine the hub, or connect it to one",
         long_about = "Make this machine the hub, or connect it to one.\n\n\
@@ -217,7 +193,7 @@ pub enum Command {
                       A guest is a machine signed in to Tailscale as another user, or a tagged \
                       machine. It asks to use the hub when it joins. approve lets it send requests \
                       through the hub. deny turns down its request, and remove takes away an \
-                      approval. The guest can ask again with `conflux join`."
+                      approval. The guest can ask again with `conflux join <hub>`."
     )]
     Guest {
         action: GuestAction,
@@ -250,6 +226,30 @@ pub enum Command {
     Tray,
     #[command(hide = true)]
     Worker,
+}
+
+#[derive(Args)]
+pub struct AccountArg {
+    #[arg(help = "Account ID, as shown by `conflux status`")]
+    account: String,
+}
+
+#[derive(Args)]
+pub struct AccountSetting {
+    #[command(flatten)]
+    account: AccountArg,
+    setting: OnOff,
+}
+
+impl AccountSetting {
+    async fn save(self, daemon: &Daemon, field: &str) -> Result<()> {
+        patch(
+            daemon,
+            &self.account.account,
+            json!({ field: matches!(self.setting, OnOff::On) }),
+        )
+        .await
+    }
 }
 
 #[derive(Subcommand)]
@@ -307,7 +307,14 @@ const HOW_TO_LINK: &str = "To link it, run `conflux join` here. conflux finds th
                            Or run `conflux add` on the hub, or open Machines on its dashboard and click Find machines. \
                            To make this machine the hub, run `conflux join self`.";
 
-const REPORT_LIMIT: Duration = Duration::from_secs(2);
+const LOCAL_LIMIT: Duration = Duration::from_secs(2);
+
+fn direct_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build HTTP client")
+}
 
 struct Daemon {
     base: String,
@@ -318,7 +325,7 @@ impl Daemon {
     fn new(cfg: &Config) -> Self {
         Self {
             base: format!("http://127.0.0.1:{}", cfg.port),
-            http: reqwest::Client::new(),
+            http: direct_client(),
         }
     }
 
@@ -331,20 +338,37 @@ impl Daemon {
         }
         let resp = req.send().await.map_err(|e| {
             if e.is_connect() {
-                anyhow::anyhow!(
-                    "the conflux daemon is not running on {}. Start it with `conflux serve`.",
-                    self.base
-                )
+                let fix = if service::installed() {
+                    "Restart its background service. \
+                     See https://github.com/Byntham/conflux/blob/main/docs/troubleshooting.md"
+                } else {
+                    "Start it with `conflux serve`."
+                };
+                anyhow::anyhow!("the conflux daemon is not running on {}. {fix}", self.base)
             } else {
                 e.into()
             }
         })?;
         let status = resp.status();
-        let v: Value = resp.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
             bail!("{}", v["error"].as_str().unwrap_or(&format!("HTTP {status}")));
         }
-        Ok(v)
+        let body = resp.bytes().await.context("the reply was cut off")?;
+        if body.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&body).context("the reply is not JSON")
+    }
+
+    async fn own_node(&self, cfg: &Config) -> Value {
+        if cfg.role != Role::Node {
+            return Value::Null;
+        }
+        match tokio::time::timeout(LOCAL_LIMIT, self.get("/conflux/node")).await {
+            Ok(Ok(node)) => node,
+            _ => Value::Null,
+        }
     }
 
     async fn report_to_hub(&self, cfg: &Config) {
@@ -352,7 +376,7 @@ impl Daemon {
             return;
         }
         let report = self.call(reqwest::Method::POST, "/conflux/node/report", None);
-        let _ = tokio::time::timeout(REPORT_LIMIT, report).await;
+        let _ = tokio::time::timeout(LOCAL_LIMIT, report).await;
     }
 
     async fn get(&self, path: &str) -> Result<Value> {
@@ -391,7 +415,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         return tokio::task::spawn_blocking(crate::tray::run).await?;
     }
     let paths = Paths::from_env()?;
-    let cfg = Config::load(&paths)?;
+    let mut cfg = Config::load(&paths)?;
     if cfg.port == 80 && !matches!(cli.command, Some(Command::Serve | Command::Off | Command::Leave)) {
         bail!(
             "conflux cannot use port 80. Set another port in config.toml. \
@@ -429,7 +453,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Serve => tokio::task::spawn_blocking(supervisor::run).await?,
         Command::Tray => bail!("the tray app runs only on Windows"),
-        Command::Update { machines } => update(&daemon, machines).await,
+        Command::Update { machines } => update(&daemon, &cfg, machines).await,
         Command::Worker => {
             #[cfg(windows)]
             service::keep_std_handles_private();
@@ -453,7 +477,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Wait => match link::become_waiting(&paths)? {
-            Some(role) => {
+            Some(role) if role != Role::Waiting => {
                 let role = if role == Role::Node { "linked to a hub" } else { "a hub" };
                 println!("This machine is already {role}. Its role did not change.");
                 if service::installed() {
@@ -461,7 +485,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 }
                 Ok(())
             }
-            None => {
+            _ => {
                 println!("Installed {}.", service::install()?);
                 println!("conflux is running and waiting to be linked to a hub.");
                 println!("{HOW_TO_LINK}");
@@ -476,8 +500,10 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Join { hub: None, .. } => join_found_hub(cfg, paths, &daemon).await,
         Command::Add { machines } => add_machines(&daemon, machines).await,
         Command::T3Key => {
-            if cfg.role == Role::Node {
-                bail!("run this on the hub ({})", cfg.hub.as_deref().unwrap_or("not set"));
+            match cfg.role {
+                Role::Hub => {}
+                Role::Node => bail!("run this on the hub ({})", cfg.hub.as_deref().unwrap_or("not set")),
+                Role::Waiting => bail!("this machine is waiting to be linked to a hub. Run this on the hub."),
             }
             let key = crate::management::load_or_create_key(&paths.management_key_file())?;
             println!("In T3 Code, open Settings > Providers > Usage providers > Add hub.");
@@ -486,11 +512,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Off => {
+            let was_waiting = std::mem::take(&mut cfg.route_once_approved);
+            if was_waiting {
+                cfg.save(&paths)?;
+            }
             let restored = setup::restore(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
             daemon.report_to_hub(&cfg).await;
             println!(
                 "{}",
-                if restored.is_some() {
+                if restored.is_some() || was_waiting || daemon.own_node(&cfg).await["guest"] == true {
                     "The coding tools now use this machine's own logins. Run `conflux on` to go back."
                 } else {
                     "This machine has not joined a hub."
@@ -499,6 +529,27 @@ pub async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::On => {
+            let node = daemon.own_node(&cfg).await;
+            let approved = node["access"]["state"] == "approved";
+            let connected = node["hub_link"]["connected"] == true;
+            cfg = Config::load(&paths)?;
+            let was_waiting = cfg.role == Role::Node && cfg.route_once_approved && !connected;
+            if !approved && (node["guest"] == true || was_waiting) {
+                cfg.route_once_approved = true;
+                cfg.save(&paths)?;
+                print_access(&node);
+                println!("The coding tools keep using this machine's own logins until the hub's owner approves it.");
+                return Ok(());
+            }
+            if !approved && !connected && setup::load_joined(&paths.config_dir)?.is_none() {
+                bail!(
+                    "this machine has not joined a hub, or the hub's owner has not approved it yet. \
+                     Run `conflux join <hub>`, or `conflux join self` to make this machine the hub."
+                );
+            }
+            if std::mem::take(&mut cfg.route_once_approved) {
+                cfg.save(&paths)?;
+            }
             setup::apply(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
             daemon.report_to_hub(&cfg).await;
             println!("Coding tools with an account in conflux now go through it. The others keep their own logins.");
@@ -507,29 +558,23 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Leave => {
             setup::restore(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
             service::uninstall()?;
+            if cfg.route_once_approved {
+                cfg.route_once_approved = false;
+                cfg.save(&paths)?;
+            }
             crate::fsutil::remove_durable(&setup::joined_path(&paths.config_dir))?;
             crate::fsutil::remove_durable(&setup::lock_path(&paths.config_dir))?;
             println!("conflux is stopped and removed from the coding tools. Account data was left in place.");
             Ok(())
         }
-        Command::Login {
-            provider: LoginProvider::Claude,
-        } => login_claude(&daemon).await,
-        Command::Login {
-            provider: LoginProvider::Codex,
-        } => login_device(&daemon, "codex", "ChatGPT").await,
-        Command::Login {
-            provider: LoginProvider::Grok,
-        } => login_device(&daemon, "grok", "xAI").await,
-        Command::Login {
-            provider: LoginProvider::Muse,
-        } => login_device(&daemon, "muse", "Meta").await,
+        Command::Login { provider } => match provider {
+            LoginProvider::Claude => login_claude(&daemon).await,
+            LoginProvider::Codex => login_device(&daemon, "codex", "ChatGPT").await,
+            LoginProvider::Grok => login_device(&daemon, "grok", "xAI").await,
+            LoginProvider::Muse => login_device(&daemon, "muse", "Meta").await,
+        },
         Command::Status => {
-            if cfg.role == Role::Node
-                && let Ok(node) = daemon.get("/conflux/node").await
-            {
-                print_access(&node);
-            }
+            print_access(&daemon.own_node(&cfg).await);
             print_status(&daemon.get("/conflux/api/status").await?)
         }
         Command::Guest { action, machine } => {
@@ -542,34 +587,18 @@ pub async fn run(cli: Cli) -> Result<()> {
             let name = done["hostname"].as_str().unwrap_or(&machine);
             match action {
                 GuestAction::Approve => println!("Approved {name}. Its requests go through the hub now."),
-                GuestAction::Deny => println!("Turned down {name}. It can ask again with `conflux join`."),
+                GuestAction::Deny => println!("Turned down {name}. It can ask again with `conflux join <hub>`."),
                 GuestAction::Remove => println!("Removed {name}. Its requests no longer go through the hub."),
             }
             Ok(())
         }
-        Command::Enable { account } => patch(&daemon, &account, json!({ "enabled": true })).await,
-        Command::Disable { account } => patch(&daemon, &account, json!({ "enabled": false })).await,
-        Command::Credits { account, mode } => patch(&daemon, &account, json!({ "credit_mode": mode })).await,
-        Command::AutoReset { account, setting } => {
-            patch(&daemon, &account, json!({ "auto_reset": matches!(setting, OnOff::On) })).await
-        }
-        Command::KeepRolling { account, setting } => {
-            patch(
-                &daemon,
-                &account,
-                json!({ "keep_rolling": matches!(setting, OnOff::On) }),
-            )
-            .await
-        }
-        Command::Overage { account, setting } => {
-            patch(
-                &daemon,
-                &account,
-                json!({ "allow_overage": matches!(setting, OnOff::On) }),
-            )
-            .await
-        }
-        Command::Remove { account } => {
+        Command::Enable(AccountArg { account }) => patch(&daemon, &account, json!({ "enabled": true })).await,
+        Command::Disable(AccountArg { account }) => patch(&daemon, &account, json!({ "enabled": false })).await,
+        Command::Credits { account, mode } => patch(&daemon, &account.account, json!({ "credit_mode": mode })).await,
+        Command::AutoReset(chosen) => chosen.save(&daemon, "auto_reset").await,
+        Command::KeepRolling(chosen) => chosen.save(&daemon, "keep_rolling").await,
+        Command::Overage(chosen) => chosen.save(&daemon, "allow_overage").await,
+        Command::Remove(AccountArg { account }) => {
             daemon
                 .call(
                     reqwest::Method::DELETE,
@@ -580,7 +609,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("Removed {account}.");
             Ok(())
         }
-        Command::Reset { account } => {
+        Command::Reset(AccountArg { account }) => {
             daemon
                 .post(&format!("/conflux/api/accounts/{account}/reset"), json!({}))
                 .await?;
@@ -589,7 +618,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::Usage { account } => {
+        Command::Usage(AccountArg { account }) => {
             let v = daemon
                 .post(&format!("/conflux/api/accounts/{account}/usage"), json!({}))
                 .await?;
@@ -632,6 +661,9 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
         }
         _ => crate::fsutil::remove_durable(&state_file)?,
     }
+    let address = hub.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    let hub = &address.map_or_else(|| hub.to_string(), |ip| ip.to_string());
+    let host = address.map_or_else(|| hub.clone(), link::url_host);
     let becoming_hub = is_this_machine(hub);
     if !becoming_hub && paths.has_accounts() && !force {
         bail!(
@@ -641,29 +673,28 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     }
     let guest = !becoming_hub && hub_is_guest(hub, cfg.port).await;
     cfg.role = if becoming_hub { Role::Hub } else { Role::Node };
-    cfg.hub = (!becoming_hub).then(|| hub.to_string());
+    cfg.hub = (!becoming_hub).then(|| host.clone());
     cfg.ask = (!becoming_hub).then(|| uuid::Uuid::new_v4().to_string());
     cfg.route_once_approved = guest;
     cfg.save(&paths)?;
 
     if !becoming_hub {
-        let url = format!("http://{hub}:{}/conflux/api/status", cfg.port);
-        let reachable = reqwest::Client::new()
-            .get(&url)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
+        let url = format!("http://{host}:{}/conflux/api/status", cfg.port);
+        let reachable = direct_client().get(&url).timeout(Duration::from_secs(5)).send().await;
         match reachable {
-            Ok(r) if r.status().is_success() => println!("Reached the hub at {hub}."),
+            Ok(r) if r.status().is_success() => {
+                if r.json::<Value>().await.is_ok_and(|v| v["role"] == "hub") {
+                    println!("Reached the hub at {hub}.");
+                } else {
+                    println!("Warning: {hub} answered, but it is not a conflux hub.");
+                }
+            }
             Ok(r) => println!("Warning: the hub at {hub} answered HTTP {}.", r.status()),
             Err(_) => println!(
-                "Warning: could not reach a conflux hub at {hub}:{}. Is it running?",
+                "Warning: could not reach a conflux hub at {host}:{}. Is it running?",
                 cfg.port
             ),
         }
-    }
-
-    if !becoming_hub {
         setup::set_providers(
             &ClientPaths::from_env()?,
             &paths.config_dir,
@@ -677,9 +708,10 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
         println!("Installed {}.", service::install()?);
     }
 
+    print_env_warnings();
     if guest {
         println!(
-            "{hub} belongs to another Tailscale user, who must approve this machine. \
+            "{hub} belongs to another Tailscale user, who must approve this machine unless they already have. \
              Until then, the coding tools keep using this machine's own logins. \
              `conflux status` shows when the hub approves it."
         );
@@ -704,10 +736,13 @@ async fn hub_is_guest(hub: &str, port: u16) -> bool {
         .is_ok_and(|caller| matches!(caller, tailnet::Caller::Peer(p) if !p.owner))
 }
 
-fn print_joined(cfg: &Config) {
+fn print_env_warnings() {
     for warning in setup::env_warnings() {
         println!("Warning: {warning}");
     }
+}
+
+fn print_joined(cfg: &Config) {
     match &cfg.hub {
         None => {
             println!(
@@ -736,7 +771,7 @@ async fn join_found_hub(cfg: Config, paths: Paths, daemon: &Daemon) -> Result<()
         ),
     }
     let found = daemon.get("/conflux/api/hubs").await?;
-    let hubs = found["hubs"].as_array().cloned().unwrap_or_default();
+    let hubs = found["hubs"].as_array().context("no hubs")?;
     let name = |hub: &Value| hub["name"].as_str().unwrap_or("?").to_string();
     let hub = match hubs.as_slice() {
         [hub] if hub["guest"] != true => hub,
@@ -746,7 +781,7 @@ async fn join_found_hub(cfg: Config, paths: Paths, daemon: &Daemon) -> Result<()
         ),
         _ => {
             println!("Found these hubs on your tailnet:");
-            for hub in &hubs {
+            for hub in hubs {
                 let address = hub["address"].as_str().unwrap_or("?");
                 println!("  {:<24} {:<16} {}", name(hub), address, found_hub(hub));
             }
@@ -762,6 +797,7 @@ async fn join_found_hub(cfg: Config, paths: Paths, daemon: &Daemon) -> Result<()
         .post("/conflux/api/join", json!({ "address": hub["address"] }))
         .await?;
     println!("Found the hub {}.", name(hub));
+    print_env_warnings();
     print_joined(&Config::load(&paths)?);
     Ok(())
 }
@@ -785,7 +821,7 @@ fn found_state(machine: &Value) -> &'static str {
 
 async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
     let found = daemon.get("/conflux/api/discover").await?;
-    let found = found["machines"].as_array().cloned().unwrap_or_default();
+    let found = found["machines"].as_array().context("no machines")?;
     let name = |machine: &Value| machine["name"].as_str().unwrap_or("?").to_string();
     if names.is_empty() {
         if found.is_empty() {
@@ -793,7 +829,7 @@ async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
             return Ok(());
         }
         println!("{:<24} {:<8} STATE", "MACHINE", "OS");
-        for machine in &found {
+        for machine in found {
             println!(
                 "{:<24} {:<8} {}",
                 name(machine),
@@ -835,11 +871,15 @@ async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-async fn update(daemon: &Daemon, machines: Vec<String>) -> Result<()> {
+async fn update(daemon: &Daemon, cfg: &Config, machines: Vec<String>) -> Result<()> {
     let only = (!machines.is_empty()).then_some(machines);
+    let was_guest = daemon.own_node(cfg).await["guest"] == true;
     let asked = daemon.post("/conflux/api/update", json!({ "machines": only })).await?;
+    let guest = was_guest || daemon.own_node(cfg).await["guest"] == true;
     let version = asked["version"].as_str().context("no version")?.to_string();
+    let mut failed = false;
     for s in asked["skipped"].as_array().into_iter().flatten() {
+        failed |= s["reason"] == "unknown machine";
         if only.is_some() || s["reason"] != "already up to date" {
             println!(
                 "{}: skipped, {}",
@@ -854,13 +894,8 @@ async fn update(daemon: &Daemon, machines: Vec<String>) -> Result<()> {
         .flatten()
         .filter_map(|m| m.as_str().map(str::to_string))
         .collect();
-    let unknown = asked["skipped"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|s| s["reason"] == "unknown machine");
     if waiting.is_empty() {
-        if unknown {
+        if failed {
             bail!("conflux does not know every machine you named");
         }
         println!("Nothing to update. The latest release is v{version}.");
@@ -868,16 +903,24 @@ async fn update(daemon: &Daemon, machines: Vec<String>) -> Result<()> {
     }
     println!("Updating {} to v{version}.", waiting.join(", "));
     let deadline = std::time::Instant::now() + UPDATE_WAIT;
-    let mut failed = unknown;
     let mut seen = None;
     while !waiting.is_empty() && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let fleet = match daemon.get_unless_seen("/conflux/api/dashboard", &mut seen).await {
-            Ok(dashboard) => dashboard,
-            Err(_) => match daemon.get("/conflux/api/status").await {
-                Ok(waiting) => waiting,
-                Err(_) => continue,
-            },
+        let fleet = if guest {
+            let own = daemon.own_node(cfg).await;
+            let own = json!({
+                "hostname": waiting[0],
+                "version": own["version"],
+                "online": true,
+                "update": own["update"],
+            });
+            json!({ "machines": [own] })
+        } else if let Ok(dashboard) = daemon.get_unless_seen("/conflux/api/dashboard", &mut seen).await {
+            dashboard
+        } else if let Ok(waiting) = daemon.get("/conflux/api/status").await {
+            waiting
+        } else {
+            continue;
         };
         for m in fleet["machines"].as_array().into_iter().flatten() {
             let Some(name) = m["hostname"].as_str().filter(|n| waiting.iter().any(|w| w == n)) else {
@@ -980,10 +1023,31 @@ fn print_access(node: &Value) {
         Some("pending") => println!("Waiting for {owner} to approve this machine.\n"),
         Some("denied") => println!(
             "{owner} did not approve this machine. To ask again, run `conflux join {}`.\n",
-            node["hub"].as_str().unwrap_or("<hub>")
+            node["hub"].as_str().unwrap_or("<hub>").trim_matches(['[', ']'])
         ),
         _ => {}
     }
+}
+
+fn out_of_quota(account: &Value) -> Option<String> {
+    let provider: Provider = serde_json::from_value(account["provider"].clone()).ok()?;
+    let usage: Snapshot = serde_json::from_value(account["usage"].clone()).ok()?;
+    let now = Utc::now();
+    let fresh = usage.is_fresh(now);
+    let limited = usage.exhausted(now) && (fresh || provider.has_credit_balance());
+    if account["allow_overage"] == true || !(limited || fresh && usage.overage_in_use) {
+        return None;
+    }
+    let resets: Option<Vec<_>> = usage
+        .shared_windows()
+        .filter(|w| w.used_pct >= 100.0)
+        .map(|w| w.resets_at)
+        .collect();
+    let until = resets.and_then(|r| r.into_iter().max()).filter(|r| *r > now);
+    Some(until.map_or_else(
+        || "out of quota".into(),
+        |r| format!("out of quota until {}", r.to_rfc3339_opts(SecondsFormat::Secs, true)),
+    ))
 }
 
 fn print_status(v: &Value) -> Result<()> {
@@ -992,11 +1056,10 @@ fn print_status(v: &Value) -> Result<()> {
         println!("{HOW_TO_LINK}");
         return Ok(());
     }
-    if v["accounts"].is_null() {
-        println!(
-            "This machine is a guest of the hub {}. Only the hub's owner can see its accounts.",
-            v["hub"].as_str().unwrap_or("?")
-        );
+    if v["accounts"].is_null()
+        && let Some(hub) = v["hub"].as_str()
+    {
+        println!("This machine is a guest of the hub {hub}. Only the hub's owner can see its accounts.");
         return Ok(());
     }
     if let Some(waiting) = v["guests_waiting"].as_array().filter(|w| !w.is_empty()) {
@@ -1015,7 +1078,7 @@ fn print_status(v: &Value) -> Result<()> {
             names.join(", ")
         );
     }
-    let accounts = v["accounts"].as_array().cloned().unwrap_or_default();
+    let accounts = v["accounts"].as_array().context("no accounts")?;
     if accounts.is_empty() {
         println!(
             "No accounts yet. Add one with `conflux login claude`, `conflux login codex`, `conflux login grok`, or `conflux login muse`."
@@ -1027,8 +1090,8 @@ fn print_status(v: &Value) -> Result<()> {
         "ACCOUNT", "TYPE", "EMAIL", "SHORT", "LONG"
     );
     for a in accounts {
-        let windows = a["usage"]["windows"].as_array().cloned().unwrap_or_default();
-        let shared: Vec<_> = windows.iter().filter(|w| w["model_scope"].is_null()).collect();
+        let windows = a["usage"]["windows"].as_array().into_iter().flatten();
+        let shared: Vec<_> = windows.filter(|w| w["model_scope"].is_null()).collect();
         let short = shared
             .iter()
             .min_by_key(|w| w["duration_secs"].as_i64().unwrap_or(i64::MAX));
@@ -1050,6 +1113,12 @@ fn print_status(v: &Value) -> Result<()> {
                 c["scope"].as_str().unwrap_or(""),
                 c["until"].as_str().unwrap_or("")
             ));
+        }
+        let cooling = a["cooldowns"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c["scope"] == "account"));
+        if !cooling {
+            status.extend(out_of_quota(a));
         }
         if let Some(mode) = a["credit_mode"].as_str() {
             let balance = a["usage"]["credits"]["balance"].as_f64();

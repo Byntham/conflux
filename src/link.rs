@@ -84,7 +84,7 @@ pub struct LinkRequest {
     address: IpAddr,
 }
 
-fn url_host(ip: IpAddr) -> String {
+pub(crate) fn url_host(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => format!("[{v6}]"),

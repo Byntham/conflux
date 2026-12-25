@@ -26,7 +26,7 @@ claude-1a2b3c4d5e6f  claude  you@example.com                  12%    40%    ok
 codex-6f5e4d3c2b1a   codex   you@example.com                  -      -      cooling account until 2026-01-01T12:00:00Z
 ```
 
-SHORT and LONG are the percentage used in the shortest and longest usage windows, for example 5 hours and 7 days. A `-` means conflux has no usage data for that account yet.
+SHORT and LONG are the percentage used in the shortest and longest usage windows, for example 5 hours and 7 days. An account with only one usage window shows it under LONG and `-` under SHORT. A `-` in both columns means conflux has no usage data for that account yet, or only limits for single models.
 
 STATUS is `ok`, or one or more of these:
 
@@ -34,8 +34,11 @@ STATUS is `ok`, or one or more of these:
 - `needs login (...)`. The token stopped working. Run `conflux login` for that provider again.
 - `billing blocked (...)`. The provider refused the account for a billing reason.
 - `cooling <scope> until <time>`. The account hit a limit, and conflux skips it until that time. The scope is `account` for the whole account, or `model:<name>` for one model.
-- `Claude credits on`. Anthropic has enabled usage credits. The account also shows when Conflux can route past a known limit. See [Claude extra usage](#conflux-overage-account-onoff).
-- `credits pool`. Conflux can use this account's credits after the pool runs out. See [credit settings](#conflux-credits-account-offpoolaccount).
+- `out of quota until <time>`. The account is at its plan limit, and conflux skips it until then. The time is missing when the provider doesn't report it.
+- `Claude credits on|off|unknown`. Whether Anthropic has enabled usage credits. `<amount> spent` and `<amount> monthly cap` follow when Claude reports them. `try after pool limit` or `skip at plan limit` shows whether conflux can route past a known limit. See [Claude extra usage](#conflux-overage-account-onoff).
+- `credits off|pool|account (<balance>)`. When conflux can use this account's credits. See [credit settings](#conflux-credits-account-offpoolaccount).
+- `auto-reset on`. See [`conflux auto-reset`](#conflux-auto-reset-account-onoff).
+- `keep-rolling on`. See [`conflux keep-rolling`](#conflux-keep-rolling-account-onoff).
 
 A Codex account with banked resets also shows how many, such as `auto-reset on, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
 
@@ -145,7 +148,7 @@ Options:
 
 `join` refuses while this machine is in the middle of a hub move. Wait for the move to finish, or run `conflux hub resume`.
 
-If the hub belongs to another Tailscale user, this machine is a guest, and the hub's owner must approve it first. `join` installs the service but leaves the coding tools alone. Once the owner approves the machine, conflux points them at the hub. Until then they keep using this machine's own logins. If the owner turns the machine down, run `join` again to ask again.
+If the hub belongs to another Tailscale user, this machine is a guest, and the hub's owner must approve it first. `join` installs the service but leaves the coding tools alone. Once the owner approves the machine, conflux points them at the hub. Until then they keep using this machine's own logins. If the owner turns the machine down, run `conflux join <hub>` to ask again.
 
 ### `conflux wait`
 
@@ -153,7 +156,7 @@ Installs and starts the background service, then waits for a hub to link this ma
 
 Link a waiting machine from either side:
 
-- On the waiting machine, run [`conflux join`](#conflux-join-hub) with no name, or click "Link to" in the Mac menu bar app.
+- On the waiting machine, run [`conflux join`](#conflux-join-hub) with no name, or click "Link to" in the Mac menu bar app or the Windows tray app.
 - On the hub's dashboard, open Machines, expand "Add a machine", click "Find machines", and click "Link" next to it. Or run [`conflux add <machine>`](#conflux-add-machine) on the hub.
 
 The machine links only to a hub owned by the same Tailscale user. When linked, it edits the coding tools' settings the same way `join` does.
@@ -170,13 +173,13 @@ To turn routing off or on for another machine, open Machines on the dashboard, c
 
 ### `conflux on`
 
-Points the coding tools at conflux again after `conflux off`, for each provider the hub holds an account for. It saves the current values first, so a later `off` restores what was there just before `on`.
+Points the coding tools at conflux again after `conflux off`, for each provider the hub holds an account for. On a guest that waits for approval, it does so once the hub's owner approves the machine. It saves the current values first, so a later `off` restores what was there just before `on`.
 
 ### `conflux leave`
 
 Stops conflux on this machine and gives the coding tools their old settings back. It removes the background service.
 
-`leave` keeps the conflux binary, its config, and any account tokens on this machine. If this machine is the hub and you are done with it, run `conflux remove` for each account first. To start again later, run `conflux join`.
+`leave` keeps the conflux binary, its config, and any account tokens on this machine. If this machine is the hub and you are done with it, run `conflux remove` for each account first. To start again later, run `conflux join <hub>`, or `conflux join self` if this machine was the hub.
 
 ### `conflux serve`
 
@@ -234,7 +237,7 @@ conflux guest approve studio
 
 `<machine>` is the name the dashboard shows. If two guests share a name, use the Tailscale ID that the error lists.
 
-While a guest is not approved, conflux points its coding tools back at its own logins, and points them at the hub again once it is approved. A guest asks when it joins, and the dashboard shows it under Machines as "Wants to join". A guest that was turned down or removed asks again only when someone runs `conflux join` on it, or clicks "Ask again" in its Mac menu bar app. Reconnecting does not ask again.
+While a guest is not approved, conflux points its coding tools back at its own logins, and points them at the hub again once it is approved. A guest asks when it joins, and the dashboard shows it under Machines as "Wants to join". A guest that was turned down or removed asks again only when someone runs `conflux join <hub>` on it, or clicks "Ask again" in its Mac menu bar app or Windows tray app. Reconnecting does not ask again.
 
 The hub keeps its approvals in `guests.json` in its config folder. They move with the hub.
 
