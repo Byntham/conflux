@@ -171,7 +171,7 @@ fn first_frame_route(headers: &HeaderMap, frame: FrameRoute) -> RouteRequest {
     }
 }
 
-const WS_HANDSHAKE_HEADERS: &[&str] = &[
+pub(crate) const WS_HANDSHAKE_HEADERS: &[&str] = &[
     "sec-websocket-key",
     "sec-websocket-version",
     "sec-websocket-extensions",

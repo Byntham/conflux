@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::access::{self, Verdict};
+use crate::access::{self, Verdict, refuse};
 use crate::api::{ApiError, UpdateRequest};
 use crate::app::App;
 use crate::config::{Config, Endpoints, Paths, Role};
@@ -339,10 +339,6 @@ pub struct Waiting {
     linked: watch::Sender<bool>,
     lifecycle: Arc<Lifecycle>,
     updater: Arc<Updater>,
-}
-
-fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
 impl Waiting {
