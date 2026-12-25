@@ -400,6 +400,7 @@ function quotaFull(account, now) {
   const updated = time(account.usage.updated_at);
   const fresh = updated != null && now - updated < 30 * 60 * 1000;
   if (!fresh && account.provider !== "codex" && account.provider !== "grok") return false;
+  if (account.serves_past_limit) return false;
   if (account.allow_overage && (account.usage.overage_in_use || account.usage.extra_usage?.enabled !== false)) return false;
   return account.usage.overage_in_use || account.usage.windows.some(w => {
     const resets = time(w.resets_at);
