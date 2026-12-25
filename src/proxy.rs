@@ -162,6 +162,26 @@ fn forward_response_headers(src: &HeaderMap) -> HeaderMap {
     out
 }
 
+pub(crate) fn add_beta(h: &mut HeaderMap, header: &'static str, required: &str) {
+    fn name(beta: &str) -> &str {
+        beta.split('=').next().unwrap_or(beta)
+    }
+    let mut betas: Vec<_> = h
+        .get_all(header)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .collect();
+    if !betas.iter().any(|b| name(b) == name(required)) {
+        betas.push(required);
+    }
+    if let Ok(v) = HeaderValue::from_str(&betas.join(",")) {
+        h.insert(header, v);
+    }
+}
+
 pub fn apply_account_auth(provider: Provider, account: &AccountEntry, h: &mut HeaderMap) {
     let creds = account.credentials();
     if let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", creds.grant.access_token)) {
@@ -169,20 +189,7 @@ pub fn apply_account_auth(provider: Provider, account: &AccountEntry, h: &mut He
     }
     match provider {
         Provider::Claude => {
-            let mut betas: Vec<_> = h
-                .get_all("anthropic-beta")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(','))
-                .map(str::trim)
-                .filter(|b| !b.is_empty())
-                .collect();
-            if !betas.contains(&CLAUDE_OAUTH_BETA) {
-                betas.push(CLAUDE_OAUTH_BETA);
-            }
-            if let Ok(v) = HeaderValue::from_str(&betas.join(",")) {
-                h.insert("anthropic-beta", v);
-            }
+            add_beta(h, "anthropic-beta", CLAUDE_OAUTH_BETA);
         }
         Provider::Codex => {
             if let Some(acct) = creds

@@ -187,13 +187,7 @@ pub fn upstream_headers(client: &HeaderMap, account: &AccountEntry) -> HeaderMap
         h.remove(*name);
     }
     proxy::apply_account_auth(Provider::Codex, account, &mut h);
-    let has_ws_beta = h
-        .get("openai-beta")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("responses_websockets"));
-    if !has_ws_beta {
-        h.insert("openai-beta", HeaderValue::from_static(RESPONSES_WEBSOCKETS_BETA));
-    }
+    proxy::add_beta(&mut h, "openai-beta", RESPONSES_WEBSOCKETS_BETA);
     h
 }
 

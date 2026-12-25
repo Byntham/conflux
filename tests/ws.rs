@@ -184,6 +184,26 @@ async fn keeps_a_client_websocket_beta() {
 }
 
 #[tokio::test]
+async fn adding_the_websocket_beta_keeps_the_clients_other_betas() {
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
+        .into_client_request()
+        .unwrap();
+    for beta in ["first=v1", "second=v1"] {
+        req.headers_mut().append("openai-beta", beta.parse().unwrap());
+    }
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    next_json(&mut ws).await.unwrap();
+    let headers = h.fake.ws_headers.lock().unwrap();
+    assert_eq!(
+        headers[0]["openai-beta"],
+        "first=v1,second=v1,responses_websockets=2026-02-06"
+    );
+}
+
+#[tokio::test]
 async fn open_socket_stops_before_spending_unapproved_or_depleted_credits() {
     for (mode, turns) in [("off", 1), ("account", 2), ("pool", 1)] {
         let h = Harness::new().await;
