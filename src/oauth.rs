@@ -6,7 +6,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -50,14 +49,8 @@ pub struct Pkce {
     pub challenge: String,
 }
 
-impl Default for Pkce {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Pkce {
-    pub fn new() -> Self {
+    pub fn generate() -> Self {
         let verifier = random_b64(96);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         Self { verifier, challenge }
@@ -144,7 +137,15 @@ pub struct LoginTokens {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_at: DateTime<Utc>,
-    pub id_token: Option<String>,
+}
+
+async fn read_json(resp: reqwest::Response, what: &str) -> Result<Value> {
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("{what} failed (HTTP {status}): {}", truncate(&text, 300));
+    }
+    serde_json::from_str(&text).with_context(|| format!("parse {what} response"))
 }
 
 fn claude_headers(rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -174,12 +175,7 @@ pub async fn claude_exchange(
         json!(state)
     );
     let resp = claude_headers(http.post(&ep.claude_token)).body(body).send().await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        bail!("Claude token exchange failed (HTTP {status}): {}", truncate(&text, 300));
-    }
-    let v: Value = serde_json::from_str(&text).context("parse Claude token response")?;
+    let v = read_json(resp, "Claude token exchange").await?;
     let access = v["access_token"].as_str().context("no access_token")?.to_string();
     let refresh = v["refresh_token"].as_str().context("no refresh_token")?.to_string();
     let expires_in = v["expires_in"].as_i64().unwrap_or(3600);
@@ -197,140 +193,6 @@ pub async fn claude_exchange(
         access_token: access,
         refresh_token: refresh,
         expires_at: Utc::now() + chrono::Duration::seconds(expires_in),
-        id_token: None,
-    })
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct DeviceStart {
-    pub device_auth_id: String,
-    pub user_code: String,
-    pub interval_secs: u64,
-}
-
-pub async fn codex_device_start(http: &reqwest::Client, ep: &Endpoints) -> Result<DeviceStart> {
-    let url = format!("{}/api/accounts/deviceauth/usercode", ep.openai_auth);
-    let resp = http
-        .post(url)
-        .header("Accept", "application/json")
-        .json(&json!({ "client_id": CODEX_CLIENT_ID }))
-        .send()
-        .await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        bail!(
-            "Codex device code request failed (HTTP {status}): {}",
-            truncate(&text, 300)
-        );
-    }
-    let v: Value = serde_json::from_str(&text)?;
-    let user_code = v["user_code"]
-        .as_str()
-        .or_else(|| v["usercode"].as_str())
-        .context("no user_code")?;
-    let interval = match &v["interval"] {
-        Value::Number(n) => n.as_u64().unwrap_or(5),
-        Value::String(s) => s.parse().unwrap_or(5),
-        _ => 5,
-    };
-    Ok(DeviceStart {
-        device_auth_id: v["device_auth_id"].as_str().context("no device_auth_id")?.to_string(),
-        user_code: user_code.to_string(),
-        interval_secs: interval.max(1),
-    })
-}
-
-async fn poll_reply(req: reqwest::RequestBuilder) -> reqwest::Result<(StatusCode, String)> {
-    let resp = req.send().await?;
-    Ok((resp.status(), resp.text().await?))
-}
-
-fn temporary(status: StatusCode) -> bool {
-    status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
-}
-
-pub enum DevicePoll {
-    Pending,
-    Retry(anyhow::Error),
-    Done {
-        authorization_code: String,
-        code_verifier: String,
-    },
-}
-
-pub async fn codex_device_poll(http: &reqwest::Client, ep: &Endpoints, start: &DeviceStart) -> Result<DevicePoll> {
-    let url = format!("{}/api/accounts/deviceauth/token", ep.openai_auth);
-    let req = http
-        .post(url)
-        .header("Accept", "application/json")
-        .json(&json!({ "device_auth_id": start.device_auth_id, "user_code": start.user_code }));
-    let (status, text) = match poll_reply(req).await {
-        Ok(reply) => reply,
-        Err(e) => return Ok(DevicePoll::Retry(e.into())),
-    };
-    if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
-        return Ok(DevicePoll::Pending);
-    }
-    if !status.is_success() {
-        let e = anyhow!("Codex device poll failed (HTTP {status}): {}", truncate(&text, 300));
-        return if temporary(status) {
-            Ok(DevicePoll::Retry(e))
-        } else {
-            Err(e)
-        };
-    }
-    let v: Value = serde_json::from_str(&text)?;
-    Ok(DevicePoll::Done {
-        authorization_code: v["authorization_code"]
-            .as_str()
-            .context("no authorization_code")?
-            .to_string(),
-        code_verifier: v["code_verifier"].as_str().context("no code_verifier")?.to_string(),
-    })
-}
-
-pub async fn codex_exchange(
-    http: &reqwest::Client,
-    ep: &Endpoints,
-    authorization_code: &str,
-    code_verifier: &str,
-) -> Result<LoginTokens> {
-    let url = format!("{}/oauth/token", ep.openai_auth);
-    let resp = http
-        .post(url)
-        .header("Accept", "application/json")
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", CODEX_CLIENT_ID),
-            ("code", authorization_code),
-            ("redirect_uri", CODEX_DEVICE_REDIRECT_URI),
-            ("code_verifier", code_verifier),
-        ])
-        .send()
-        .await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        bail!("Codex token exchange failed (HTTP {status}): {}", truncate(&text, 300));
-    }
-    let v: Value = serde_json::from_str(&text)?;
-    let id_token = v["id_token"].as_str().context("no id_token")?.to_string();
-    let ident = codex_identity(&id_token);
-    let account_id = ident
-        .chatgpt_account_id
-        .clone()
-        .ok_or_else(|| anyhow!("id_token has no chatgpt_account_id"))?;
-    Ok(LoginTokens {
-        provider: Provider::Codex,
-        identity: account_id.clone(),
-        email: ident.email,
-        plan: ident.plan_type,
-        chatgpt_account_id: Some(account_id),
-        access_token: v["access_token"].as_str().context("no access_token")?.to_string(),
-        refresh_token: v["refresh_token"].as_str().context("no refresh_token")?.to_string(),
-        expires_at: Utc::now() + chrono::Duration::seconds(v["expires_in"].as_i64().unwrap_or(864_000)),
-        id_token: Some(id_token),
     })
 }
 
@@ -349,6 +211,97 @@ pub enum DeviceToken {
     Done(Value),
 }
 
+pub async fn codex_device_start(http: &reqwest::Client, ep: &Endpoints) -> Result<DeviceCode> {
+    let url = format!("{}/api/accounts/deviceauth/usercode", ep.openai_auth);
+    let resp = http
+        .post(url)
+        .header("Accept", "application/json")
+        .json(&json!({ "client_id": CODEX_CLIENT_ID }))
+        .send()
+        .await?;
+    let v = read_json(resp, "Codex device code request").await?;
+    let user_code = v["user_code"]
+        .as_str()
+        .or_else(|| v["usercode"].as_str())
+        .context("no user_code")?;
+    let interval = match &v["interval"] {
+        Value::Number(n) => n.as_u64().unwrap_or(5),
+        Value::String(s) => s.parse().unwrap_or(5),
+        _ => 5,
+    };
+    Ok(DeviceCode {
+        device_code: v["device_auth_id"].as_str().context("no device_auth_id")?.to_string(),
+        user_code: user_code.to_string(),
+        verify_url: CODEX_DEVICE_VERIFY_URL.to_string(),
+        interval_secs: interval.max(1),
+    })
+}
+
+async fn poll_reply(req: reqwest::RequestBuilder) -> reqwest::Result<(StatusCode, String)> {
+    let resp = req.send().await?;
+    Ok((resp.status(), resp.text().await?))
+}
+
+fn poll_failed(what: &str, status: StatusCode, text: &str) -> Result<DeviceToken> {
+    let e = anyhow!("{what} failed (HTTP {status}): {}", truncate(text, 300));
+    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        Ok(DeviceToken::Retry(e))
+    } else {
+        Err(e)
+    }
+}
+
+pub async fn codex_device_poll(http: &reqwest::Client, ep: &Endpoints, code: &DeviceCode) -> Result<DeviceToken> {
+    let url = format!("{}/api/accounts/deviceauth/token", ep.openai_auth);
+    let req = http
+        .post(url)
+        .header("Accept", "application/json")
+        .json(&json!({ "device_auth_id": code.device_code, "user_code": code.user_code }));
+    let (status, text) = match poll_reply(req).await {
+        Ok(reply) => reply,
+        Err(e) => return Ok(DeviceToken::Retry(e.into())),
+    };
+    match status {
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(DeviceToken::Pending),
+        _ if status.is_success() => Ok(DeviceToken::Done(serde_json::from_str(&text)?)),
+        _ => poll_failed("Codex device poll", status, &text),
+    }
+}
+
+pub async fn codex_tokens(http: &reqwest::Client, ep: &Endpoints, v: &Value) -> Result<LoginTokens> {
+    let code = v["authorization_code"].as_str().context("no authorization_code")?;
+    let verifier = v["code_verifier"].as_str().context("no code_verifier")?;
+    let url = format!("{}/oauth/token", ep.openai_auth);
+    let resp = http
+        .post(url)
+        .header("Accept", "application/json")
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", CODEX_CLIENT_ID),
+            ("code", code),
+            ("redirect_uri", CODEX_DEVICE_REDIRECT_URI),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .await?;
+    let v = read_json(resp, "Codex token exchange").await?;
+    let ident = codex_identity(v["id_token"].as_str().context("no id_token")?);
+    let account_id = ident
+        .chatgpt_account_id
+        .clone()
+        .ok_or_else(|| anyhow!("id_token has no chatgpt_account_id"))?;
+    Ok(LoginTokens {
+        provider: Provider::Codex,
+        identity: account_id.clone(),
+        email: ident.email,
+        plan: ident.plan_type,
+        chatgpt_account_id: Some(account_id),
+        access_token: v["access_token"].as_str().context("no access_token")?.to_string(),
+        refresh_token: v["refresh_token"].as_str().context("no refresh_token")?.to_string(),
+        expires_at: Utc::now() + chrono::Duration::seconds(v["expires_in"].as_i64().unwrap_or(864_000)),
+    })
+}
+
 const DEVICE_USER_AGENT: &str = concat!("conflux/", env!("CARGO_PKG_VERSION"));
 
 async fn device_code_start(http: &reqwest::Client, url: &str, form: &[(&str, &str)], name: &str) -> Result<DeviceCode> {
@@ -359,15 +312,7 @@ async fn device_code_start(http: &reqwest::Client, url: &str, form: &[(&str, &st
         .form(form)
         .send()
         .await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        bail!(
-            "{name} device code request failed (HTTP {status}): {}",
-            truncate(&text, 300)
-        );
-    }
-    let v: Value = serde_json::from_str(&text)?;
+    let v = read_json(resp, &format!("{name} device code request")).await?;
     let verify_url = v["verification_uri_complete"]
         .as_str()
         .or_else(|| v["verification_uri"].as_str())
@@ -406,14 +351,7 @@ async fn device_code_poll(
     match v["error"].as_str() {
         Some("authorization_pending") => Ok(DeviceToken::Pending),
         Some("slow_down") => Ok(DeviceToken::SlowDown),
-        _ => {
-            let e = anyhow!("device login failed (HTTP {status}): {}", truncate(&text, 300));
-            if temporary(status) {
-                Ok(DeviceToken::Retry(e))
-            } else {
-                Err(e)
-            }
-        }
+        _ => poll_failed("device login", status, &text),
     }
 }
 
@@ -476,7 +414,6 @@ pub async fn grok_tokens(http: &reqwest::Client, ep: &Endpoints, v: &Value) -> R
         access_token: access,
         refresh_token: refresh,
         expires_at: Utc::now() + chrono::Duration::seconds(expires_in),
-        id_token: v["id_token"].as_str().map(str::to_string),
     })
 }
 
@@ -503,15 +440,10 @@ fn retry_after_secs(h: &reqwest::header::HeaderMap) -> Option<u64> {
 
 async fn muse_key(http: &reqwest::Client, ep: &Endpoints, oauth_token: &str, wait: &mut u64) -> Result<Value> {
     let resp = muse_mint(http, ep, oauth_token).send().await?;
-    let status = resp.status();
-    if status == StatusCode::TOO_MANY_REQUESTS {
+    if resp.status() == StatusCode::TOO_MANY_REQUESTS {
         *wait = retry_after_secs(resp.headers()).unwrap_or(0).max(*wait);
     }
-    let text = resp.text().await?;
-    if !status.is_success() {
-        bail!("Muse key request failed (HTTP {status}): {}", truncate(&text, 300));
-    }
-    serde_json::from_str(&text).context("parse Muse key response")
+    read_json(resp, "Muse key request").await
 }
 
 pub async fn muse_tokens(http: &reqwest::Client, ep: &Endpoints, v: &Value) -> Result<LoginTokens> {
@@ -546,7 +478,6 @@ pub async fn muse_tokens(http: &reqwest::Client, ep: &Endpoints, v: &Value) -> R
         access_token: api_key,
         refresh_token: oauth_token,
         expires_at: Utc::now() + chrono::Duration::seconds(MUSE_KEY_TTL_SECS),
-        id_token: None,
     })
 }
 

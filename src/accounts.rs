@@ -54,8 +54,6 @@ pub struct Grant {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -375,7 +373,6 @@ impl Store {
                 access_token: String::new(),
                 refresh_token: String::new(),
                 expires_at: DateTime::<Utc>::MIN_UTC,
-                id_token: None,
             },
             generation: 0,
             updated_at: Utc::now(),
@@ -452,7 +449,6 @@ pub(crate) mod tests {
                 access_token: format!("at-{generation}"),
                 refresh_token: format!("rt-{generation}"),
                 expires_at: Utc::now() + chrono::Duration::hours(8),
-                id_token: None,
             },
             generation,
             updated_at: Utc::now(),

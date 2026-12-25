@@ -181,7 +181,6 @@ impl Refresher {
                     access_token: t.access_token,
                     refresh_token: t.refresh_token.unwrap_or(creds.grant.refresh_token.clone()),
                     expires_at: Utc::now() + chrono::Duration::seconds(t.expires_in),
-                    id_token: t.id_token.clone().or(creds.grant.id_token.clone()),
                 };
                 if e.provider == Provider::Codex
                     && let Some(idt) = &t.id_token
@@ -265,7 +264,6 @@ impl Refresher {
                 access_token: t.access_token,
                 refresh_token: t.refresh_token,
                 expires_at: t.expires_at,
-                id_token: t.id_token,
             },
             generation: n,
             updated_at: Utc::now(),

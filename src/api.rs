@@ -16,7 +16,7 @@ use crate::app::App;
 use crate::guests::{Access, Guest};
 use crate::hubstate::HubState;
 use crate::machines;
-use crate::oauth::{self, DevicePoll, DeviceToken, Pkce};
+use crate::oauth::{self, DeviceCode, DeviceToken, Pkce};
 use crate::usage::{ResetOutcome, Snapshot};
 use crate::{dashboard, setup, update};
 
@@ -327,7 +327,7 @@ pub async fn update_machine(
 }
 
 pub async fn claude_start(State(app): State<Arc<App>>) -> Json<Value> {
-    let pkce = Pkce::new();
+    let pkce = Pkce::generate();
     let state = oauth::new_state();
     let url = oauth::claude_authorize_url(&app.ep, &pkce, &state);
     let id = app.logins.insert(PendingLogin::Claude {
@@ -363,115 +363,77 @@ pub async fn claude_finish(State(app): State<Arc<App>>, Json(req): Json<ClaudeFi
 }
 
 pub async fn codex_start(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
-    let start = oauth::codex_device_start(&app.control_http, &app.ep).await?;
-    let pending = LoginStatus::Pending {
-        user_code: start.user_code.clone(),
-        verify_url: oauth::CODEX_DEVICE_VERIFY_URL.to_string(),
-    };
-    Ok(Json(start_device_login(
-        &app,
-        pending,
-        start.interval_secs,
-        DeviceFlow::Codex(start),
-    )))
+    let code = oauth::codex_device_start(&app.control_http, &app.ep).await?;
+    Ok(start_device_login(&app, DeviceFlow::Codex, code))
 }
 
 pub async fn grok_start(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
     let code = oauth::grok_device_start(&app.control_http, &app.ep).await?;
-    let pending = LoginStatus::Pending {
-        user_code: code.user_code.clone(),
-        verify_url: code.verify_url.clone(),
-    };
-    Ok(Json(start_device_login(
-        &app,
-        pending,
-        code.interval_secs,
-        DeviceFlow::Grok(code),
-    )))
+    Ok(start_device_login(&app, DeviceFlow::Grok, code))
 }
 
 pub async fn muse_start(State(app): State<Arc<App>>) -> ApiResult<Json<Value>> {
     let code = oauth::muse_device_start(&app.control_http, &app.ep).await?;
+    Ok(start_device_login(&app, DeviceFlow::Muse, code))
+}
+
+enum DeviceFlow {
+    Codex,
+    Grok,
+    Muse,
+}
+
+impl DeviceFlow {
+    async fn poll(&self, app: &App, code: &DeviceCode) -> anyhow::Result<DeviceToken> {
+        let (http, ep) = (&app.control_http, &app.ep);
+        match self {
+            DeviceFlow::Codex => oauth::codex_device_poll(http, ep, code).await,
+            DeviceFlow::Grok => oauth::grok_device_poll(http, ep, &code.device_code).await,
+            DeviceFlow::Muse => oauth::muse_device_poll(http, ep, &code.device_code).await,
+        }
+    }
+
+    async fn log_in(&self, app: &App, approval: &Value) -> anyhow::Result<Arc<AccountEntry>> {
+        let (http, ep) = (&app.control_http, &app.ep);
+        let tokens = match self {
+            DeviceFlow::Codex => oauth::codex_tokens(http, ep, approval).await?,
+            DeviceFlow::Grok => oauth::grok_tokens(http, ep, approval).await?,
+            DeviceFlow::Muse => oauth::muse_tokens(http, ep, approval).await?,
+        };
+        app.refresher.install_login(tokens).await
+    }
+}
+
+fn start_device_login(app: &Arc<App>, flow: DeviceFlow, code: DeviceCode) -> Json<Value> {
     let pending = LoginStatus::Pending {
         user_code: code.user_code.clone(),
         verify_url: code.verify_url.clone(),
     };
-    Ok(Json(start_device_login(
-        &app,
-        pending,
-        code.interval_secs,
-        DeviceFlow::Muse(code),
-    )))
-}
-
-enum DeviceFlow {
-    Codex(oauth::DeviceStart),
-    Grok(oauth::DeviceCode),
-    Muse(oauth::DeviceCode),
-}
-
-enum DeviceStep {
-    Pending,
-    SlowDown,
-    Retry(anyhow::Error),
-    Done(oauth::LoginTokens),
-}
-
-impl DeviceFlow {
-    async fn poll(&self, app: &App) -> anyhow::Result<DeviceStep> {
-        let (http, ep) = (&app.control_http, &app.ep);
-        match self {
-            DeviceFlow::Codex(start) => match oauth::codex_device_poll(http, ep, start).await? {
-                DevicePoll::Pending => Ok(DeviceStep::Pending),
-                DevicePoll::Retry(e) => Ok(DeviceStep::Retry(e)),
-                DevicePoll::Done {
-                    authorization_code,
-                    code_verifier,
-                } => Ok(DeviceStep::Done(
-                    oauth::codex_exchange(http, ep, &authorization_code, &code_verifier).await?,
-                )),
-            },
-            DeviceFlow::Grok(code) => match oauth::grok_device_poll(http, ep, &code.device_code).await? {
-                DeviceToken::Pending => Ok(DeviceStep::Pending),
-                DeviceToken::SlowDown => Ok(DeviceStep::SlowDown),
-                DeviceToken::Retry(e) => Ok(DeviceStep::Retry(e)),
-                DeviceToken::Done(v) => Ok(DeviceStep::Done(oauth::grok_tokens(http, ep, &v).await?)),
-            },
-            DeviceFlow::Muse(code) => match oauth::muse_device_poll(http, ep, &code.device_code).await? {
-                DeviceToken::Pending => Ok(DeviceStep::Pending),
-                DeviceToken::SlowDown => Ok(DeviceStep::SlowDown),
-                DeviceToken::Retry(e) => Ok(DeviceStep::Retry(e)),
-                DeviceToken::Done(v) => Ok(DeviceStep::Done(oauth::muse_tokens(http, ep, &v).await?)),
-            },
-        }
-    }
-}
-
-fn start_device_login(app: &Arc<App>, pending: LoginStatus, interval_secs: u64, flow: DeviceFlow) -> Value {
     let status = Arc::new(Mutex::new(pending.clone()));
     let id = app.logins.insert(PendingLogin::Device {
         status: status.clone(),
         created: Instant::now(),
     });
-    tokio::spawn(poll_device_login(app.clone(), flow, interval_secs, status));
-    json!({ "login_id": id, "status": pending })
+    tokio::spawn(poll_device_login(app.clone(), flow, code, status));
+    Json(json!({ "login_id": id, "status": pending }))
 }
 
-async fn poll_device_login(app: Arc<App>, flow: DeviceFlow, mut interval_secs: u64, status: Arc<Mutex<LoginStatus>>) {
+async fn poll_device_login(app: Arc<App>, flow: DeviceFlow, code: DeviceCode, status: Arc<Mutex<LoginStatus>>) {
+    let mut interval_secs = code.interval_secs;
     let deadline = Instant::now() + LOGIN_TTL;
     let outcome = loop {
         if Instant::now() > deadline {
             break Err(anyhow::anyhow!("timed out waiting for the device code to be entered"));
         }
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        match flow.poll(&app).await {
-            Ok(DeviceStep::Pending) => continue,
-            Ok(DeviceStep::SlowDown) => interval_secs += 5,
-            Ok(DeviceStep::Retry(e)) => {
+        match flow.poll(&app, &code).await {
+            Ok(DeviceToken::Pending) => continue,
+            Ok(DeviceToken::SlowDown) => interval_secs += 5,
+            Ok(DeviceToken::Retry(e)) => {
                 tracing::warn!("device login poll failed, trying again: {e:#}");
                 interval_secs += 5;
             }
-            Ok(DeviceStep::Done(tokens)) => break app.refresher.install_login(tokens).await,
+            Ok(DeviceToken::Done(approval)) => break flow.log_in(&app, &approval).await,
             Err(e) => break Err(e),
         }
     };

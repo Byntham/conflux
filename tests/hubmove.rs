@@ -163,7 +163,6 @@ fn login(name: &str) -> conflux::oauth::LoginTokens {
         access_token: "a".into(),
         refresh_token: "r".into(),
         expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        id_token: None,
     }
 }
 
