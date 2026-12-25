@@ -17,6 +17,10 @@ const MODEL_SCOPE: &str = "model:";
 pub const SHORT_THROTTLE: &str = "short rate limit";
 pub const UNAUTHORIZED: &str = "upstream 401";
 
+fn is_brief(reason: &str) -> bool {
+    matches!(reason, SHORT_THROTTLE | UNAUTHORIZED)
+}
+
 pub fn model_scope(model: &str) -> String {
     format!("{MODEL_SCOPE}{model}")
 }
@@ -274,6 +278,12 @@ impl Router {
                     at: now,
                 },
             );
+        } else if is_brief(reason)
+            && self
+                .active(&st, account, now)
+                .any(|c| c.scope == scope && c.until > until && !is_brief(&c.reason))
+        {
+            tracing::info!(account, scope, %until, reason, "a longer cooldown already applies");
         } else {
             tracing::info!(account, scope, %until, reason, "cooldown");
             st.cooldowns.entry(account.to_string()).or_default().insert(
@@ -311,26 +321,29 @@ impl Router {
         st.billing_blocked.remove(account);
     }
 
-    pub fn cooldowns(&self, account: &str) -> Vec<Cooldown> {
+    fn active<'a>(
+        &self,
+        st: &'a State,
+        account: &str,
+        now: DateTime<Utc>,
+    ) -> impl Iterator<Item = &'a Cooldown> + use<'a> {
         let snap = self.usage.get(account);
         let overage = self
             .store
             .get(account)
             .is_some_and(|e| snap.allows_overage(e.provider, &e.settings()));
-        let now = Utc::now();
+        let cooldowns = st.cooldowns.get(account).into_iter().flat_map(HashMap::values);
+        cooldowns.filter(move |c| c.until > now && !c.lifted_by(&snap, now, overage))
+    }
+
+    pub fn cooldowns(&self, account: &str) -> Vec<Cooldown> {
         let st = self.state.lock().unwrap();
-        st.cooldowns
-            .get(account)
-            .map(|m| {
-                m.values()
-                    .filter(|c| c.until > now && !c.lifted_by(&snap, now, overage))
-                    .map(|c| Cooldown {
-                        credits_at_limit: None,
-                        ..c.clone()
-                    })
-                    .collect()
+        self.active(&st, account, Utc::now())
+            .map(|c| Cooldown {
+                credits_at_limit: None,
+                ..c.clone()
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     pub fn billing_blocked(&self, account: &str) -> Option<String> {
@@ -692,6 +705,44 @@ mod tests {
         usage.set(&b, with_models(0.0));
         assert_eq!(router.pick(&fable_req, &without_a).unwrap().id, b);
         assert!(router.cooldowns(&b).is_empty());
+    }
+
+    #[test]
+    fn a_short_cooldown_does_not_shorten_a_quota_cooldown() {
+        let (_d, _s, usage, router) = setup(&[("a", Provider::Codex)]);
+        let a = id(Provider::Codex, "a");
+        let req = route(Provider::Codex);
+        let now = Utc::now();
+        let days = |n| now + chrono::Duration::days(n);
+        let brief = now + chrono::Duration::seconds(60);
+        usage.set(&a, snap(100, 10.0, 10.0));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        router.cool(&a, ACCOUNT, days(3), "Codex usage limit");
+        for reason in [UNAUTHORIZED, SHORT_THROTTLE] {
+            router.cool(&a, ACCOUNT, brief, reason);
+            assert_eq!(router.cooldowns(&a)[0].until, days(3), "{reason}");
+        }
+        router.cool(&a, ACCOUNT, days(2), "Codex usage limit");
+        assert_eq!(
+            router.cooldowns(&a)[0].until,
+            days(2),
+            "a newer quota reset replaces an older one"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        usage.set(&a, snap(100, 10.0, 10.0));
+        router.cool(&a, ACCOUNT, brief, SHORT_THROTTLE);
+        assert_eq!(
+            router.cooldowns(&a)[0].until,
+            brief,
+            "usage with room already ended the quota cooldown"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        router.cool(&a, ACCOUNT, days(3), "Codex usage limit");
+        router.cool(&a, ACCOUNT, brief, UNAUTHORIZED);
+        assert!(router.pick(&req, &HashSet::new()).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        usage.set(&a, snap(100, 10.0, 10.0));
+        assert!(router.pick(&req, &HashSet::new()).is_ok());
     }
 
     #[test]
