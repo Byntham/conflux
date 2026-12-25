@@ -389,12 +389,3 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
     }
     Ok(())
 }
-
-impl Rejection {
-    fn cool(self, app: &App, account: &str) {
-        match self {
-            Rejection::Quota { scope, until, reason } => app.router.cool(account, &scope, until, &reason),
-            Rejection::Short { scope, until } => app.router.cool(account, &scope, until, router::SHORT_THROTTLE),
-        }
-    }
-}

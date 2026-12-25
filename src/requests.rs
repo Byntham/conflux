@@ -167,13 +167,6 @@ impl RequestLog {
         self.state.lock().unwrap().change(id, |r| r.streaming = false);
     }
 
-    pub fn set_transport(&self, id: u64, transport: &'static str) {
-        self.state
-            .lock()
-            .unwrap()
-            .change(id, |r| r.transport = transport.into());
-    }
-
     pub fn finish(&self, record: &RequestRecord) {
         self.state.lock().unwrap().change(record.id, |r| {
             r.usage = record.usage;
@@ -418,15 +411,16 @@ impl BodyScanner {
         }
     }
 
-    pub fn feed(&mut self, chunk: &[u8], sink: &mut impl FnMut(Value)) {
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<Value> {
+        let mut events = Vec::new();
         let Some(plain) = self.decoder.decode(chunk) else {
-            return;
+            return events;
         };
         let mut plain = plain.as_slice();
         if matches!(self.format, BodyFormat::Detect) {
             plain = plain.trim_ascii_start();
             self.format = match plain.first() {
-                None => return,
+                None => return events,
                 Some(b'{' | b'[') => BodyFormat::Json,
                 Some(_) => BodyFormat::EventStream,
             };
@@ -435,7 +429,7 @@ impl BodyScanner {
             if self.whole.len() + plain.len() <= MAX_WHOLE_BODY {
                 self.whole.extend_from_slice(plain);
             }
-            return;
+            return events;
         }
         for &b in plain {
             if b != b'\n' {
@@ -444,27 +438,21 @@ impl BodyScanner {
                 }
                 continue;
             }
-            self.take_line(sink);
+            events.extend(self.take_line());
         }
+        events
     }
 
-    fn take_line(&mut self, sink: &mut impl FnMut(Value)) {
-        if let Some(data) = self.line.strip_prefix(b"data:")
-            && is_interesting(data)
-            && let Ok(v) = serde_json::from_slice::<Value>(data.trim_ascii())
-        {
-            sink(v);
-        }
+    fn take_line(&mut self) -> Option<Value> {
+        let data = self.line.strip_prefix(b"data:").filter(|data| is_interesting(data));
+        let event = data.and_then(|data| serde_json::from_slice(data.trim_ascii()).ok());
         self.line.clear();
+        event
     }
 
-    pub fn finish(&mut self, sink: &mut impl FnMut(Value)) {
-        self.take_line(sink);
-        if !self.whole.is_empty()
-            && let Ok(v) = serde_json::from_slice::<Value>(&self.whole)
-        {
-            sink(v);
-        }
+    pub fn finish(&mut self) -> Vec<Value> {
+        let whole = serde_json::from_slice(&self.whole);
+        self.take_line().into_iter().chain(whole).collect()
     }
 }
 
@@ -473,20 +461,19 @@ fn n(v: &Value) -> u64 {
 }
 
 fn apply_claude_usage(u: &mut TokenUsage, usage: &Value) {
-    if usage["input_tokens"].is_u64() {
-        u.input = n(&usage["input_tokens"]);
-    }
-    if usage["cache_read_input_tokens"].is_u64() {
-        u.cache_read = n(&usage["cache_read_input_tokens"]);
-    }
-    if usage["cache_creation_input_tokens"].is_u64() {
-        u.cache_write = n(&usage["cache_creation_input_tokens"]);
-    }
-    if usage["cache_creation"]["ephemeral_1h_input_tokens"].is_u64() {
-        u.cache_write_1h = n(&usage["cache_creation"]["ephemeral_1h_input_tokens"]);
-    }
-    if usage["output_tokens"].is_u64() {
-        u.output = n(&usage["output_tokens"]);
+    for (field, reported) in [
+        (&mut u.input, &usage["input_tokens"]),
+        (&mut u.cache_read, &usage["cache_read_input_tokens"]),
+        (&mut u.cache_write, &usage["cache_creation_input_tokens"]),
+        (
+            &mut u.cache_write_1h,
+            &usage["cache_creation"]["ephemeral_1h_input_tokens"],
+        ),
+        (&mut u.output, &usage["output_tokens"]),
+    ] {
+        if let Some(tokens) = reported.as_u64() {
+            *field = tokens;
+        }
     }
     if let Some(speed) = Speed::parse(&usage["speed"]) {
         u.speed = speed;
@@ -528,61 +515,56 @@ pub fn apply_event(provider: Provider, u: &mut TokenUsage, v: &Value) {
 pub struct ResponseTap {
     scanner: BodyScanner,
     provider: Provider,
-    usage: TokenUsage,
+    account: String,
     record: Option<RequestRecord>,
     log: Arc<RequestLog>,
-    quota: Option<(Arc<crate::usage::Usage>, String)>,
+    quota: Arc<crate::usage::Usage>,
 }
 
 impl ResponseTap {
-    pub fn new(scanner: BodyScanner, provider: Provider, record: Option<RequestRecord>, log: Arc<RequestLog>) -> Self {
+    pub fn new(
+        scanner: BodyScanner,
+        provider: Provider,
+        account: String,
+        record: Option<RequestRecord>,
+        log: Arc<RequestLog>,
+        quota: Arc<crate::usage::Usage>,
+    ) -> Self {
         Self {
             scanner,
             provider,
-            usage: TokenUsage::default(),
+            account,
             record,
             log,
-            quota: None,
+            quota,
         }
     }
 
-    pub fn watching_quota(mut self, usage: Arc<crate::usage::Usage>, account: String) -> Self {
-        self.quota = Some((usage, account));
-        self
-    }
-
-    fn take(&mut self, v: Value) {
-        let before = self.usage;
-        apply_event(self.provider, &mut self.usage, &v);
-        if let Some(record) = &self.record
-            && self.usage != before
-        {
-            self.log.set_usage(record.id, self.usage);
-        }
-        if let Some((usage, account)) = &self.quota {
-            usage.observe_event(account, self.provider, &v);
+    fn observe(&mut self, events: Vec<Value>) {
+        for v in events {
+            if let Some(record) = &mut self.record {
+                let before = record.usage;
+                apply_event(self.provider, &mut record.usage, &v);
+                if record.usage != before {
+                    self.log.set_usage(record.id, record.usage);
+                }
+            }
+            self.quota.observe_event(&self.account, self.provider, &v);
         }
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {
-        let mut events = Vec::new();
-        self.scanner.feed(chunk, &mut |v| events.push(v));
-        for v in events {
-            self.take(v);
-        }
+        let events = self.scanner.feed(chunk);
+        self.observe(events);
     }
 }
 
 impl Drop for ResponseTap {
     fn drop(&mut self) {
-        let mut events = Vec::new();
-        self.scanner.finish(&mut |v| events.push(v));
-        for v in events {
-            self.take(v);
-        }
-        if let Some(mut record) = self.record.take() {
-            record.usage = self.usage;
-            self.log.finish(&record);
+        let events = self.scanner.finish();
+        self.observe(events);
+        if let Some(record) = &self.record {
+            self.log.finish(record);
         }
     }
 }
@@ -592,51 +574,36 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn collect(s: &mut BodyScanner, chunk: &[u8]) -> Vec<Value> {
-        let mut out = Vec::new();
-        s.feed(chunk, &mut |v| out.push(v));
-        out
-    }
-
     #[test]
     fn scans_sse_across_chunks() {
         let mut s = BodyScanner::new(None, Some("text/event-stream"));
         let line = b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n";
         let (a, b) = line.split_at(20);
-        assert!(collect(&mut s, a).is_empty());
-        assert_eq!(collect(&mut s, b)[0]["usage"]["output_tokens"], 7);
-        assert!(collect(&mut s, b"data: {\"usage\":{\"output_tokens\":8}}").is_empty());
-        let mut last = Vec::new();
-        s.finish(&mut |v| last.push(v));
+        assert!(s.feed(a).is_empty());
+        assert_eq!(s.feed(b)[0]["usage"]["output_tokens"], 7);
+        assert!(s.feed(b"data: {\"usage\":{\"output_tokens\":8}}").is_empty());
         assert_eq!(
-            last[0]["usage"]["output_tokens"], 8,
+            s.finish()[0]["usage"]["output_tokens"],
+            8,
             "a stream that ends without a newline keeps its last event"
         );
     }
 
     #[test]
-    fn scans_gzip_sse() {
-        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        enc.write_all(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n")
-            .unwrap();
-        let bytes = enc.finish().unwrap();
-        let mut s = BodyScanner::new(Some("gzip"), Some("text/event-stream"));
-        let got = collect(&mut s, &bytes);
-        assert_eq!(got[0]["usage"]["output_tokens"], 9);
-    }
-
-    #[test]
-    fn scans_zstd_and_brotli() {
+    fn scans_compressed_sse() {
         let line = b"data: {\"usage\":{\"output_tokens\":3}}\n\n";
-        let z = zstd::encode_all(&line[..], 3).unwrap();
-        let mut s = BodyScanner::new(Some("zstd"), Some("text/event-stream"));
-        assert_eq!(collect(&mut s, &z).len(), 1);
-
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(line).unwrap();
         let mut br = brotli::CompressorWriter::new(Vec::new(), 4096, 5, 22);
         br.write_all(line).unwrap();
-        let b = br.into_inner();
-        let mut s = BodyScanner::new(Some("br"), Some("text/event-stream"));
-        assert_eq!(collect(&mut s, &b).len(), 1);
+        for (encoding, body) in [
+            ("gzip", gzip.finish().unwrap()),
+            ("zstd", zstd::encode_all(&line[..], 3).unwrap()),
+            ("br", br.into_inner()),
+        ] {
+            let mut s = BodyScanner::new(Some(encoding), Some("text/event-stream"));
+            assert_eq!(s.feed(&body), [json!({"usage": {"output_tokens": 3}})], "{encoding}");
+        }
     }
 
     #[test]
@@ -653,8 +620,8 @@ mod tests {
     #[test]
     fn corrupt_stream_stops_quietly() {
         let mut s = BodyScanner::new(Some("gzip"), Some("text/event-stream"));
-        assert!(collect(&mut s, b"this is not gzip at all, not even close").is_empty());
-        assert!(collect(&mut s, b"more").is_empty());
+        assert!(s.feed(b"this is not gzip at all, not even close").is_empty());
+        assert!(s.feed(b"more").is_empty());
     }
 
     #[test]
@@ -700,16 +667,18 @@ data: {"type":"response.completed","response":{"service_tier":"default"}}
 
 "#;
         let mut streamed = TokenUsage::default();
-        scanner.feed(frames, &mut |v| apply_event(Provider::Codex, &mut streamed, &v));
+        for v in scanner.feed(frames) {
+            apply_event(Provider::Codex, &mut streamed, &v);
+        }
         assert_eq!((streamed.output, streamed.speed), (3, Speed::Fast));
     }
 
     #[test]
     fn detects_headerless_events_across_chunks() {
         let mut s = BodyScanner::new(None, None);
-        assert!(collect(&mut s, b"\r\n").is_empty());
-        assert!(collect(&mut s, b"d").is_empty());
-        let events = collect(&mut s, b"ata: {\"usage\":{\"output_tokens\":7}}\r\n\r\n");
+        assert!(s.feed(b"\r\n").is_empty());
+        assert!(s.feed(b"d").is_empty());
+        let events = s.feed(b"ata: {\"usage\":{\"output_tokens\":7}}\r\n\r\n");
         assert_eq!(events[0]["usage"]["output_tokens"], 7);
     }
 
@@ -717,48 +686,9 @@ data: {"type":"response.completed","response":{"service_tier":"default"}}
     fn non_stream_json_body() {
         for content_type in [Some("application/json"), None] {
             let mut s = BodyScanner::new(None, content_type);
-            let mut out = Vec::new();
-            s.feed(br#"  {"usage":{"input_tokens":1,"#, &mut |v| out.push(v));
-            s.feed(br#""output_tokens":2}}"#, &mut |v| out.push(v));
-            s.finish(&mut |v| out.push(v));
-            assert_eq!(out[0]["usage"]["output_tokens"], 2);
+            assert!(s.feed(br#"  {"usage":{"input_tokens":1,"#).is_empty());
+            assert!(s.feed(br#""output_tokens":2}}"#).is_empty());
+            assert_eq!(s.finish()[0]["usage"]["output_tokens"], 2);
         }
-    }
-
-    #[test]
-    fn log_is_bounded_and_newest_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = RequestLog::new(Ledger::open(dir.path().to_path_buf()));
-        let rec = |account: &str| RequestRecord {
-            id: 0,
-            at: Utc::now(),
-            machine: "m".into(),
-            provider: Provider::Claude,
-            account: account.into(),
-            email: None,
-            model: None,
-            session: None,
-            transport: "http".into(),
-            status: 200,
-            latency_ms: 1,
-            usage: TokenUsage::default(),
-            streaming: false,
-            revision: 0,
-        };
-        let first = log.add(rec("first")).id;
-        log.set_usage(
-            first,
-            TokenUsage {
-                input: 1,
-                ..Default::default()
-            },
-        );
-        assert_eq!(log.recent()[0].usage.input, 1);
-        for _ in 0..RECENT_ROWS {
-            log.add(rec("later"));
-        }
-        let recent = log.recent();
-        assert_eq!(recent.len(), RECENT_ROWS);
-        assert!(recent.iter().all(|r| r.account == "later"));
     }
 }

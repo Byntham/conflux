@@ -184,6 +184,28 @@ async fn keeps_a_client_websocket_beta() {
 }
 
 #[tokio::test]
+async fn every_client_header_line_reaches_codex_with_the_websocket_beta_added() {
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
+        .into_client_request()
+        .unwrap();
+    for beta in ["first=v1", "second=v1"] {
+        req.headers_mut().append("openai-beta", beta.parse().unwrap());
+        req.headers_mut().append("x-repeated", beta.parse().unwrap());
+    }
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    next_json(&mut ws).await.unwrap();
+    let headers = h.fake.ws_headers.lock().unwrap();
+    assert_eq!(
+        headers[0]["openai-beta"],
+        "first=v1,second=v1,responses_websockets=2026-02-06"
+    );
+    assert_eq!(headers[0].get_all("x-repeated").iter().count(), 2);
+}
+
+#[tokio::test]
 async fn open_socket_stops_before_spending_unapproved_or_depleted_credits() {
     for (mode, turns) in [("off", 1), ("account", 2), ("pool", 1)] {
         let h = Harness::new().await;
@@ -289,8 +311,9 @@ async fn handshake_quota_rejection_fails_over() {
     ws.send(create("m")).await.unwrap();
     let err = next_json(&mut ws).await.unwrap();
     assert_eq!(
-        err["error"]["resets_in_seconds"], billing,
-        "with no known pool reset the upstream frame passes through"
+        err,
+        json!({"type": "error", "status": 429, "error": {"type": "usage_limit_reached", "resets_in_seconds": billing}}),
+        "with no known pool reset the upstream error passes through"
     );
 }
 
@@ -550,6 +573,48 @@ async fn a_draining_hub_closes_the_socket_only_after_the_turn_ends() {
         .unwrap();
     assert_eq!(rows.len(), 1, "a turn that ends during a drain is recorded");
     assert_eq!(rows[0].usage.output, 7);
+}
+
+#[tokio::test]
+async fn a_frame_that_starts_no_response_does_not_hold_a_drain() {
+    let processed = || Message::Text(json!({"type": "response.processed"}).to_string().into());
+    for (script, first) in [(WsScript::OneTurn, create("m")), (WsScript::LargeEvent(1), processed())] {
+        let h = Harness::new().await;
+        h.add(Provider::Codex, "c").await;
+        h.ws_script("at-c", script);
+        let mut ws = open(&h, &[]).await.unwrap();
+        ws.send(first).await.unwrap();
+        while !matches!(
+            next_json(&mut ws).await.unwrap()["type"].as_str(),
+            Some("response.completed" | "response.output_item.done")
+        ) {}
+        ws.send(processed()).await.unwrap();
+        next_json(&mut ws).await.unwrap();
+        h.app.lifecycle.begin_drain();
+        let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_socket_that_never_sent_a_frame_does_not_hold_a_drain() {
+    let h = Harness::new().await;
+    let mut ws = open(&h, &[]).await.unwrap();
+    h.app.lifecycle.begin_drain();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+}
+
+#[tokio::test]
+async fn a_client_that_closes_first_gets_a_close_back() {
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    while next_json(&mut ws).await.unwrap()["type"] != "response.completed" {}
+    ws.close(None).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
 }
 
 #[tokio::test]

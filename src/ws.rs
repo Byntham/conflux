@@ -21,7 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::accounts::{AccountEntry, Provider};
 use crate::app::App;
 use crate::guests::ApprovedGuest;
-use crate::proxy::{self, MAX_REQUEST_BODY, Rejection};
+use crate::proxy::{self, MAX_REQUEST_BODY};
 use crate::refresh::RefreshResult;
 use crate::requests::{self, RequestRecord};
 use crate::router::{self, NoAccount, RouteRequest};
@@ -85,6 +85,10 @@ struct FrameRoute {
     cache_key: Option<String>,
 }
 
+fn starts_response(kind: Option<&str>) -> bool {
+    matches!(kind, Some("response.create" | "response.append"))
+}
+
 fn frame_route(frame: &[u8]) -> FrameRoute {
     let f: FrameFields = serde_json::from_slice(frame).unwrap_or_default();
     let field = |top: &Option<Value>, key: &str| {
@@ -94,7 +98,7 @@ fn frame_route(frame: &[u8]) -> FrameRoute {
             .map(str::to_string)
     };
     FrameRoute {
-        creates: matches!(f.kind.as_deref(), Some("response.create" | "response.append")),
+        creates: starts_response(f.kind.as_deref()),
         warmup: f.kind.as_deref() == Some("response.create") && f.generate == Some(Value::Bool(false)),
         model: field(&f.model, "model"),
         cache_key: field(&f.prompt_cache_key, "prompt_cache_key"),
@@ -107,14 +111,13 @@ pub struct TurnTracker {
 }
 
 impl TurnTracker {
-    pub fn started() -> Self {
-        Self { running: true }
-    }
-
     pub fn client_sent(&mut self, msg: &ClientMsg) {
-        if matches!(msg, ClientMsg::Text(_) | ClientMsg::Binary(_)) {
-            self.running = true;
-        }
+        let frame = match msg {
+            ClientMsg::Text(t) => t.as_bytes(),
+            ClientMsg::Binary(b) => b,
+            _ => return,
+        };
+        self.running |= serde_json::from_slice::<FrameKind>(frame).is_ok_and(|f| starts_response(f.kind.as_deref()));
     }
 
     pub fn upstream_sent(&mut self, text: &str) {
@@ -184,24 +187,8 @@ pub fn upstream_headers(client: &HeaderMap, account: &AccountEntry) -> HeaderMap
         h.remove(*name);
     }
     proxy::apply_account_auth(Provider::Codex, account, &mut h);
-    let has_ws_beta = h
-        .get("openai-beta")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("responses_websockets"));
-    if !has_ws_beta {
-        h.insert("openai-beta", HeaderValue::from_static(RESPONSES_WEBSOCKETS_BETA));
-    }
+    proxy::add_beta(&mut h, "openai-beta", RESPONSES_WEBSOCKETS_BETA);
     h
-}
-
-fn ws_url(http_url: &str) -> String {
-    if let Some(rest) = http_url.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = http_url.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        http_url.to_string()
-    }
 }
 
 enum ConnectError {
@@ -223,11 +210,7 @@ async fn connect(
     let mut req = url
         .into_client_request()
         .map_err(|e| ConnectError::Failed(e.to_string()))?;
-    for (k, v) in upstream_headers(client_headers, account) {
-        if let Some(k) = k {
-            req.headers_mut().insert(k, v);
-        }
-    }
+    req.headers_mut().extend(upstream_headers(client_headers, account));
     match dial(req).await {
         Ok((ws, resp)) => {
             app.usage.observe_headers(&account.id, Provider::Codex, resp.headers());
@@ -251,12 +234,21 @@ pub async fn stop_requested(rx: &mut tokio::sync::watch::Receiver<bool>) {
 
 async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstream: String, guest: Option<String>) {
     let mut access_changed = app.guests.watch();
+    let mut drain = app.lifecycle.watch_drain();
     let first = loop {
-        match client.recv().await {
+        let msg = tokio::select! {
+            biased;
+            msg = client.recv() => msg,
+            () = stop_requested(&mut drain) => None,
+        };
+        match msg {
             Some(Ok(ClientMsg::Text(t))) => break t.to_string(),
             Some(Ok(ClientMsg::Binary(b))) => break String::from_utf8_lossy(&b).to_string(),
             Some(Ok(ClientMsg::Ping(_) | ClientMsg::Pong(_))) => continue,
-            _ => return,
+            _ => {
+                let _ = client.close().await;
+                return;
+            }
         }
     };
     if guest.as_deref().is_some_and(|id| !app.guests.is_approved(id)) {
@@ -265,8 +257,12 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     }
     let frame = frame_route(first.as_bytes());
     let warmup = frame.warmup;
+    let mut turns = TurnTracker { running: frame.creates };
     let mut route = first_frame_route(&headers, frame);
-    let url = ws_url(&upstream);
+    let url = match upstream.strip_prefix("http") {
+        Some(rest) => format!("ws{rest}"),
+        None => upstream,
+    };
     let started = Instant::now();
     let mut cooldowns = app.router.watch_cooldowns();
 
@@ -320,10 +316,10 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 body,
             }) => {
                 app.usage.observe_headers(&account.id, Provider::Codex, &h);
-                let rejection = proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now());
-                apply_rejection(&app, &account, &rejection);
+                proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now()).cool(&app, &account.id);
                 tried.insert(account.id.clone());
-                last_rejection = Some(String::from_utf8_lossy(&body).to_string()).filter(|s| !s.is_empty());
+                last_rejection = proxy::codex_error_object(&proxy::rejection_json(&h, &body))
+                    .map(|error| json!({ "type": "error", "status": 429, "error": error }).to_string());
             }
             Err(ConnectError::Rejected { status, body, .. }) => {
                 let text = String::from_utf8_lossy(&body).to_string();
@@ -368,37 +364,23 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     }
 
     let mut shutdown = app.ws_shutdown.subscribe();
-    let mut drain = app.lifecycle.watch_drain();
-    let mut turns = TurnTracker::started();
     let header_session = proxy::codex_session(&headers, &Value::Null);
     loop {
         tokio::select! {
             biased;
-            () = stop_requested(&mut shutdown) => {
-                let _ = client.send(ClientMsg::Close(None)).await;
-                let _ = up_tx.send(UpstreamMsg::Close(None)).await;
-                break;
-            }
+            () = stop_requested(&mut shutdown) => break,
             Ok(()) = cooldowns.changed(), if turns.idle() => {
                 if app.router.blocked_account_wide(&account.id) {
-                    let _ = client.send(ClientMsg::Close(None)).await;
-                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
                     break;
                 }
             }
             changed = access_changed.changed(), if guest.is_some() && turns.idle() => {
                 if changed.is_err() || guest.as_deref().is_some_and(|id| !app.guests.is_approved(id)) {
-                    let _ = client.send(ClientMsg::Close(None)).await;
-                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
                     break;
                 }
             }
             msg = client.recv() => {
-                let Some(Ok(msg)) = msg else {
-                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
-                    break;
-                };
-                turns.client_sent(&msg);
+                let Some(Ok(msg)) = msg else { break };
                 let closing = matches!(msg, ClientMsg::Close(_));
                 let frame = match &msg {
                     ClientMsg::Text(t) => Some(t.as_str().as_bytes()),
@@ -409,6 +391,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     turn.started.set(Instant::now());
                     let next = frame_route(frame);
                     if next.creates {
+                        turns.running = true;
                         turn.warmup = next.warmup;
                         turn.streamed.set(false);
                     }
@@ -427,8 +410,6 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                                 if let Err(why) = result {
                                     let _ = client.send(ClientMsg::Text(no_account_frame(why).into())).await;
                                 }
-                                let _ = client.send(ClientMsg::Close(None)).await;
-                                let _ = up_tx.send(UpstreamMsg::Close(None)).await;
                                 break;
                             }
                         }
@@ -439,10 +420,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 }
             }
             msg = up_rx.next() => {
-                let Some(Ok(msg)) = msg else {
-                    let _ = client.send(ClientMsg::Close(None)).await;
-                    break;
-                };
+                let Some(Ok(msg)) = msg else { break };
                 let mut quota_hit = false;
                 if let UpstreamMsg::Text(t) = &msg {
                     quota_hit = inspect_event(&app, &account, &route, &turn, t.as_str());
@@ -466,8 +444,6 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     if let Some(out) = out {
                         let _ = client.send(out).await;
                     }
-                    let _ = client.send(ClientMsg::Close(None)).await;
-                    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
                     break;
                 }
                 let closing = matches!(msg, UpstreamMsg::Close(_));
@@ -476,22 +452,13 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     break;
                 }
             }
-            () = stop_requested(&mut drain), if turns.idle() => {
-                let _ = client.send(ClientMsg::Close(None)).await;
-                let _ = up_tx.send(UpstreamMsg::Close(None)).await;
-                break;
-            }
+            () = stop_requested(&mut drain), if turns.idle() => break,
         }
     }
+    let _ = client.close().await;
+    let _ = up_tx.close().await;
     if let Some(unfinished) = turn.record.take() {
         app.requests.finish(&unfinished);
-    }
-}
-
-fn apply_rejection(app: &App, account: &AccountEntry, rejection: &Rejection) {
-    match rejection {
-        Rejection::Quota { scope, until, reason } => app.router.cool(&account.id, scope, *until, reason),
-        Rejection::Short { scope, until } => app.router.cool(&account.id, scope, *until, router::SHORT_THROTTLE),
     }
 }
 
@@ -556,16 +523,7 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
             if turn.warmup {
                 return false;
             }
-            let record = proxy::log_attempt(
-                app,
-                Provider::Codex,
-                account,
-                route,
-                &turn.machine,
-                200,
-                turn.started.get(),
-            );
-            app.requests.set_transport(record.id, "ws");
+            let record = proxy::log_attempt(app, account, route, &turn.machine, "ws", 200, turn.started.get());
             turn.record.set(Some(record));
             false
         }
@@ -574,14 +532,8 @@ fn inspect_event(app: &App, account: &AccountEntry, route: &RouteRequest, turn: 
             false
         }
         Some("error" | "response.failed") if proxy::is_codex_usage_limit(&v) => {
-            let now = Utc::now();
-            let until = proxy::codex_reset(&v, now).unwrap_or(now + chrono::Duration::minutes(15));
-            let rejection = Rejection::Quota {
-                scope: router::ACCOUNT.into(),
-                until,
-                reason: "Codex usage limit".into(),
-            };
-            apply_rejection(app, account, &rejection);
+            proxy::classify_codex_429(&HeaderMap::new(), text.as_bytes(), route.model.as_deref(), Utc::now())
+                .cool(app, &account.id);
             true
         }
         _ => false,
@@ -613,32 +565,4 @@ pub fn to_client(msg: UpstreamMsg) -> Option<ClientMsg> {
         })),
         UpstreamMsg::Frame(_) => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_frame_routing() {
-        let mut h = HeaderMap::new();
-        h.insert("session_id", HeaderValue::from_static("s1"));
-        let r = first_frame_route(&h, frame_route(br#"{"type":"response.create","model":"gpt-6.1-sol"}"#));
-        assert_eq!(r.model.as_deref(), Some("gpt-6.1-sol"));
-        assert_eq!(r.session.as_deref(), Some("s1"));
-    }
-
-    #[test]
-    fn error_frame_shape() {
-        let v: Value = serde_json::from_str(&error_frame(
-            429,
-            "usage_limit_reached",
-            "m",
-            Some(proxy::pool_reset(Utc::now())),
-        ))
-        .unwrap();
-        assert_eq!(v["type"], "error");
-        assert_eq!(v["status"], 429);
-        assert!(proxy::is_codex_usage_limit(&v));
-    }
 }

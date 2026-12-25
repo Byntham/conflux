@@ -902,6 +902,22 @@ async fn a_draining_node_closes_the_socket_only_after_the_turn_ends() {
 }
 
 #[tokio::test]
+async fn a_draining_node_ignores_frames_that_start_no_response() {
+    let hub = Harness::new().await;
+    hub.add(Provider::Codex, "c").await;
+    hub.ws_script("at-c", common::WsScript::OneTurn);
+    let n = start_node(hub.port).await;
+    let mut ws = codex_ws(&n).await.unwrap();
+    ws.send(Message::Text(json!({"type": "response.processed"}).to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_command(&mut ws).await["type"], "seen");
+    n.node.lifecycle.begin_drain();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+}
+
+#[tokio::test]
 async fn only_tailnet_redirects_are_followed() {
     let hub = Harness::new().await;
     let tailnet = Tailnet::new();
