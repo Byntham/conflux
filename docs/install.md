@@ -18,7 +18,7 @@ See [`conflux add`](commands.md#conflux-add-machine) for the ssh rules.
 
 ## Link a machine from the hub
 
-A machine where you ran the installer waits to be linked. Instead of running `conflux join` on it, you can link it from the hub. On the dashboard, open Machines, expand "Add a machine", click "Find machines", and click "Link" next to the machine. Or run `conflux add <machine>` on the hub. On a Mac, you can also click the "Link to" button in the menu bar app.
+A machine where you ran the installer waits to be linked. Instead of running `conflux join` on it, you can link it from the hub. On the dashboard, open Machines, expand "Add a machine", click "Find machines", and click "Link" next to the machine. Or run `conflux add <machine>` on the hub. In the Mac menu bar app or the Windows tray app, you can also click "Link to".
 
 The hub finds only machines that are online and owned by the same Tailscale user.
 
@@ -28,7 +28,7 @@ If `conflux join` lists more than one hub, or finds none, name the hub yourself:
 
 ## Join as a guest
 
-A machine signed in to Tailscale as another user can join as a guest. On that machine, run `conflux join` to list the hubs, then `conflux join <hub>`. On a Mac, click "Join <owner>'s hub as a guest". The hub's owner then approves it on the dashboard or with [`conflux guest approve`](commands.md#conflux-guest-approvedenyremove-machine). Until then, the guest keeps using its own logins.
+A machine signed in to Tailscale as another user can join as a guest. On that machine, run `conflux join` to list the hubs, then `conflux join <hub>`. Or in the Mac menu bar app or the Windows tray app, click "Join <owner>'s hub as a guest". The hub's owner then approves it on the dashboard or with [`conflux guest approve`](commands.md#conflux-guest-approvedenyremove-machine). Until then, the guest keeps using its own logins.
 
 ## Other ways to install
 
