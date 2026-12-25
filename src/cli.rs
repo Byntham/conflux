@@ -531,18 +531,18 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::On => {
             let node = daemon.own_node(&cfg).await;
             let approved = node["access"]["state"] == "approved";
-            if node["guest"] == true && !approved {
+            cfg = Config::load(&paths)?;
+            if !approved && (node["guest"] == true || cfg.route_once_approved) {
                 cfg.route_once_approved = true;
                 cfg.save(&paths)?;
-                println!(
-                    "The hub's owner has not approved this machine. Until then, the coding tools keep using this machine's own logins."
-                );
+                print_access(&node);
+                println!("The coding tools keep using this machine's own logins until the hub's owner approves it.");
                 return Ok(());
             }
-            if !approved && setup::load_joined(&paths.config_dir)?.is_none() && !paths.has_accounts() {
+            if !approved && setup::load_joined(&paths.config_dir)?.is_none() {
                 bail!(
-                    "this machine has not joined a hub, or the hub's owner has not approved it yet. \
-                     To join one, run `conflux join <hub>`."
+                    "this machine has not joined a hub. Run `conflux join <hub>`, \
+                     or `conflux join self` to make this machine the hub."
                 );
             }
             setup::apply(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
@@ -553,6 +553,10 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Leave => {
             setup::restore(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
             service::uninstall()?;
+            if cfg.route_once_approved {
+                cfg.route_once_approved = false;
+                cfg.save(&paths)?;
+            }
             crate::fsutil::remove_durable(&setup::joined_path(&paths.config_dir))?;
             crate::fsutil::remove_durable(&setup::lock_path(&paths.config_dir))?;
             println!("conflux is stopped and removed from the coding tools. Account data was left in place.");
@@ -863,9 +867,9 @@ async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
 }
 
 async fn update(daemon: &Daemon, cfg: &Config, machines: Vec<String>) -> Result<()> {
-    let guest = daemon.own_node(cfg).await["guest"] == true;
     let only = (!machines.is_empty()).then_some(machines);
     let asked = daemon.post("/conflux/api/update", json!({ "machines": only })).await?;
+    let guest = daemon.own_node(cfg).await["guest"] == true;
     let version = asked["version"].as_str().context("no version")?.to_string();
     let mut failed = false;
     for s in asked["skipped"].as_array().into_iter().flatten() {

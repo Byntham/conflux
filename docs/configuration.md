@@ -10,7 +10,7 @@ conflux uses the same paths on Linux, macOS, and Windows. On Windows, `~` is you
 | --- | --- |
 | `~/.config/conflux/config.toml` | This machine's settings. See below. |
 | `~/.config/conflux/joined.json` | The Claude Code, Codex, Grok Build, and Muse Code settings that `join` replaced, so `off` and `leave` can restore them, and the providers the hub holds accounts for. |
-| `~/.config/conflux/guests.json` | The guests that asked to use the hub, and which ones its owner approved. Hub only. |
+| `~/.config/conflux/guests.json` | The guests the hub's owner approved or turned down. Hub only. |
 | `~/.config/conflux/hub-state.json` | Whether the hub is moving or has moved to another machine. |
 | `~/.config/conflux/management-key` | The key that `conflux t3-key` prints. Hub only. |
 | `~/.config/conflux/dashboard.css`, `~/.config/conflux/dashboard.html` | Optional changes to the dashboard's look or the whole page. Hub only. See [Customize the dashboard](customize.md). |

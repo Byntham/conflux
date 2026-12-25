@@ -1535,7 +1535,7 @@ async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
     let routes_once_approved = || Config::load(&paths).unwrap().route_once_approved;
     assert!(conflux("off").await.contains("this machine's own logins"));
     assert!(!routes_once_approved());
-    assert!(conflux("on").await.contains("has not approved this machine"));
+    assert!(conflux("on").await.contains("until the hub's owner approves it"));
     assert!(routes_once_approved());
     assert!(setup::load_joined(&paths.config_dir).unwrap().is_none());
     for _ in 0..2 {

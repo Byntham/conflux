@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use common::Harness;
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
-use conflux::setup;
+use conflux::setup::{self, ClientPaths};
 use http::StatusCode;
 use serde_json::json;
 
@@ -113,9 +113,28 @@ async fn off_and_on_say_when_a_machine_has_not_joined() {
     let paths = configure(&dir, Role::Node, 1);
     let (ok, said) = run(&dir, &["off"], &[]).await;
     assert!(ok && said.contains("has not joined a hub"), "{said}");
+    std::fs::create_dir_all(paths.accounts_dir()).unwrap();
+    std::fs::write(paths.accounts_dir().join("claude-a.json"), "{}").unwrap();
     let (ok, said) = run(&dir, &["on"], &[]).await;
     assert!(!ok && said.contains("has not joined a hub"), "{said}");
     assert!(setup::load_joined(&paths.config_dir).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn on_waits_for_a_new_approval_while_the_daemon_is_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = configure(&dir, Role::Node, 1);
+    let clients = ClientPaths::under(dir.path());
+    setup::set_providers(&clients, &paths.config_dir, 1, [Provider::Claude].into()).unwrap();
+    Config {
+        route_once_approved: true,
+        ..Config::load(&paths).unwrap()
+    }
+    .save(&paths)
+    .unwrap();
+    let (ok, said) = run(&dir, &["on"], &[]).await;
+    assert!(ok && said.contains("until the hub's owner approves it"), "{said}");
+    assert!(!setup::routing(&paths.config_dir));
 }
 
 #[tokio::test]

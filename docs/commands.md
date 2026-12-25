@@ -40,7 +40,7 @@ STATUS is `ok`, or one or more of these:
 - `auto-reset on`. See [`conflux auto-reset`](#conflux-auto-reset-account-onoff).
 - `keep-rolling on`. See [`conflux keep-rolling`](#conflux-keep-rolling-account-onoff).
 
-A Codex account also shows how many banked resets it has, such as `auto-reset on, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
+A Codex account with banked resets also shows how many, such as `auto-reset on, 1 reset banked`. See [`conflux reset`](#conflux-reset-account).
 
 On a machine that is waiting to be linked, `status` says so and tells you how to link it.
 
