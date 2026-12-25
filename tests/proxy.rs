@@ -2566,7 +2566,7 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     let receipt = journal.join("receipt-2");
     let saved = std::fs::read(&account_file).unwrap();
     h.fake.refresh_replies.lock().unwrap().push_back(Reply::Delayed(
-        Duration::from_millis(500),
+        Duration::from_secs(1),
         Box::new(Reply::Json(
             200,
             vec![],
@@ -2614,11 +2614,31 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
         "a restart before the save never sends the old token again"
     );
     h.app.refresher.close_gate().await;
-    assert!(receipt.exists(), "the claim stays until the next refresh succeeds");
+    assert!(
+        receipt.exists() && journal.join("claim-2").exists(),
+        "the claim stays until the next refresh succeeds"
+    );
     let reloaded = conflux::accounts::Store::load(&accounts).unwrap();
     let e = reloaded.get(&id).unwrap();
     assert_eq!(e.credentials().grant.refresh_token, "rt-new");
     assert_eq!(e.refresh_state(), RefreshState::Normal);
+
+    let e = h.app.store.get(&id).unwrap();
+    let mut newer = e.credentials();
+    newer.generation = 3;
+    e.apply_unsaved(newer);
+    h.app.refresher.open_gate().await;
+    let scheduler = tokio::spawn(h.app.refresher.clone().run_scheduler());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while e.is_unsaved() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    scheduler.abort();
+    let reloaded = conflux::accounts::Store::load(&accounts).unwrap();
+    assert_eq!(reloaded.get(&id).unwrap().credentials().generation, 3);
 }
 
 #[tokio::test]

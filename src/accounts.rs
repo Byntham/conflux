@@ -421,7 +421,9 @@ fn recover(e: &AccountEntry) -> Result<()> {
         Some(Receipt::Ok { credentials }) => {
             tracing::info!(account = %e.id, generation = n, "recovering a finished refresh from its receipt");
             e.apply_ok(*credentials)?;
-            return recover(e);
+            if e.credentials().generation == n {
+                return recover(e);
+            }
         }
         Some(Receipt::Retry { next_at, retries }) => {
             e.set_refresh_state(RefreshState::RetryAt { at: next_at, retries });
