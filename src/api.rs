@@ -21,6 +21,7 @@ use crate::usage::{ResetOutcome, Snapshot};
 use crate::{dashboard, setup, update};
 
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
+const FAILED_POLL_PAUSE: Duration = Duration::from_secs(5);
 
 pub enum PendingLogin {
     Claude {
@@ -421,17 +422,24 @@ fn start_device_login(app: &Arc<App>, flow: DeviceFlow, code: DeviceCode) -> Jso
 async fn poll_device_login(app: Arc<App>, flow: DeviceFlow, code: DeviceCode, status: Arc<Mutex<LoginStatus>>) {
     let mut interval_secs = code.interval_secs;
     let deadline = Instant::now() + LOGIN_TTL;
+    let mut failed_poll = None;
     let outcome = loop {
         if Instant::now() > deadline {
-            break Err(anyhow::anyhow!("timed out waiting for the device code to be entered"));
+            let timed_out = "timed out waiting for the device code to be entered";
+            break Err(match failed_poll {
+                Some(e) => anyhow::Error::context(e, timed_out),
+                None => anyhow::anyhow!(timed_out),
+            });
         }
+        failed_poll = None;
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;
         match flow.poll(&app, &code).await {
             Ok(DeviceToken::Pending) => continue,
             Ok(DeviceToken::SlowDown) => interval_secs += 5,
             Ok(DeviceToken::Retry(e)) => {
                 tracing::warn!("device login poll failed, trying again: {e:#}");
-                interval_secs += 5;
+                failed_poll = Some(e);
+                tokio::time::sleep(FAILED_POLL_PAUSE).await;
             }
             Ok(DeviceToken::Done(approval)) => break flow.log_in(&app, &approval).await,
             Err(e) => break Err(e),

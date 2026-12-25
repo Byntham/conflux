@@ -2778,7 +2778,8 @@ async fn device_logins_survive_failed_polls() {
     let muse = Harness::new().await;
     let code = json!({"device_code": "dc", "user_code": "WXYZ-1234", "verification_uri": "https://auth.example/device", "interval": 1});
     muse.reply("", Reply::Json(200, vec![], code.to_string()));
-    muse.reply("", Reply::Json(503, vec![], "busy".into()));
+    let unreadable = Reply::Raw(vec![("content-encoding", "gzip".into())], b"{}".to_vec());
+    muse.reply("", unreadable);
     let approval = json!({"access_token": "dca-oauth"});
     muse.reply("", Reply::Json(200, vec![], approval.to_string()));
     let key = json!({"api_key": "LLM|1|k", "user_email": "m@example.com"});

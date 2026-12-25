@@ -2606,8 +2606,8 @@ async function loginDevice(provider, email) {
     $("device-code").textContent = start.status.user_code;
     clearInterval(loginTimer);
     loginTimer = setInterval(async () => {
-      const s = await api("GET", `/conflux/api/login/${start.login_id}`).catch((e) => e.status < 500 ? { state: "failed", error: e.message } : { state: "pending" });
-      if (s.state === "pending") return;
+      const s = await api("GET", `/conflux/api/login/${start.login_id}`).catch((e) => e.status < 500 ? { state: "failed", error: e.message } : {});
+      if (s.state !== "done" && s.state !== "failed") return;
       clearInterval(loginTimer);
       if (s.state === "done") return loginDone(s.email || s.account);
       openModal(`<h2>Login failed</h2><p>${masked(s.error)}</p><div class="modal-actions"><button class="btn primary" data-close>Close</button></div>`);
