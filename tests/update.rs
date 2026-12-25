@@ -570,3 +570,36 @@ async fn a_waiting_machine_updates_itself_and_keeps_waiting() {
     let now: Value = reqwest::get(&status).await.unwrap().json().await.unwrap();
     assert_eq!(now["role"], "waiting");
 }
+
+#[tokio::test]
+async fn a_second_hub_cannot_share_the_data_directory_until_the_first_is_killed() {
+    let h = Harness::new().await;
+    let start_on = |port: u16| {
+        Config {
+            port,
+            ..Config::default()
+        }
+        .save(&Paths::under(h.dir.path()))
+        .unwrap();
+        start("worker", &h.dir, &h.app.ep.anthropic_api, "")
+    };
+    let status = |port: u16| format!("http://127.0.0.1:{port}/conflux/api/status");
+    let first_port = free_port();
+    let mut first = start_on(first_port);
+    let first_pid = eventually("the first hub to start", async || pid_at(&status(first_port)).await).await;
+    assert_eq!(first_pid, first.child.id());
+
+    let second_port = free_port();
+    let mut second = start_on(second_port);
+    let refused = eventually("the second hub to exit", async || second.child.try_wait().unwrap()).await;
+    assert!(!refused.success());
+    assert!(first.child.try_wait().unwrap().is_none());
+
+    drop(first);
+    let next = start_on(second_port);
+    let next_pid = eventually("a hub to start after the first was killed", async || {
+        pid_at(&status(second_port)).await
+    })
+    .await;
+    assert_eq!(next_pid, next.child.id());
+}

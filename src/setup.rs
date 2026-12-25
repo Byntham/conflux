@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -127,14 +126,8 @@ fn save_joined(config_dir: &Path, joined: &Joined) -> Result<()> {
 }
 
 fn one_change_at_a_time<T>(config_dir: &Path, change: impl FnOnce() -> Result<T>) -> Result<T> {
-    fsutil::ensure_private_dir(config_dir)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_path(config_dir))
-        .context("open the routing lock")?;
-    lock.lock_exclusive().context("wait for the routing lock")?;
+    let lock = fsutil::open_lock_file(&lock_path(config_dir))?;
+    lock.lock().context("wait for the routing lock")?;
     change()
 }
 
