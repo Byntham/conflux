@@ -129,7 +129,7 @@ impl App {
         ));
         usage.set_paused(moving);
         let router = Router::new(store.clone(), usage.clone());
-        let prices = Arc::new(Prices::new(ep.prices.clone(), Some(paths.prices_file())));
+        let prices = Arc::new(Prices::new(ep.prices.clone(), paths.prices_file()));
         let updater = Updater::new(&ep.releases);
         let hostname = std::env::var("CONFLUX_HOSTNAME").ok();
         Ok(Arc::new(Self {

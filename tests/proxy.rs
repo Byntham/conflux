@@ -2120,7 +2120,7 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     let mut aged = (*h.app.prices.table()).clone();
     aged.fetched_at = Some(chrono::Utc::now() - chrono::Duration::days(4));
     std::fs::write(&aged_file, serde_json::to_vec(&aged).unwrap()).unwrap();
-    let old_prices = conflux::pricing::Prices::new(h.app.ep.prices.clone(), Some(aged_file));
+    let old_prices = conflux::pricing::Prices::new(h.app.ep.prices.clone(), aged_file);
     old_prices.refresh(&reqwest::Client::new()).await.unwrap();
     assert_eq!(
         old_prices.table().models.len(),

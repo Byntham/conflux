@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -142,8 +142,8 @@ impl Ledger {
             Ok(_) => {}
         }
         let mut rows = Vec::new();
-        let mut day = since.date_naive();
-        while day <= until.date_naive() {
+        let last = until.date_naive();
+        for day in since.date_naive().iter_days().take_while(|day| *day <= last) {
             match std::fs::File::open(day_file(&self.dir, day)) {
                 Ok(file) => {
                     for line in BufReader::new(file).split(b'\n') {
@@ -157,10 +157,6 @@ impl Ledger {
                 }
                 Err(e) if missing(&e) => {}
                 Err(e) => return Err(e),
-            }
-            day = day.succ_opt().unwrap_or(day);
-            if day == NaiveDate::MAX {
-                break;
             }
         }
         Ok(rows)
@@ -246,15 +242,16 @@ fn grouped<K: Ord>(groups: BTreeMap<K, Group>, mut fields: impl FnMut(&K) -> Val
     out.into_iter().map(|(_, _, v)| v).collect()
 }
 
-pub struct Filter<'a> {
-    pub machine: Option<&'a str>,
-    pub provider: Option<Provider>,
-    pub starts: &'a [DateTime<Utc>],
-}
-
-pub fn summarize(rows: &[Row], prices: &Table, filter: &Filter, email: impl Fn(&str) -> Option<String>) -> Value {
-    let mut machines = HashSet::new();
-    let mut providers = HashSet::new();
+fn summarize(
+    rows: &[Row],
+    prices: &Table,
+    machine: Option<&str>,
+    provider: Option<Provider>,
+    starts: &[DateTime<Utc>],
+    emails: &HashMap<String, Option<String>>,
+) -> Value {
+    let mut machines = BTreeSet::new();
+    let mut providers = BTreeSet::new();
     let mut total = Group::default();
     let mut by_provider: BTreeMap<Provider, Group> = BTreeMap::new();
     let mut by_model: BTreeMap<(Provider, &str), Group> = BTreeMap::new();
@@ -262,7 +259,7 @@ pub fn summarize(rows: &[Row], prices: &Table, filter: &Filter, email: impl Fn(&
     let mut by_machine: BTreeMap<&str, Group> = BTreeMap::new();
     let mut buckets: BTreeMap<(usize, Provider), (u64, f64, u64)> = BTreeMap::new();
     let mut rates: HashMap<(Provider, &str), Option<&ModelRate>> = HashMap::new();
-    let mut unpriced_models = HashSet::new();
+    let mut unpriced_models = BTreeSet::new();
     let mut recorded_emails: HashMap<&str, &str> = HashMap::new();
     for row in rows {
         if let Some(e) = &row.email {
@@ -270,7 +267,7 @@ pub fn summarize(rows: &[Row], prices: &Table, filter: &Filter, email: impl Fn(&
         }
         machines.insert(row.machine.as_str());
         providers.insert(row.provider);
-        if filter.machine.is_some_and(|m| m != row.machine) || filter.provider.is_some_and(|p| p != row.provider) {
+        if machine.is_some_and(|m| m != row.machine) || provider.is_some_and(|p| p != row.provider) {
             continue;
         }
         let model = row.model.as_deref().unwrap_or("unknown");
@@ -301,7 +298,7 @@ pub fn summarize(rows: &[Row], prices: &Table, filter: &Filter, email: impl Fn(&
             .entry(row.machine.as_str())
             .or_default()
             .add(row, session, cost);
-        if let Some(i) = filter.starts.partition_point(|s| *s <= row.at).checked_sub(1) {
+        if let Some(i) = starts.partition_point(|s| *s <= row.at).checked_sub(1) {
             let bucket = buckets.entry((i, row.provider)).or_default();
             bucket.0 += tokens(&row.usage);
             match cost {
@@ -310,12 +307,6 @@ pub fn summarize(rows: &[Row], prices: &Table, filter: &Filter, email: impl Fn(&
             }
         }
     }
-    let mut machines: Vec<&str> = machines.into_iter().collect();
-    machines.sort_unstable();
-    let mut providers: Vec<Provider> = providers.into_iter().collect();
-    providers.sort();
-    let mut unpriced_models: Vec<&str> = unpriced_models.into_iter().collect();
-    unpriced_models.sort();
     json!({
         "machines": machines,
         "providers": providers,
@@ -323,7 +314,7 @@ pub fn summarize(rows: &[Row], prices: &Table, filter: &Filter, email: impl Fn(&
         "total": total.view(),
         "by_provider": grouped(by_provider, |p| json!({ "provider": p })),
         "by_model": grouped(by_model, |(p, m)| json!({ "provider": p, "model": m })),
-        "by_account": grouped(by_account, |(p, a)| json!({ "provider": p, "account": a, "email": email(a).or_else(|| recorded_emails.get(a).map(|e| e.to_string())) })),
+        "by_account": grouped(by_account, |(p, a)| json!({ "provider": p, "account": a, "email": emails.get(*a).cloned().flatten().or_else(|| recorded_emails.get(a).map(|e| e.to_string())) })),
         "by_machine": grouped(by_machine, |m| json!({ "machine": m })),
         "buckets": buckets
             .into_iter()
@@ -386,14 +377,14 @@ pub async fn usage(State(app): State<Arc<App>>, Query(q): Query<UsageQuery>) -> 
     let machine = q.machine.filter(|m| !m.is_empty());
     let summary = tokio::task::spawn_blocking(move || {
         let rows = ledger.read(since, now)?;
-        let filter = Filter {
-            machine: machine.as_deref(),
+        Ok::<_, std::io::Error>(summarize(
+            &rows,
+            &prices,
+            machine.as_deref(),
             provider,
-            starts: &starts,
-        };
-        Ok::<_, std::io::Error>(summarize(&rows, &prices, &filter, |id| {
-            emails.get(id).cloned().flatten()
-        }))
+            &starts,
+            &emails,
+        ))
     })
     .await;
     match summary {

@@ -69,12 +69,6 @@ struct BillingBlock {
     at: DateTime<Utc>,
 }
 
-impl BillingBlock {
-    fn cleared_by(&self, snap: &Snapshot, now: DateTime<Utc>) -> bool {
-        has_room_since(snap, self.at, now)
-    }
-}
-
 fn has_room_since(snap: &Snapshot, since: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     snap.updated_at.is_some_and(|t| t > since)
         && snap.is_fresh(now)
@@ -158,7 +152,7 @@ impl Router {
             any_configured = true;
             let snap = self.usage.get(&e.id);
             if let Some(block) = st.billing_blocked.get(&e.id) {
-                if !block.cleared_by(&snap, now) {
+                if !has_room_since(&snap, block.at, now) {
                     continue;
                 }
                 st.billing_blocked.remove(&e.id);
@@ -226,25 +220,14 @@ impl Router {
             .and_then(find)
             .or_else(|| pinned.and_then(|(a, _)| find(a)))
             .unwrap_or_else(|| {
-                let far = DateTime::<Utc>::MAX_UTC;
-                let mut ranked: Vec<_> = eligible
-                    .iter()
-                    .map(|e| {
-                        let s = self.usage.get(&e.id);
-                        let fresh = s.is_fresh(now);
-                        let reset = if fresh {
-                            s.longest()
-                                .and_then(|w| w.resets_at)
-                                .filter(|r| *r > now)
-                                .unwrap_or(far)
-                        } else {
-                            far
-                        };
-                        (!fresh, reset, e.id.clone(), e.clone())
-                    })
-                    .collect();
-                ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-                ranked.remove(0).3
+                let rank = |e: &&Arc<AccountEntry>| {
+                    let s = self.usage.get(&e.id);
+                    let fresh = s.is_fresh(now);
+                    let reset = s.longest().and_then(|w| w.resets_at).filter(|r| fresh && *r > now);
+                    (!fresh, reset.unwrap_or(DateTime::<Utc>::MAX_UTC), e.id.clone())
+                };
+                let first = eligible.iter().min_by_key(rank);
+                first.expect("an account is eligible").clone()
             });
 
         if let Some(k) = pin_key {
@@ -351,7 +334,7 @@ impl Router {
         let now = Utc::now();
         let st = self.state.lock().unwrap();
         let block = st.billing_blocked.get(account)?;
-        (!block.cleared_by(&snap, now)).then(|| block.reason.clone())
+        (!has_room_since(&snap, block.at, now)).then(|| block.reason.clone())
     }
 }
 
@@ -405,13 +388,9 @@ mod tests {
                     model_scope: None,
                 },
             ],
-            overage_in_use: false,
-            reset_credits: 0,
-            reset_expiries: vec![],
-            credits: None,
-            extra_usage: None,
             updated_at: Some(now),
             polled_at: Some(now),
+            ..Snapshot::default()
         }
     }
 
@@ -591,44 +570,29 @@ mod tests {
     }
 
     #[test]
-    fn overage_only_when_allowed_and_nothing_else() {
-        let (_d, store, usage, router) = setup(&[("a", Provider::Claude), ("b", Provider::Claude)]);
-        let a = id(Provider::Claude, "a");
-        let b = id(Provider::Claude, "b");
-        let mut s = snap(10, 10.0, 10.0);
-        s.overage_in_use = true;
-        usage.set(&a, s);
-        usage.set(&b, snap(100, 10.0, 10.0));
-        let req = route(Provider::Claude);
-        assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b);
-        let tried: HashSet<_> = [b.clone()].into();
-        assert!(router.pick(&req, &tried).is_err());
-        store
-            .get(&a)
-            .unwrap()
-            .update_settings(|s| s.allow_overage = true)
-            .unwrap();
-        assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b);
-        assert_eq!(router.pick(&req, &tried).unwrap().id, a);
-    }
-
-    #[test]
-    fn allowed_overage_covers_an_exhausted_account_as_a_last_resort() {
-        let (_d, store, usage, router) = setup(&[("a", Provider::Claude), ("b", Provider::Claude)]);
-        let a = id(Provider::Claude, "a");
-        let b = id(Provider::Claude, "b");
-        usage.set(&a, snap(10, 100.0, 50.0));
-        usage.set(&b, snap(100, 10.0, 10.0));
-        let req = route(Provider::Claude);
-        let without_b: HashSet<_> = [b.clone()].into();
-        assert!(router.pick(&req, &without_b).is_err());
-        store
-            .get(&a)
-            .unwrap()
-            .update_settings(|s| s.allow_overage = true)
-            .unwrap();
-        assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b);
-        assert_eq!(router.pick(&req, &without_b).unwrap().id, a);
+    fn allowed_overage_is_a_last_resort() {
+        let in_overage = Snapshot {
+            overage_in_use: true,
+            ..snap(10, 10.0, 10.0)
+        };
+        for (case, past_limit) in [("in overage", in_overage), ("exhausted", snap(10, 100.0, 50.0))] {
+            let (_d, store, usage, router) = setup(&[("a", Provider::Claude), ("b", Provider::Claude)]);
+            let a = id(Provider::Claude, "a");
+            let b = id(Provider::Claude, "b");
+            usage.set(&a, past_limit);
+            usage.set(&b, snap(100, 10.0, 10.0));
+            let req = route(Provider::Claude);
+            let without_b: HashSet<_> = [b.clone()].into();
+            assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b, "{case}");
+            assert!(router.pick(&req, &without_b).is_err(), "{case}");
+            store
+                .get(&a)
+                .unwrap()
+                .update_settings(|s| s.allow_overage = true)
+                .unwrap();
+            assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b, "{case}");
+            assert_eq!(router.pick(&req, &without_b).unwrap().id, a, "{case}");
+        }
     }
 
     #[test]
@@ -673,14 +637,17 @@ mod tests {
                 serde_json::json!({"kind": "weekly_scoped", "percent": percent,
                     "scope": {"model": {"display_name": name}}})
             };
-            crate::usage::parse_claude_usage(
-                &serde_json::json!({
-                    "five_hour": {"utilization": 10.0},
-                    "seven_day": {"utilization": 10.0},
-                    "limits": [scoped("Opus", 0.0), scoped("Fable", fable_pct)],
-                }),
-                Utc::now(),
-            )
+            let now = Utc::now();
+            let body = serde_json::json!({
+                "five_hour": {"utilization": 10.0},
+                "seven_day": {"utilization": 10.0},
+                "limits": [scoped("Opus", 0.0), scoped("Fable", fable_pct)],
+            });
+            Snapshot {
+                updated_at: Some(now),
+                polled_at: Some(now),
+                ..crate::usage::parse_claude_usage(&body, now)
+            }
         };
         let mut polled_before_the_cap = with_models(0.0);
         polled_before_the_cap.polled_at = Some(Utc::now() - chrono::Duration::hours(1));

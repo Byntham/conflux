@@ -50,18 +50,12 @@ impl Refresher {
         }
     }
 
-    pub fn store(&self) -> &Arc<Store> {
-        &self.store
-    }
-
-    #[allow(dead_code)]
     pub async fn close_gate(&self) {
         let mut gate = self.gate.write().await;
         self.save_unsaved().await;
         *gate = false;
     }
 
-    #[allow(dead_code)]
     pub async fn open_gate(&self) {
         *self.gate.write().await = true;
     }

@@ -227,23 +227,12 @@ impl AccountEntry {
     }
 
     pub fn needs_login(&self) -> Option<String> {
-        match self.refresh_state() {
-            RefreshState::Rejected(r) => Some(format!("refresh rejected: {r}")),
-            RefreshState::Unknown => {
-                if self.credentials().grant.expires_at <= Utc::now() {
-                    Some("access token expired after a refresh with an unknown outcome".into())
-                } else {
-                    None
-                }
-            }
-            _ => {
-                if self.credentials().grant.expires_at <= Utc::now() {
-                    Some("access token expired".into())
-                } else {
-                    None
-                }
-            }
-        }
+        let expired = match self.refresh_state() {
+            RefreshState::Rejected(r) => return Some(format!("refresh rejected: {r}")),
+            RefreshState::Unknown => "access token expired after a refresh with an unknown outcome",
+            _ => "access token expired",
+        };
+        (self.credentials().grant.expires_at <= Utc::now()).then(|| expired.into())
     }
 
     fn creds_path(&self) -> PathBuf {
@@ -495,71 +484,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn recovery_bare_claim_is_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let c1 = sample_creds(Provider::Codex, "acct", 3);
-        write_account(dir.path(), &c1);
-        Journal::new(dir.path(), &c1.id).write_claim(4).unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert_eq!(store.get(&c1.id).unwrap().refresh_state(), RefreshState::Unknown);
-    }
-
-    #[test]
-    fn recovery_unknown_receipt_is_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let c1 = sample_creds(Provider::Claude, "u2", 1);
-        write_account(dir.path(), &c1);
-        let j = Journal::new(dir.path(), &c1.id);
-        j.write_claim(2).unwrap();
-        j.write_receipt(2, &Receipt::Unknown).unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert_eq!(store.get(&c1.id).unwrap().refresh_state(), RefreshState::Unknown);
-    }
-
-    #[test]
-    fn recovery_ignores_stale_generations() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = sample_creds(Provider::Claude, "u3", 5);
-        write_account(dir.path(), &c);
-        let j = Journal::new(dir.path(), &c.id);
-        j.write_claim(5).unwrap();
-        j.write_receipt(5, &Receipt::Rejected { reason: "old".into() }).unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert_eq!(store.get(&c.id).unwrap().refresh_state(), RefreshState::Normal);
-    }
-
-    #[test]
-    fn recovery_retry_and_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = sample_creds(Provider::Claude, "ra", 1);
-        let b = sample_creds(Provider::Claude, "rb", 1);
-        write_account(dir.path(), &a);
-        write_account(dir.path(), &b);
-        let ja = Journal::new(dir.path(), &a.id);
-        ja.write_claim(2).unwrap();
+    fn recovery_restores_what_the_journal_recorded() {
         let at = Utc::now();
-        ja.write_receipt(
-            2,
-            &Receipt::Retry {
-                next_at: at,
-                retries: 1,
-            },
-        )
-        .unwrap();
-        let jb = Journal::new(dir.path(), &b.id);
-        jb.write_claim(2).unwrap();
-        jb.write_receipt(
-            2,
-            &Receipt::Rejected {
+        let rejected = || {
+            Some(Receipt::Rejected {
                 reason: "invalid_grant".into(),
-            },
-        )
-        .unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert!(matches!(
-            store.get(&a.id).unwrap().refresh_state(),
-            RefreshState::RetryAt { retries: 1, .. }
-        ));
-        assert!(store.get(&b.id).unwrap().needs_login().is_some());
+            })
+        };
+        let retry = Some(Receipt::Retry {
+            next_at: at,
+            retries: 1,
+        });
+        for (case, generation, receipt, expected) in [
+            ("a bare claim", 2, None, RefreshState::Unknown),
+            ("an unknown receipt", 2, Some(Receipt::Unknown), RefreshState::Unknown),
+            ("a stale generation", 1, rejected(), RefreshState::Normal),
+            ("a retry", 2, retry, RefreshState::RetryAt { at, retries: 1 }),
+            (
+                "a rejection",
+                2,
+                rejected(),
+                RefreshState::Rejected("invalid_grant".into()),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let c = sample_creds(Provider::Claude, "u", 1);
+            write_account(dir.path(), &c);
+            let j = Journal::new(dir.path(), &c.id);
+            j.write_claim(generation).unwrap();
+            if let Some(receipt) = receipt {
+                j.write_receipt(generation, &receipt).unwrap();
+            }
+            let store = Store::load(dir.path()).unwrap();
+            assert_eq!(store.get(&c.id).unwrap().refresh_state(), expected, "{case}");
+        }
     }
 }
