@@ -3,13 +3,14 @@ use std::io::{BufReader, Read};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::body::{Body, HttpBody};
 use axum::extract::{Request, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use futures_util::{Stream, StreamExt};
-use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use futures_util::StreamExt;
+use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
@@ -275,16 +276,11 @@ fn route_fields<'de>(mut json: serde_json::Deserializer<impl serde_json::de::Rea
 }
 
 pub fn route_request(provider: Provider, h: &HeaderMap, body: &[u8]) -> RouteRequest {
-    let raw = || route_fields(serde_json::Deserializer::from_slice(body));
     let json = match requests::decompressor(header_str(h, "content-encoding"), body) {
-        Some(reader) => {
-            let mut decoded = BufReader::new(reader.take(MAX_REQUEST_BODY as u64));
-            match std::io::BufRead::fill_buf(&mut decoded) {
-                Ok(bytes) if !bytes.is_empty() => route_fields(serde_json::Deserializer::from_reader(decoded)),
-                _ => raw(),
-            }
-        }
-        None => raw(),
+        Some(reader) => route_fields(serde_json::Deserializer::from_reader(BufReader::new(
+            reader.take(MAX_REQUEST_BODY as u64),
+        ))),
+        None => route_fields(serde_json::Deserializer::from_slice(body)),
     }
     .unwrap_or(Value::Null);
     RouteRequest {
@@ -310,6 +306,15 @@ pub enum Rejection {
         scope: String,
         until: DateTime<Utc>,
     },
+}
+
+impl Rejection {
+    pub(crate) fn cool(self, app: &App, account: &str) {
+        match self {
+            Rejection::Quota { scope, until, reason } => app.router.cool(account, &scope, until, &reason),
+            Rejection::Short { scope, until } => app.router.cool(account, &scope, until, router::SHORT_THROTTLE),
+        }
+    }
 }
 
 fn retry_after(h: &HeaderMap, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
@@ -432,22 +437,12 @@ pub fn classify_responses_429(
     }
 }
 
-fn json_response(status: StatusCode, body: Value, extra: Option<(HeaderName, String)>) -> Response {
-    let mut r = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some((k, v)) = extra {
-        r = r.header(k, v);
-    }
-    r.body(Body::from(body.to_string())).expect("valid response")
-}
-
 pub fn provider_error(provider: Provider, status: StatusCode, kind: &str, message: &str) -> Response {
     let body = match provider {
         Provider::Claude => json!({"type": "error", "error": {"type": kind, "message": message}}),
         Provider::Codex | Provider::Grok | Provider::Muse => json!({"error": {"type": kind, "message": message}}),
     };
-    json_response(status, body, None)
+    (status, Json(body)).into_response()
 }
 
 pub fn whole_second_after(t: DateTime<Utc>) -> DateTime<Utc> {
@@ -495,11 +490,11 @@ fn no_account_response(provider: Provider, why: NoAccount) -> Response {
                     "resets_at": reset.map(|(t, _)| t.timestamp()),
                 }}),
             };
-            json_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                body,
-                secs.map(|s| (header::RETRY_AFTER, s.to_string())),
-            )
+            let mut r = (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response();
+            if let Some(secs) = secs {
+                r.headers_mut().insert(header::RETRY_AFTER, secs.into());
+            }
+            r
         }
     }
 }
@@ -551,29 +546,6 @@ async fn read_request_body(body: Body, limit: usize) -> Result<Option<Bytes>, ax
     Ok(Some(Bytes::from(out)))
 }
 
-struct Attempt<'a> {
-    app: &'a App,
-    provider: Provider,
-    method: &'a http::Method,
-    url: String,
-    headers: &'a HeaderMap,
-    body: &'a Bytes,
-}
-
-impl Attempt<'_> {
-    async fn send(&self, account: &AccountEntry) -> Result<reqwest::Response, reqwest::Error> {
-        let mut h = forward_request_headers(self.headers);
-        apply_account_auth(self.provider, account, &mut h);
-        self.app
-            .proxy_http
-            .request(self.method.clone(), &self.url)
-            .headers(h)
-            .body(self.body.clone())
-            .send()
-            .await
-    }
-}
-
 pub fn machine_name(app: &App, h: &HeaderMap) -> String {
     header_str(h, crate::node::NODE_HEADER)
         .map(str::to_string)
@@ -582,10 +554,10 @@ pub fn machine_name(app: &App, h: &HeaderMap) -> String {
 
 pub fn log_attempt(
     app: &App,
-    provider: Provider,
     account: &AccountEntry,
     route: &RouteRequest,
     machine: &str,
+    transport: &'static str,
     status: u16,
     started: Instant,
 ) -> RequestRecord {
@@ -593,12 +565,12 @@ pub fn log_attempt(
         id: 0,
         at: Utc::now(),
         machine: machine.to_string(),
-        provider,
+        provider: route.provider,
         account: account.id.clone(),
         email: account.credentials().email,
         model: route.model.clone(),
         session: route.session.clone(),
-        transport: "http".into(),
+        transport: transport.into(),
         status,
         latency_ms: started.elapsed().as_millis() as u64,
         usage: TokenUsage::default(),
@@ -614,7 +586,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let target =
         provider_for(&path, &ua).and_then(|p| upstream_url(&app, p, &path, parts.uri.query()).map(|url| (p, url)));
     let Some((provider, url)) = target else {
-        return json_response(StatusCode::NOT_FOUND, json!({"error": "not found"}), None);
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
     };
     if header_str(&parts.headers, "upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket")) {
         if provider != Provider::Codex {
@@ -661,16 +633,18 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let started = Instant::now();
     let logged = inference && parts.method == http::Method::POST && !path.ends_with("/count_tokens");
     let log = |account: &AccountEntry, status: u16| {
-        logged.then(|| log_attempt(&app, provider, account, &route, &machine, status, started))
+        logged.then(|| log_attempt(&app, account, &route, &machine, "http", status, started))
     };
-    let attempt = Attempt {
-        app: &app,
-        provider,
-        method: &parts.method,
-        url,
-        headers: &parts.headers,
-        body: &body,
+    let send = |account: &AccountEntry| {
+        let mut h = forward_request_headers(&parts.headers);
+        apply_account_auth(provider, account, &mut h);
+        app.proxy_http
+            .request(parts.method.clone(), &url)
+            .headers(h)
+            .body(body.clone())
+            .send()
     };
+    let bad_gateway = |message| provider_error(provider, StatusCode::BAD_GATEWAY, "api_error", message);
 
     let mut tried = HashSet::new();
     let mut last_rejection: Option<Response> = None;
@@ -690,41 +664,26 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         tried.insert(account.id.clone());
         let sent_generation = account.credentials().generation;
 
-        let mut resp = match attempt.send(&account).await {
+        let mut resp = match send(&account).await {
             Ok(r) => r,
             Err(e) if e.is_connect() => {
                 tracing::warn!(account = %account.id, "upstream connect failed: {e}");
-                last_rejection = Some(provider_error(
-                    provider,
-                    StatusCode::BAD_GATEWAY,
-                    "api_error",
-                    "conflux: could not reach the upstream",
-                ));
+                last_rejection = Some(bad_gateway("conflux: could not reach the upstream"));
                 continue;
             }
             Err(e) => {
                 tracing::warn!(account = %account.id, "upstream request failed after send: {e}");
-                return provider_error(
-                    provider,
-                    StatusCode::BAD_GATEWAY,
-                    "api_error",
-                    "conflux: upstream request failed",
-                );
+                return bad_gateway("conflux: upstream request failed");
             }
         };
 
         if resp.status() == StatusCode::UNAUTHORIZED {
             match app.refresher.refresh_rejected(&account, sent_generation).await {
-                RefreshResult::Refreshed => match attempt.send(&account).await {
+                RefreshResult::Refreshed => match send(&account).await {
                     Ok(r) => resp = r,
                     Err(e) => {
                         tracing::warn!(account = %account.id, "retry after refresh failed: {e}");
-                        return provider_error(
-                            provider,
-                            StatusCode::BAD_GATEWAY,
-                            "api_error",
-                            "conflux: upstream request failed",
-                        );
+                        return bad_gateway("conflux: upstream request failed");
                     }
                 },
                 other => {
@@ -752,16 +711,11 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             let headers = resp.headers().clone();
             let bytes = read_limited(resp, MAX_REJECTION_BODY).await;
             let now = Utc::now();
-            let rejection = match provider {
+            match provider {
                 Provider::Claude => classify_claude_429(&headers, route.model.as_deref(), now),
                 _ => classify_responses_429(provider, &headers, &bytes, route.model.as_deref(), now),
-            };
-            match &rejection {
-                Rejection::Quota { scope, until, reason } => app.router.cool(&account.id, scope, *until, reason),
-                Rejection::Short { scope, until } => {
-                    app.router.cool(&account.id, scope, *until, router::SHORT_THROTTLE)
-                }
             }
+            .cool(&app, &account.id);
             log(&account, 429);
             last_rejection = Some(buffered_response(StatusCode::TOO_MANY_REQUESTS, &headers, bytes));
             continue;
@@ -772,34 +726,28 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             header_str(resp.headers(), "content-encoding"),
             header_str(resp.headers(), "content-type"),
         );
-        let mut tap = ResponseTap::new(scanner, provider, record, app.requests.clone());
-        if matches!(provider, Provider::Codex | Provider::Muse) {
-            tap = tap.watching_quota(app.usage.clone(), account.id.clone());
-        }
+        let tap = ResponseTap::new(
+            scanner,
+            provider,
+            account.id.clone(),
+            record,
+            app.requests.clone(),
+            app.usage.clone(),
+        );
         return stream_response(resp, tap);
     }
 }
 
-fn stream_response(resp: reqwest::Response, mut tap: ResponseTap) -> Response {
+fn stream_response(resp: reqwest::Response, tap: ResponseTap) -> Response {
     let status = resp.status();
     let headers = forward_response_headers(resp.headers());
-    let stream = guarded_stream(resp.bytes_stream(), move |chunk| tap.feed(chunk));
-    let mut r = Response::builder().status(status);
-    if let Some(h) = r.headers_mut() {
-        *h = headers;
-    }
-    r.body(Body::from_stream(stream)).expect("valid response")
-}
-
-fn guarded_stream<S, F>(inner: S, mut on_chunk: F) -> impl Stream<Item = Result<Bytes, std::io::Error>>
-where
-    S: Stream<Item = Result<Bytes, reqwest::Error>> + Unpin + Send + 'static,
-    F: FnMut(&[u8]) + Send + 'static,
-{
-    futures_util::stream::unfold(Some(inner), |state| async move {
-        let mut inner = state?;
+    let stream = futures_util::stream::unfold(Some((resp.bytes_stream(), tap)), |state| async move {
+        let (mut inner, mut tap) = state?;
         match tokio::time::timeout(STREAM_IDLE_TIMEOUT, inner.next()).await {
-            Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(inner))),
+            Ok(Some(Ok(chunk))) => {
+                tap.feed(&chunk);
+                Some((Ok(chunk), Some((inner, tap))))
+            }
             Ok(Some(Err(e))) => Some((Err(std::io::Error::other(e)), None)),
             Ok(None) => None,
             Err(_) => Some((
@@ -807,18 +755,18 @@ where
                 None,
             )),
         }
-    })
-    .map(move |item| {
-        if let Ok(chunk) = &item {
-            on_chunk(chunk);
-        }
-        item
-    })
+    });
+    let mut r = Response::builder().status(status);
+    if let Some(h) = r.headers_mut() {
+        *h = headers;
+    }
+    r.body(Body::from_stream(stream)).expect("valid response")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http::HeaderName;
 
     fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
