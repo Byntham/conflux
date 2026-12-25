@@ -104,6 +104,7 @@ struct MenuView: View {
 
 extension MenuView {
     private var waitingDetail: String {
+        if let failure = model.hubSearchFailure { return "Couldn't look for your hub: \(failure)." }
         guard let hubs = model.hubs else { return "Looking for your hub on the tailnet…" }
         switch hubs.count {
         case 0: return "No hub found on your tailnet. On your hub's dashboard, open Machines and click Find machines."

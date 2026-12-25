@@ -53,8 +53,13 @@ struct Cooldown: Decodable {
 }
 
 struct Usage: Decodable {
+    struct ExtraUsage: Decodable {
+        let enabled: Bool
+    }
+
     let windows: [UsageWindow]
     let overageInUse: Bool
+    let extraUsage: ExtraUsage?
     let updatedAt: Date?
 }
 
@@ -151,7 +156,11 @@ struct Local {
         let text = (try? String(contentsOf: configDir.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
         for line in text.split(separator: "\n") {
             let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2, parts[0] == key { return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+            guard parts.count == 2, parts[0] == key else { continue }
+            if let quote = parts[1].first, "\"'".contains(quote) {
+                return String(parts[1].dropFirst().prefix { $0 != quote })
+            }
+            return parts[1].prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
         }
         return nil
     }

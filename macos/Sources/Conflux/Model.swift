@@ -55,7 +55,8 @@ extension Account {
 
     func quotaFull(now: Date) -> Bool {
         let fresh = usage.updatedAt.map { now.timeIntervalSince($0) < 30 * 60 } ?? false
-        if allowOverage || (!fresh && provider != "codex" && provider != "grok") { return false }
+        if !fresh && provider != "codex" && provider != "grok" { return false }
+        if allowOverage && (usage.overageInUse || usage.extraUsage?.enabled != false) { return false }
         return usage.overageInUse || usage.windows.contains { window in
             window.modelScope == nil && window.usedPct >= 100 && (window.resetsAt.map { $0 > now } ?? fresh)
         }
@@ -137,6 +138,7 @@ final class Model: ObservableObject {
     @Published private(set) var dashboard: Dashboard?
     @Published private(set) var waiting: LocalUpdates?
     @Published private(set) var hubs: [FoundHub]?
+    @Published private(set) var hubSearchFailure: String?
     @Published private(set) var node: NodeInfo?
     @Published private(set) var routing: Bool?
     @Published private(set) var busy: String?
@@ -188,7 +190,10 @@ final class Model: ObservableObject {
         var waitingNow: LocalUpdates?
         defer {
             waiting = waitingNow
-            if phase != .waiting { hubs = nil }
+            if phase != .waiting {
+                hubs = nil
+                hubSearchFailure = nil
+            }
         }
         relaunchIfReplaced()
         if !local.devCopy && !inApplications && !local.serviceInstalled {
@@ -232,10 +237,15 @@ final class Model: ObservableObject {
             }
             if menuOpen {
                 let found = await fetch(base.appendingPathComponent("conflux/api/hubs"))
-                if case let .answered(200, body) = found {
-                    hubs = (try? JSON.decoder.decode(FoundHubs.self, from: body))?.hubs ?? []
-                } else {
-                    hubs = []
+                hubs = nil
+                hubSearchFailure = "conflux gave no usable answer"
+                if case let .answered(status, body) = found {
+                    if status == 200, let answer = try? JSON.decoder.decode(FoundHubs.self, from: body) {
+                        hubs = answer.hubs
+                        hubSearchFailure = nil
+                    } else if let error = errorMessage(body) {
+                        hubSearchFailure = error
+                    }
                 }
             }
         case let .answered(status, body):
@@ -243,10 +253,13 @@ final class Model: ObservableObject {
             if let node, !node.hubLink.connected {
                 phase = .hubUnreachable
             } else {
-                let error = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
-                phase = .problem(withoutHubAddress(error ?? "conflux answered HTTP \(status)."))
+                phase = .problem(withoutHubAddress(errorMessage(body) ?? "conflux answered HTTP \(status)."))
             }
         }
+    }
+
+    private func errorMessage(_ body: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
     }
 
     private func withoutHubAddress(_ text: String) -> String {
@@ -385,7 +398,7 @@ final class Model: ObservableObject {
     }
 
     var updating: Bool {
-        machines.contains { $0.online && $0.isUpdating }
+        machines.contains { $0.online && $0.isUpdating && canUpdate($0) }
     }
 
     var inApplications: Bool {
@@ -396,7 +409,9 @@ final class Model: ObservableObject {
     }
 
     var updateFailure: String? {
-        guard let machine = machines.first(where: { $0.online && $0.update?.state == "failed" }) else {
+        guard let machine = machines.first(where: {
+            $0.online && $0.update?.state == "failed" && canUpdate($0)
+        }) else {
             return nil
         }
         return "\(machine.hostname): \(machine.update?.error ?? "update failed")"
