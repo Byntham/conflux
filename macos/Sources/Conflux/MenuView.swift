@@ -104,6 +104,7 @@ struct MenuView: View {
 
 extension MenuView {
     private var waitingDetail: String {
+        if let failure = model.hubSearchFailure { return "Couldn't look for your hub: \(failure)." }
         guard let hubs = model.hubs else { return "Looking for your hub on the tailnet…" }
         switch hubs.count {
         case 0: return "No hub found on your tailnet. On your hub's dashboard, open Machines and click Find machines."
@@ -301,12 +302,7 @@ struct PoolRow: View {
             StatePill(state: states.first { $0 != .ready } ?? .ready, now: now)
         } else {
             let ready = states.filter(\.canServe).count
-            let problem = states.contains(where: \.isProblem)
-            Pill(
-                text: "\(ready) of \(states.count) ready",
-                color: problem ? Palette.bad : Palette.warn,
-                tint: problem ? Palette.badFill : Palette.warnFill
-            )
+            Pill(text: "\(ready) of \(states.count) ready", bad: states.contains(where: \.isProblem))
         }
     }
 }
@@ -322,36 +318,27 @@ struct StatePill: View {
                 Circle().fill(Palette.ok).frame(width: 6, height: 6)
                 Text("Ready").font(.system(size: 11)).foregroundStyle(Palette.muted)
             }
-        default:
-            let (text, color, tint) = problem
-            Pill(text: text, color: color, tint: tint)
-        }
-    }
-
-    private var problem: (String, Color, Color) {
-        switch state {
-        case .needsLogin: return ("Needs login", Palette.bad, Palette.badFill)
-        case .billingBlocked: return ("Billing blocked", Palette.bad, Palette.badFill)
-        case let .cooling(until): return ("Cooling \(Countdown.text(until, now: now))", Palette.warn, Palette.warnFill)
-        case .quotaFull: return ("Out of quota", Palette.warn, Palette.warnFill)
-        case let .modelsCooling(n): return ("\(n) \(n == 1 ? "model" : "models") cooling", Palette.warn, Palette.warnFill)
-        case .ready, .disabled: return ("", .clear, .clear)
+        case .needsLogin: Pill(text: "Needs login", bad: true)
+        case .billingBlocked: Pill(text: "Billing blocked", bad: true)
+        case let .cooling(until): Pill(text: "Cooling \(Countdown.text(until, now: now))")
+        case .quotaFull: Pill(text: "Out of quota")
+        case let .modelsCooling(n): Pill(text: "\(n) \(n == 1 ? "model" : "models") cooling")
+        case .disabled: EmptyView()
         }
     }
 }
 
 struct Pill: View {
     let text: String
-    let color: Color
-    let tint: Color
+    var bad = false
 
     var body: some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(color)
+            .foregroundStyle(bad ? Palette.bad : Palette.warn)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(tint.opacity(0.2), in: Capsule())
+            .background((bad ? Palette.badFill : Palette.warnFill).opacity(0.2), in: Capsule())
             .background(Palette.pillBase, in: Capsule())
             .lineLimit(1)
             .fixedSize()
@@ -402,14 +389,9 @@ struct Meter: View {
     }
 
     private var name: String {
-        switch window.key {
-        case "five_hour": return "5 hour"
-        case "seven_day": return "7 day"
-        default:
-            guard let seconds = window.durationSecs else { return window.key }
-            let hours = Double(seconds) / 3600
-            return hours >= 48 ? "\(Int((hours / 24).rounded())) day" : "\(Int(hours.rounded())) hour"
-        }
+        guard let seconds = window.durationSecs else { return window.key }
+        let hours = Double(seconds) / 3600
+        return hours >= 48 ? "\(Int((hours / 24).rounded())) day" : "\(Int(hours.rounded())) hour"
     }
 }
 

@@ -13,38 +13,29 @@ enum Palette {
     static let warnFill = dynamic(light: 0xD97F06, dark: 0xF59E0B)
     static let bad = dynamic(light: 0xC81E1E, dark: 0xFCA5A5)
     static let badFill = dynamic(light: 0xC81E1E, dark: 0xE5484D)
-    static let link = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.6, green: 0.8, blue: 1, alpha: 1)
-            : NSColor.linkColor
-    })
-    static let pillBase = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.black.withAlphaComponent(0.3)
-            : NSColor.clear
-    })
+    static let link = dynamic(light: .linkColor, dark: NSColor(srgbRed: 0.6, green: 0.8, blue: 1, alpha: 1))
+    static let pillBase = dynamic(light: .clear, dark: .black.withAlphaComponent(0.3))
     static let meter = dynamic(light: 0x71717A, dark: 0xA1A1AA)
-    static let muted = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.62)
-            : NSColor.black.withAlphaComponent(0.7)
-    })
-    static let track = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.22)
-            : NSColor.black.withAlphaComponent(0.18)
-    })
+    static let muted = dynamic(light: .black.withAlphaComponent(0.7), dark: .white.withAlphaComponent(0.62))
+    static let track = dynamic(light: .black.withAlphaComponent(0.18), dark: .white.withAlphaComponent(0.22))
 
     private static func dynamic(light: Int, dark: Int) -> Color {
+        dynamic(light: color(light), dark: color(dark))
+    }
+
+    private static func dynamic(light: NSColor, dark: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(
-                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1
-            )
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         })
+    }
+
+    private static func color(_ hex: Int) -> NSColor {
+        NSColor(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
+        )
     }
 }
 

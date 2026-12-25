@@ -43,10 +43,6 @@ enum AccountState: Equatable {
 }
 
 extension Account {
-    var accountCooldown: Cooldown? {
-        cooldowns.first { $0.scope == "account" }
-    }
-
     var sharedWindows: [UsageWindow] {
         usage.windows
             .filter { $0.modelScope == nil }
@@ -55,7 +51,8 @@ extension Account {
 
     func quotaFull(now: Date) -> Bool {
         let fresh = usage.updatedAt.map { now.timeIntervalSince($0) < 30 * 60 } ?? false
-        if allowOverage || (!fresh && provider != "codex" && provider != "grok") { return false }
+        if !fresh && provider != "codex" && provider != "grok" { return false }
+        if allowOverage && (usage.overageInUse || usage.extraUsage?.enabled != false) { return false }
         return usage.overageInUse || usage.windows.contains { window in
             window.modelScope == nil && window.usedPct >= 100 && (window.resetsAt.map { $0 > now } ?? fresh)
         }
@@ -65,7 +62,7 @@ extension Account {
         if !enabled { return .disabled }
         if needsLogin != nil { return .needsLogin }
         if billingBlocked != nil { return .billingBlocked }
-        if let cooldown = accountCooldown { return .cooling(until: cooldown.until) }
+        if let cooldown = cooldowns.first(where: { $0.scope == "account" }) { return .cooling(until: cooldown.until) }
         if quotaFull(now: now) { return .quotaFull }
         if !cooldowns.isEmpty { return .modelsCooling(cooldowns.count) }
         return .ready
@@ -78,13 +75,7 @@ struct Pool: Identifiable {
 
     var id: String { provider }
 
-    var name: String {
-        switch provider {
-        case "claude": return "Claude"
-        case "codex": return "Codex"
-        default: return provider.capitalized
-        }
-    }
+    var name: String { provider.capitalized }
 
     func windows(now: Date) -> [PoolWindow] {
         let members = accounts.filter {
@@ -137,6 +128,7 @@ final class Model: ObservableObject {
     @Published private(set) var dashboard: Dashboard?
     @Published private(set) var waiting: LocalUpdates?
     @Published private(set) var hubs: [FoundHub]?
+    @Published private(set) var hubSearchFailure: String?
     @Published private(set) var node: NodeInfo?
     @Published private(set) var routing: Bool?
     @Published private(set) var busy: String?
@@ -153,7 +145,7 @@ final class Model: ObservableObject {
     private var seen: [URL: (tag: String, body: Data)] = [:]
 
     init() {
-        local = Local.fromEnvironment(bundle: bundle)
+        local = Local(bundle: bundle)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -179,16 +171,15 @@ final class Model: ObservableObject {
         checkedForUpdates = false
     }
 
-    var dashboardURL: URL {
-        local.base(port: local.port)
-    }
-
     func refresh() async {
         now = Date()
         var waitingNow: LocalUpdates?
         defer {
             waiting = waitingNow
-            if phase != .waiting { hubs = nil }
+            if phase != .waiting {
+                hubs = nil
+                hubSearchFailure = nil
+            }
         }
         relaunchIfReplaced()
         if !local.devCopy && !inApplications && !local.serviceInstalled {
@@ -196,7 +187,7 @@ final class Model: ObservableObject {
             return
         }
         routing = local.routing
-        let base = local.base(port: local.port)
+        let base = local.base
         let nodeAnswer = await fetch(base.appendingPathComponent("conflux/node"))
         if case let .answered(200, body) = nodeAnswer {
             node = try? JSON.decoder.decode(NodeInfo.self, from: body)
@@ -232,10 +223,15 @@ final class Model: ObservableObject {
             }
             if menuOpen {
                 let found = await fetch(base.appendingPathComponent("conflux/api/hubs"))
-                if case let .answered(200, body) = found {
-                    hubs = (try? JSON.decoder.decode(FoundHubs.self, from: body))?.hubs ?? []
-                } else {
-                    hubs = []
+                hubs = nil
+                hubSearchFailure = "conflux gave no usable answer"
+                if case let .answered(status, body) = found {
+                    if status == 200, let answer = try? JSON.decoder.decode(FoundHubs.self, from: body) {
+                        hubs = answer.hubs
+                        hubSearchFailure = nil
+                    } else if let error = errorMessage(body) {
+                        hubSearchFailure = error
+                    }
                 }
             }
         case let .answered(status, body):
@@ -243,10 +239,13 @@ final class Model: ObservableObject {
             if let node, !node.hubLink.connected {
                 phase = .hubUnreachable
             } else {
-                let error = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
-                phase = .problem(withoutHubAddress(error ?? "conflux answered HTTP \(status)."))
+                phase = .problem(withoutHubAddress(errorMessage(body) ?? "conflux answered HTTP \(status)."))
             }
         }
+    }
+
+    private func errorMessage(_ body: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
     }
 
     private func withoutHubAddress(_ text: String) -> String {
@@ -339,10 +338,6 @@ final class Model: ObservableObject {
         return isDown
     }
 
-    var needsAttention: Bool {
-        attention != nil
-    }
-
     func isThisMac(_ machine: Machine) -> Bool {
         node.map { machine.hostname == $0.hostname && (machine.guest ?? false) == ($0.guest ?? false) }
             ?? (machine.role == "hub" || machine.role == "waiting")
@@ -385,7 +380,7 @@ final class Model: ObservableObject {
     }
 
     var updating: Bool {
-        machines.contains { $0.online && $0.isUpdating }
+        machines.contains { $0.online && $0.isUpdating && canUpdate($0) }
     }
 
     var inApplications: Bool {
@@ -396,7 +391,9 @@ final class Model: ObservableObject {
     }
 
     var updateFailure: String? {
-        guard let machine = machines.first(where: { $0.online && $0.update?.state == "failed" }) else {
+        guard let machine = machines.first(where: {
+            $0.online && $0.update?.state == "failed" && canUpdate($0)
+        }) else {
             return nil
         }
         return "\(machine.hostname): \(machine.update?.error ?? "update failed")"
@@ -440,16 +437,14 @@ final class Model: ObservableObject {
         }
     }
 
-    private func conflux(_ arguments: String...) async throws {
-        _ = try await Command.run(local.cli, arguments)
-    }
-
     private func launchctl(_ arguments: String...) async throws {
         _ = try await Command.run(URL(fileURLWithPath: "/bin/launchctl"), arguments)
     }
 
     func setRouting(_ on: Bool) {
-        perform(on ? "Turning on…" : "Turning off…") { try await self.conflux(on ? "on" : "off") }
+        perform(on ? "Turning on…" : "Turning off…") {
+            _ = try await Command.run(self.local.cli, [on ? "on" : "off"])
+        }
     }
 
     func setUp(asHub: Bool) {
@@ -486,7 +481,7 @@ final class Model: ObservableObject {
     }
 
     private func post(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
-        var request = URLRequest(url: local.base(port: local.port).appendingPathComponent(path))
+        var request = URLRequest(url: local.base.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -526,7 +521,7 @@ final class Model: ObservableObject {
     func link(to hub: FoundHub) {
         perform("Linking…") {
             _ = try await self.post("conflux/api/join", ["address": hub.address])
-            let node = self.local.base(port: self.local.port).appendingPathComponent("conflux/node")
+            let node = self.local.base.appendingPathComponent("conflux/node")
             for _ in 0..<20 {
                 if case let .answered(200, body) = await self.fetch(node),
                    hub.guest != true || (try? JSON.decoder.decode(NodeInfo.self, from: body))?.access != nil {
@@ -551,7 +546,7 @@ final class Model: ObservableObject {
 
     func openDashboard() {
         closeMenu()
-        NSWorkspace.shared.open(dashboardURL)
+        NSWorkspace.shared.open(local.base)
     }
 
     func revealInFinder() {

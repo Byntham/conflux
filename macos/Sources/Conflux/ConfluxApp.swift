@@ -61,7 +61,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateIcon() {
         item.button?.image = MenuBarIcon.image(badge: model.attention, dimmed: model.isDown)
-        item.button?.setAccessibilityLabel(model.needsAttention ? "conflux needs attention" : "conflux")
+        item.button?.setAccessibilityLabel(model.attention != nil ? "conflux needs attention" : "conflux")
     }
 
     private func redrawControlsInOpenMenuWindow() {

@@ -1,12 +1,6 @@
 import Foundation
 
 struct Dashboard: Decodable {
-    struct HubInfo: Decodable {
-        let name: String
-        let version: String
-    }
-
-    let hub: HubInfo
     let latestVersion: String?
     let accounts: [Account]
     let machines: [Machine]
@@ -35,8 +29,7 @@ struct FoundHub: Decodable, Identifiable {
     }
 }
 
-struct Account: Decodable, Identifiable {
-    let id: String
+struct Account: Decodable {
     let provider: String
     let enabled: Bool
     let allowOverage: Bool
@@ -49,29 +42,30 @@ struct Account: Decodable, Identifiable {
 struct Cooldown: Decodable {
     let scope: String
     let until: Date
-    let reason: String
 }
 
 struct Usage: Decodable {
+    struct ExtraUsage: Decodable {
+        let enabled: Bool
+    }
+
     let windows: [UsageWindow]
     let overageInUse: Bool
+    let extraUsage: ExtraUsage?
     let updatedAt: Date?
 }
 
-struct UsageWindow: Decodable, Identifiable {
+struct UsageWindow: Decodable {
     let key: String
     let usedPct: Double
     let resetsAt: Date?
     let durationSecs: Int?
     let modelScope: String?
-
-    var id: String { key }
 }
 
 struct Machine: Decodable {
     struct Update: Decodable {
         let state: String
-        let version: String
         let error: String?
     }
 
@@ -94,7 +88,6 @@ struct Machine: Decodable {
 struct NodeInfo: Decodable {
     struct Link: Decodable {
         let connected: Bool
-        let lastError: String?
     }
 
     struct Access: Decodable {
@@ -125,39 +118,37 @@ enum Fetched {
 
 struct Local {
     let configDir: URL
-    let launchAgents: URL
     let cli: URL
     let devCopy: Bool
 
-    static func fromEnvironment(bundle: URL) -> Local {
+    init(bundle: URL) {
         let env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let configDir: URL
         if let base = env["CONFLUX_HOME"] {
             configDir = URL(fileURLWithPath: base).appendingPathComponent("config")
         } else {
-            let xdg = env["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".config")
+            let xdg = env["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) }
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
             configDir = xdg.appendingPathComponent("conflux")
         }
-        return Local(
-            configDir: configDir,
-            launchAgents: home.appendingPathComponent("Library/LaunchAgents"),
-            cli: bundle.appendingPathComponent("Contents/Helpers/conflux"),
-            devCopy: env["CONFLUX_HOME"] != nil
-        )
+        cli = bundle.appendingPathComponent("Contents/Helpers/conflux")
+        devCopy = env["CONFLUX_HOME"] != nil
     }
 
     func config(_ key: String) -> String? {
         let text = (try? String(contentsOf: configDir.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
-        for line in text.split(separator: "\n") {
+        for line in text.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2, parts[0] == key { return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+            guard parts.count == 2, parts[0] == key else { continue }
+            if let quote = parts[1].first, "\"'".contains(quote) {
+                return String(parts[1].dropFirst().prefix { $0 != quote })
+            }
+            return parts[1].prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
         }
         return nil
     }
 
-    var port: Int {
-        config("port").flatMap(Int.init) ?? 8317
+    var port: UInt16 {
+        config("port").flatMap { UInt16($0) } ?? 8317
     }
 
     var routing: Bool? {
@@ -172,14 +163,15 @@ struct Local {
     }
 
     var servicePlist: URL {
-        launchAgents.appendingPathComponent("dev.conflux.plist")
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/dev.conflux.plist")
     }
 
     var serviceTarget: String {
         "gui/\(getuid())/dev.conflux"
     }
 
-    func base(port: Int) -> URL {
+    var base: URL {
         URL(string: "http://127.0.0.1:\(port)")!
     }
 }
