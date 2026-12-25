@@ -127,10 +127,15 @@ fn windows_installed() -> bool {
     false
 }
 
+fn systemd_quoted(text: &str) -> String {
+    let escaped = text.replace('\\', r"\\").replace('"', "\\\"").replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
 pub fn systemd_unit(exe: &Path) -> String {
     format!(
         "[Unit]\nDescription=conflux subscription proxy\nAfter=network-online.target tailscaled.service\nWants=network-online.target\n\n[Service]\nExecStart={} serve\nRestart=always\nRestartSec=3\nEnvironment=CONFLUX_LOG=info\n\n[Install]\nWantedBy=default.target\n",
-        exe.display()
+        systemd_quoted(&exe.display().to_string())
     )
 }
 
@@ -242,6 +247,13 @@ fn launchd_load(label: &str, plist: &str) -> Result<()> {
 
 fn unit_path() -> Result<PathBuf> {
     Ok(home()?.join(".config/systemd/user").join(UNIT_NAME))
+}
+
+fn systemd_reports_stopped() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", UNIT_NAME])
+        .output()
+        .is_ok_and(|o| matches!(o.stdout.trim_ascii(), b"inactive" | b"failed"))
 }
 
 pub fn install() -> Result<String> {
@@ -357,12 +369,20 @@ pub fn uninstall() -> Result<()> {
         launchd_unload(MENU_BAR_LABEL)?;
     } else {
         let path = unit_path()?;
-        let _ = Command::new("systemctl")
-            .args(["--user", "disable", "--now", UNIT_NAME])
-            .status();
-        if path.exists() {
-            std::fs::remove_file(path)?;
+        if !path.exists() {
+            let _ = Command::new("systemctl").args(["--user", "stop", UNIT_NAME]).output();
+            return Ok(());
         }
+        if Path::new("/run/systemd/system").exists() {
+            let disabled = run("systemctl", &["--user", "disable", "--now", UNIT_NAME]);
+            if disabled.is_err() && !systemd_reports_stopped() {
+                return disabled.context(
+                    "could not stop the conflux service. Log in as this user directly, or set \
+                     XDG_RUNTIME_DIR=/run/user/$(id -u), then run `conflux leave` again",
+                );
+            }
+        }
+        std::fs::remove_file(path)?;
         let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
     }
     Ok(())
@@ -376,5 +396,14 @@ mod tests {
     fn windows_command_quotes_the_path() {
         let c = windows_launch_command(Path::new(r"C:\Users\Me Too\conflux.exe"));
         assert_eq!(c, r#"conhost.exe --headless "C:\Users\Me Too\conflux.exe" serve"#);
+    }
+
+    #[test]
+    fn systemd_unit_quotes_the_path() {
+        let unit = systemd_unit(Path::new("/opt/My Code/100%/conflux"));
+        assert!(
+            unit.contains("\nExecStart=\"/opt/My Code/100%%/conflux\" serve\n"),
+            "{unit}"
+        );
     }
 }
