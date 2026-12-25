@@ -1,7 +1,7 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -167,10 +167,19 @@ fn login(name: &str) -> conflux::oauth::LoginTokens {
     }
 }
 
-async fn serve_new_hub(port: u16) {
+async fn serve_new_hub(port: u16) -> Arc<AtomicUsize> {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probed = probes.clone();
     let listener = tokio::net::TcpListener::bind(("::1", port)).await.unwrap();
-    let routes = axum::Router::new().route("/conflux/api/status", get(|| async { Json(json!({ "role": "hub" })) }));
+    let routes = axum::Router::new().route(
+        "/conflux/api/status",
+        get(move || async move {
+            probed.fetch_add(1, Ordering::SeqCst);
+            Json(json!({ "role": "hub" }))
+        }),
+    );
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    probes
 }
 
 #[tokio::test]
@@ -769,7 +778,7 @@ async fn codex_sockets_work_again_after_an_aborted_move() {
 async fn a_codex_socket_still_connecting_when_a_move_starts_is_closed() {
     let h = hub().await;
     h.add(Provider::Codex, "c").await;
-    let slow = common::WsScript::SlowHandshake(Duration::from_secs(1));
+    let slow = common::WsScript::SlowHandshake(Duration::from_secs(2));
     h.fake.ws_by_token.lock().unwrap().insert("at-c".into(), [slow].into());
     let mut codex = codex_turn(&h).await;
     eventually(|| (h.hits_for("at-c") == 1).then_some(())).await;
@@ -785,10 +794,9 @@ async fn a_retired_hub_retries_after_a_failed_role_change() {
     let (_ws, bundle) = moving(&h).await;
     let p = paths(&h);
     std::fs::create_dir(p.config_file()).unwrap();
-    serve_new_hub(h.port).await;
+    let probes = serve_new_hub(h.port).await;
     assert_eq!(commit(&h, &bundle.id).await["status"], "ok");
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!h.app.lifecycle.is_draining());
+    eventually(|| (probes.load(Ordering::SeqCst) == 2).then_some(())).await;
 
     std::fs::remove_dir(p.config_file()).unwrap();
     eventually(|| h.app.lifecycle.is_draining().then_some(())).await;

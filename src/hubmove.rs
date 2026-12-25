@@ -209,9 +209,9 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
         Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
     tokio::spawn(resume_after(app.clone(), id.clone(), MOVE_TIMEOUT));
-    app.refresher.close_gate().await;
     app.usage.set_paused(true);
     app.ws_shutdown.send_replace(true);
+    app.refresher.close_gate().await;
     let sent = export_accounts(app.store.dir()).map(|files| {
         let command = json!({
             "type": "become_hub",
@@ -340,14 +340,16 @@ pub async fn serves_as_hub(http: &reqwest::Client, host: &str, port: u16, timeou
 async fn follow_new_hub(app: Arc<App>, hub: String) {
     let mut wait = RETRY_EVERY;
     loop {
-        if serves_as_hub(&app.control_http, &hub, app.cfg.port, Duration::from_secs(10)).await {
-            match become_node(&app, &hub).await {
-                Ok(()) => return,
-                Err(e) => tracing::error!("could not turn this machine into a node of {hub}: {e:#}"),
-            }
-            wait = (wait * 2).min(ROLE_RETRY_MAX);
+        if !serves_as_hub(&app.control_http, &hub, app.cfg.port, Duration::from_secs(10)).await {
+            tokio::time::sleep(RETRY_EVERY).await;
+            continue;
+        }
+        match become_node(&app, &hub).await {
+            Ok(()) => return,
+            Err(e) => tracing::error!("could not turn this machine into a node of {hub}: {e:#}"),
         }
         tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(ROLE_RETRY_MAX);
     }
 }
 
