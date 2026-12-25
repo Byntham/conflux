@@ -307,6 +307,38 @@ async fn large_provider_event_flows_through_hub_and_node() {
 }
 
 #[tokio::test]
+async fn a_refused_websocket_keeps_repeated_headers_in_both_directions() {
+    let hub = axum::Router::new().fallback(|headers: http::HeaderMap| async move {
+        let echoed = headers.get_all("openai-beta").iter().cloned();
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::response::AppendHeaders(echoed.map(|beta| ("x-beta", beta)).collect::<Vec<_>>()),
+            [("retry-after", "7")],
+            axum::Json(json!({})),
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let n = start_node(listener.local_addr().unwrap().port()).await;
+    tokio::spawn(async move { axum::serve(listener, hub).await.unwrap() });
+
+    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
+        .into_client_request()
+        .unwrap();
+    for beta in ["first=1", "second=2"] {
+        req.headers_mut().append("openai-beta", beta.parse().unwrap());
+    }
+    let Err(tokio_tungstenite::tungstenite::Error::Http(refused)) = tokio_tungstenite::connect_async(req).await else {
+        panic!("the hub refuses the upgrade");
+    };
+
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let betas: Vec<_> = refused.headers().get_all("x-beta").iter().collect();
+    assert_eq!(betas, ["first=1", "second=2"]);
+    assert_eq!(refused.headers()["content-type"], "application/json");
+    assert_eq!(refused.headers()["retry-after"], "7");
+}
+
+#[tokio::test]
 async fn hub_down_names_the_hub_and_the_way_out() {
     let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_port = probe.local_addr().unwrap().port();

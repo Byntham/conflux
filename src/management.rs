@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -22,11 +22,12 @@ const TOKEN_PLACEHOLDER: &str = "$TOKEN$";
 const MAX_RESPONSE: usize = 1024 * 1024;
 
 pub fn load_or_create_key(file: &Path) -> Result<String> {
-    if let Ok(existing) = std::fs::read_to_string(file) {
-        let existing = existing.trim().to_string();
-        if !existing.is_empty() {
-            return Ok(existing);
+    match std::fs::read_to_string(file) {
+        Ok(existing) if !existing.trim().is_empty() => return Ok(existing.trim().to_string()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("read {}", file.display()));
         }
+        _ => {}
     }
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
@@ -294,5 +295,22 @@ mod tests {
         );
         assert_eq!(AllowedCall::parse("GET", "https://api.anthropic.com/v1/messages"), None);
         assert_eq!(AllowedCall::parse("GET", "https://evil.example/wham/usage"), None);
+    }
+
+    #[test]
+    fn only_a_missing_or_empty_key_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("management-key");
+        let key = load_or_create_key(&file).unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(load_or_create_key(&file).unwrap(), key);
+
+        std::fs::write(&file, " \n").unwrap();
+        assert_eq!(load_or_create_key(&file).unwrap().len(), 64);
+
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        let error = format!("{:#}", load_or_create_key(&file).unwrap_err());
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0xfe]);
     }
 }

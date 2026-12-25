@@ -603,11 +603,8 @@ async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_q
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     };
-    for (k, v) in forwarded_headers(parts.uri.path(), &parts.headers, HANDSHAKE) {
-        if let Some(k) = k {
-            req.headers_mut().insert(k, v);
-        }
-    }
+    req.headers_mut()
+        .extend(forwarded_headers(parts.uri.path(), &parts.headers, HANDSHAKE));
     req.headers_mut().insert(NODE_HEADER, node.node_header());
     let in_flight = node.lifecycle.in_flight();
     let drain = node.lifecycle.watch_drain();
@@ -615,7 +612,8 @@ async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_q
         Ok((upstream, _)) => upgrade.on_upgrade(move |client| pipe(client, upstream, drain, in_flight)),
         Err(tungstenite::Error::Http(resp)) => {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            (status, resp.body().clone().unwrap_or_default()).into_response()
+            let body = Body::from(resp.body().clone().unwrap_or_default());
+            (status, copy_headers(resp.headers(), &[HOP_BY_HOP]), body).into_response()
         }
         Err(e) => {
             tracing::warn!("hub websocket failed: {e}");
