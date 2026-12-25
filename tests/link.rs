@@ -396,3 +396,31 @@ fn only_a_machine_with_nothing_set_up_starts_waiting() {
     assert_eq!(link::become_waiting(&paths).unwrap(), Some(Role::Node));
     assert_eq!(Config::load(&paths).unwrap().role, Role::Node);
 }
+
+#[test]
+fn a_guest_that_waits_for_approval_keeps_its_hub_until_it_leaves() {
+    for (joined, service_installed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        Config {
+            role: Role::Node,
+            hub: Some("hub".into()),
+            ask: Some("first".into()),
+            ..Config::default()
+        }
+        .save(&paths)
+        .unwrap();
+        if joined {
+            let clients = ClientPaths::under(dir.path());
+            setup::set_providers(&clients, &paths.config_dir, 8317, Default::default()).unwrap();
+        }
+        assert!(setup::load_joined(&paths.config_dir).unwrap().is_none());
+        let linked = joined || service_installed;
+        let kept = link::become_waiting_unless_linked(&paths, service_installed).unwrap();
+        assert_eq!(kept, linked.then_some(Role::Node));
+        let cfg = Config::load(&paths).unwrap();
+        assert_eq!(cfg.role, if linked { Role::Node } else { Role::Waiting });
+        assert_eq!(cfg.hub.is_some(), linked);
+        assert_eq!(cfg.ask.as_deref(), Some("first"));
+    }
+}
