@@ -799,6 +799,7 @@ async fn a_retired_hub_retries_after_a_failed_role_change() {
     eventually(|| (probes.load(Ordering::SeqCst) == 2).then_some(())).await;
 
     std::fs::remove_dir(p.config_file()).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
     eventually(|| h.app.lifecycle.is_draining().then_some(())).await;
     assert_eq!(Config::load(&p).unwrap().role, Role::Node);
 }
