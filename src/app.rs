@@ -11,7 +11,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, patch, post};
 use axum::serve::ListenerExt;
-use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tower_http::compression::CompressionLayer;
@@ -544,32 +543,18 @@ impl update::Handoff for App {
     }
 }
 
-pub struct HubLock {
-    _file: std::fs::File,
-}
-
-fn open_lock_file(paths: &Paths) -> Result<std::fs::File> {
-    fsutil::ensure_private_dir(&paths.data_dir)?;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(paths.lock_file())
-        .context("open hub lock")
-}
-
-pub fn lock_hub(paths: &Paths) -> Result<HubLock> {
-    let file = open_lock_file(paths)?;
-    if file.try_lock_exclusive().is_err() {
+fn lock_hub(paths: &Paths) -> Result<std::fs::File> {
+    let file = fsutil::open_lock_file(&paths.lock_file())?;
+    if file.try_lock().is_err() {
         bail!("another conflux hub is already running with this data directory");
     }
-    Ok(HubLock { _file: file })
+    Ok(file)
 }
 
 fn lock_hub_after_predecessor(paths: &Paths) -> Result<()> {
-    let file = open_lock_file(paths)?;
+    let file = fsutil::open_lock_file(&paths.lock_file())?;
     std::thread::spawn(move || {
-        if file.lock_exclusive().is_ok() {
+        if file.lock().is_ok() {
             std::mem::forget(file);
         }
     });

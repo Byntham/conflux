@@ -55,6 +55,16 @@ pub fn open_private_append(path: &Path) -> Result<fs::File> {
     opts.open(path).with_context(|| format!("open {}", path.display()))
 }
 
+pub fn open_lock_file(path: &Path) -> Result<fs::File> {
+    ensure_private_dir(path.parent().context("path has no parent")?)?;
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))
+}
+
 pub fn write_json_durable<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     write_durable(path, &bytes)
