@@ -1,26 +1,10 @@
 # Install
 
-Everything the [quick start](../README.md#quick-start) leaves out: [installing over ssh](#install-from-the-hub-over-ssh), [linking from the hub](#link-a-machine-from-the-hub), [linking by name](#link-a-machine-by-name), [guests](#join-as-a-guest), [other ways to install](#other-ways-to-install), [the Mac menu bar app](#the-mac-menu-bar-app), [the Windows tray app](#the-windows-tray-app), [updates](#update), and [uninstalling](#uninstall).
+Everything the [quick start](../README.md#quick-start) leaves out: [linking by name](#link-a-machine-by-name), [guests](#join-as-a-guest), [other ways to install](#other-ways-to-install), [the Mac menu bar app](#the-mac-menu-bar-app), [the Windows tray app](#the-windows-tray-app), [updates](#update), and [uninstalling](#uninstall). For installing over ssh and linking from the hub, see [`conflux add`](commands.md#conflux-add-machine).
 
 ## Requirements
 
-- Every machine runs [Tailscale](https://tailscale.com) with MagicDNS on, which is the default. Every machine signed in to Tailscale as you can use and manage your accounts. Machines of other users, and tagged machines, need your approval first. See [Security](../README.md#security).
-- The hub stays on and stays at home. Linux is best, because a macOS or Windows hub runs only while you're signed in. Don't route its traffic through another VPN or an exit node, so the providers see one home IP address.
-- Each machine you work from has Claude Code, Codex, Grok Build, or Muse Code. The hub needs them only if you also work on it.
-- On Linux, conflux keeps running after you log out only if lingering is on for your user. `conflux join` tries to turn it on. See [Troubleshooting](troubleshooting.md#conflux-stops-when-you-log-out-of-linux).
-- The installer supports Linux x64 and ARM64 with systemd, macOS on Apple silicon, and Windows x64. On other systems, [build from source](#build-from-source).
-
-## Install from the hub, over ssh
-
-The hub can install conflux on a Mac or Linux machine and link it for you. This works if the hub's user can ssh to the machine without a password or passphrase prompt. On the dashboard, open Machines, expand "Add a machine", click "Find machines", and click "Install" next to the machine. Or run `conflux add` on the hub to list the machines it finds, then `conflux add <machine>`.
-
-See [`conflux add`](commands.md#conflux-add-machine) for the ssh rules.
-
-## Link a machine from the hub
-
-A machine where you ran the installer waits to be linked. Instead of running `conflux join` on it, you can link it from the hub. On the dashboard, open Machines, expand "Add a machine", click "Find machines", and click "Link" next to the machine. Or run `conflux add <machine>` on the hub. In the Mac menu bar app or the Windows tray app, you can also click "Link to".
-
-The hub finds only machines that are online and owned by the same Tailscale user.
+See [Before you start](../README.md#before-you-start). On Linux, conflux keeps running after you log out only if lingering is on for your user. `conflux join` tries to turn it on. See [Troubleshooting](troubleshooting.md#conflux-stops-when-you-log-out-of-linux).
 
 ## Link a machine by name
 

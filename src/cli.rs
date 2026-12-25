@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use crate::accounts::{CreditMode, Provider};
@@ -57,26 +57,16 @@ pub enum Command {
         provider: LoginProvider,
     },
     #[command(about = "Check an account's usage now and show it")]
-    Usage {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Usage(AccountArg),
     #[command(
         about = "Use one of a Codex account's banked resets now",
         long_about = "Use one of a Codex account's banked resets now.\n\n\
                       It refills the account's usage windows. A used reset cannot be \
                       given back. `conflux status` shows how many each account has banked."
     )]
-    Reset {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Reset(AccountArg),
     #[command(about = "Use banked Codex resets in the last 10 minutes before they expire (on by default)")]
-    AutoReset {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-        setting: OnOff,
-    },
+    AutoReset(AccountSetting),
     #[command(
         about = "Start an account's next five-hour window as soon as it resets (off by default)",
         long_about = "Start a Claude, Codex or Muse account's next five-hour window as soon as it resets \
@@ -85,24 +75,14 @@ pub enum Command {
                       tiny request, so the next reset comes five hours later instead of five hours \
                       after your next request."
     )]
-    KeepRolling {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-        setting: OnOff,
-    },
+    KeepRolling(AccountSetting),
     #[command(about = "Let conflux send requests to an account again")]
-    Enable {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Enable(AccountArg),
     #[command(
         about = "Stop using an account for new requests. Its login stays",
         long_about = "Stop using an account for new requests. Its login stays, and `conflux enable` brings it back."
     )]
-    Disable {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Disable(AccountArg),
     #[command(
         about = "Choose when a Codex or Grok account can spend usage credits",
         long_about = "Choose when a Codex or Grok account can spend usage credits.\n\n\
@@ -112,8 +92,8 @@ pub enum Command {
                       Third-party Grok models can use credit even before the limit."
     )]
     Credits {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
+        #[command(flatten)]
+        account: AccountArg,
         mode: CreditMode,
     },
     #[command(
@@ -122,19 +102,12 @@ pub enum Command {
                       It is off by default. When on, conflux uses extra usage only when no other \
                       account has room. Claude controls billing. Fast mode can spend credits before the limit."
     )]
-    Overage {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-        setting: OnOff,
-    },
+    Overage(AccountSetting),
     #[command(
         about = "Delete an account and its tokens from the hub",
         long_about = "Delete an account and its tokens from the hub. To use it again, run `conflux login`."
     )]
-    Remove {
-        #[arg(help = "Account ID, as shown by `conflux status`")]
-        account: String,
-    },
+    Remove(AccountArg),
     #[command(
         about = "Make this machine the hub, or connect it to one",
         long_about = "Make this machine the hub, or connect it to one.\n\n\
@@ -253,6 +226,30 @@ pub enum Command {
     Tray,
     #[command(hide = true)]
     Worker,
+}
+
+#[derive(Args)]
+pub struct AccountArg {
+    #[arg(help = "Account ID, as shown by `conflux status`")]
+    account: String,
+}
+
+#[derive(Args)]
+pub struct AccountSetting {
+    #[command(flatten)]
+    account: AccountArg,
+    setting: OnOff,
+}
+
+impl AccountSetting {
+    async fn save(self, daemon: &Daemon, field: &str) -> Result<()> {
+        patch(
+            daemon,
+            &self.account.account,
+            json!({ field: matches!(self.setting, OnOff::On) }),
+        )
+        .await
+    }
 }
 
 #[derive(Subcommand)]
@@ -557,18 +554,12 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("conflux is stopped and removed from the coding tools. Account data was left in place.");
             Ok(())
         }
-        Command::Login {
-            provider: LoginProvider::Claude,
-        } => login_claude(&daemon).await,
-        Command::Login {
-            provider: LoginProvider::Codex,
-        } => login_device(&daemon, "codex", "ChatGPT").await,
-        Command::Login {
-            provider: LoginProvider::Grok,
-        } => login_device(&daemon, "grok", "xAI").await,
-        Command::Login {
-            provider: LoginProvider::Muse,
-        } => login_device(&daemon, "muse", "Meta").await,
+        Command::Login { provider } => match provider {
+            LoginProvider::Claude => login_claude(&daemon).await,
+            LoginProvider::Codex => login_device(&daemon, "codex", "ChatGPT").await,
+            LoginProvider::Grok => login_device(&daemon, "grok", "xAI").await,
+            LoginProvider::Muse => login_device(&daemon, "muse", "Meta").await,
+        },
         Command::Status => {
             print_access(&daemon.own_node(&cfg).await);
             print_status(&daemon.get("/conflux/api/status").await?)
@@ -588,29 +579,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Enable { account } => patch(&daemon, &account, json!({ "enabled": true })).await,
-        Command::Disable { account } => patch(&daemon, &account, json!({ "enabled": false })).await,
-        Command::Credits { account, mode } => patch(&daemon, &account, json!({ "credit_mode": mode })).await,
-        Command::AutoReset { account, setting } => {
-            patch(&daemon, &account, json!({ "auto_reset": matches!(setting, OnOff::On) })).await
-        }
-        Command::KeepRolling { account, setting } => {
-            patch(
-                &daemon,
-                &account,
-                json!({ "keep_rolling": matches!(setting, OnOff::On) }),
-            )
-            .await
-        }
-        Command::Overage { account, setting } => {
-            patch(
-                &daemon,
-                &account,
-                json!({ "allow_overage": matches!(setting, OnOff::On) }),
-            )
-            .await
-        }
-        Command::Remove { account } => {
+        Command::Enable(AccountArg { account }) => patch(&daemon, &account, json!({ "enabled": true })).await,
+        Command::Disable(AccountArg { account }) => patch(&daemon, &account, json!({ "enabled": false })).await,
+        Command::Credits { account, mode } => patch(&daemon, &account.account, json!({ "credit_mode": mode })).await,
+        Command::AutoReset(chosen) => chosen.save(&daemon, "auto_reset").await,
+        Command::KeepRolling(chosen) => chosen.save(&daemon, "keep_rolling").await,
+        Command::Overage(chosen) => chosen.save(&daemon, "allow_overage").await,
+        Command::Remove(AccountArg { account }) => {
             daemon
                 .call(
                     reqwest::Method::DELETE,
@@ -621,7 +596,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("Removed {account}.");
             Ok(())
         }
-        Command::Reset { account } => {
+        Command::Reset(AccountArg { account }) => {
             daemon
                 .post(&format!("/conflux/api/accounts/{account}/reset"), json!({}))
                 .await?;
@@ -630,7 +605,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::Usage { account } => {
+        Command::Usage(AccountArg { account }) => {
             let v = daemon
                 .post(&format!("/conflux/api/accounts/{account}/usage"), json!({}))
                 .await?;
@@ -707,9 +682,6 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
                 cfg.port
             ),
         }
-    }
-
-    if !becoming_hub {
         setup::set_providers(
             &ClientPaths::from_env()?,
             &paths.config_dir,
@@ -786,7 +758,7 @@ async fn join_found_hub(cfg: Config, paths: Paths, daemon: &Daemon) -> Result<()
         ),
     }
     let found = daemon.get("/conflux/api/hubs").await?;
-    let hubs = found["hubs"].as_array().cloned().unwrap_or_default();
+    let hubs = found["hubs"].as_array().context("no hubs")?;
     let name = |hub: &Value| hub["name"].as_str().unwrap_or("?").to_string();
     let hub = match hubs.as_slice() {
         [hub] if hub["guest"] != true => hub,
@@ -796,7 +768,7 @@ async fn join_found_hub(cfg: Config, paths: Paths, daemon: &Daemon) -> Result<()
         ),
         _ => {
             println!("Found these hubs on your tailnet:");
-            for hub in &hubs {
+            for hub in hubs {
                 let address = hub["address"].as_str().unwrap_or("?");
                 println!("  {:<24} {:<16} {}", name(hub), address, found_hub(hub));
             }
@@ -836,7 +808,7 @@ fn found_state(machine: &Value) -> &'static str {
 
 async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
     let found = daemon.get("/conflux/api/discover").await?;
-    let found = found["machines"].as_array().cloned().unwrap_or_default();
+    let found = found["machines"].as_array().context("no machines")?;
     let name = |machine: &Value| machine["name"].as_str().unwrap_or("?").to_string();
     if names.is_empty() {
         if found.is_empty() {
@@ -844,7 +816,7 @@ async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
             return Ok(());
         }
         println!("{:<24} {:<8} STATE", "MACHINE", "OS");
-        for machine in &found {
+        for machine in found {
             println!(
                 "{:<24} {:<8} {}",
                 name(machine),
@@ -891,7 +863,9 @@ async fn update(daemon: &Daemon, cfg: &Config, machines: Vec<String>) -> Result<
     let only = (!machines.is_empty()).then_some(machines);
     let asked = daemon.post("/conflux/api/update", json!({ "machines": only })).await?;
     let version = asked["version"].as_str().context("no version")?.to_string();
+    let mut failed = false;
     for s in asked["skipped"].as_array().into_iter().flatten() {
+        failed |= s["reason"] == "unknown machine";
         if only.is_some() || s["reason"] != "already up to date" {
             println!(
                 "{}: skipped, {}",
@@ -906,13 +880,8 @@ async fn update(daemon: &Daemon, cfg: &Config, machines: Vec<String>) -> Result<
         .flatten()
         .filter_map(|m| m.as_str().map(str::to_string))
         .collect();
-    let unknown = asked["skipped"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|s| s["reason"] == "unknown machine");
     if waiting.is_empty() {
-        if unknown {
+        if failed {
             bail!("conflux does not know every machine you named");
         }
         println!("Nothing to update. The latest release is v{version}.");
@@ -920,7 +889,6 @@ async fn update(daemon: &Daemon, cfg: &Config, machines: Vec<String>) -> Result<
     }
     println!("Updating {} to v{version}.", waiting.join(", "));
     let deadline = std::time::Instant::now() + UPDATE_WAIT;
-    let mut failed = unknown;
     let mut seen = None;
     while !waiting.is_empty() && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1097,7 +1065,7 @@ fn print_status(v: &Value) -> Result<()> {
             names.join(", ")
         );
     }
-    let accounts = v["accounts"].as_array().cloned().unwrap_or_default();
+    let accounts = v["accounts"].as_array().context("no accounts")?;
     if accounts.is_empty() {
         println!(
             "No accounts yet. Add one with `conflux login claude`, `conflux login codex`, `conflux login grok`, or `conflux login muse`."
@@ -1109,8 +1077,8 @@ fn print_status(v: &Value) -> Result<()> {
         "ACCOUNT", "TYPE", "EMAIL", "SHORT", "LONG"
     );
     for a in accounts {
-        let windows = a["usage"]["windows"].as_array().cloned().unwrap_or_default();
-        let shared: Vec<_> = windows.iter().filter(|w| w["model_scope"].is_null()).collect();
+        let windows = a["usage"]["windows"].as_array().into_iter().flatten();
+        let shared: Vec<_> = windows.filter(|w| w["model_scope"].is_null()).collect();
         let short = shared
             .iter()
             .min_by_key(|w| w["duration_secs"].as_i64().unwrap_or(i64::MAX));
@@ -1137,7 +1105,7 @@ fn print_status(v: &Value) -> Result<()> {
             .as_array()
             .is_some_and(|c| c.iter().any(|c| c["scope"] == "account"));
         if !cooling {
-            status.extend(out_of_quota(&a));
+            status.extend(out_of_quota(a));
         }
         if let Some(mode) = a["credit_mode"].as_str() {
             let balance = a["usage"]["credits"]["balance"].as_f64();

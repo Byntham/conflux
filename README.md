@@ -113,7 +113,7 @@ The machine now appears under Machines. Each coding tool uses the hub only if yo
 
 Restart your coding tools on every machine that runs them, including the hub. Send a message. It shows up on the dashboard under Activity → Recent requests. If it doesn't, see [Troubleshooting](docs/troubleshooting.md) or [open an issue](https://github.com/Byntham/conflux/issues).
 
-The [install guide](docs/install.md) covers guests, linking from the hub, the Mac menu bar app, updates, and uninstalling.
+The [install guide](docs/install.md) covers guests, the Mac menu bar app, updates, and uninstalling.
 
 ## Everyday commands
 
