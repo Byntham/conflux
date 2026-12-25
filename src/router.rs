@@ -83,7 +83,12 @@ fn has_room_since(snap: &Snapshot, since: DateTime<Utc>, now: DateTime<Utc>) -> 
 struct State {
     cooldowns: HashMap<String, HashMap<String, Cooldown>>,
     pins: HashMap<String, (String, DateTime<Utc>)>,
+    refusals: HashMap<String, (HashSet<String>, DateTime<Utc>)>,
     billing_blocked: HashMap<String, BillingBlock>,
+}
+
+fn pin_key(req: &RouteRequest) -> Option<String> {
+    req.session.as_ref().map(|s| format!("{}:{s}", req.provider.as_str()))
 }
 
 pub struct Router {
@@ -133,15 +138,30 @@ impl Router {
         tried: &HashSet<String>,
         current: Option<&str>,
     ) -> Result<Arc<AccountEntry>, NoAccount> {
+        self.pick_locked(&mut self.state.lock().unwrap(), req, tried, current)
+    }
+
+    fn pick_locked(
+        &self,
+        st: &mut State,
+        req: &RouteRequest,
+        tried: &HashSet<String>,
+        current: Option<&str>,
+    ) -> Result<Arc<AccountEntry>, NoAccount> {
         let now = Utc::now();
         let model = req.model.as_deref();
-        let mut st = self.state.lock().unwrap();
         st.pins.retain(|_, (_, t)| now - *t < PIN_TTL);
+        st.refusals.retain(|_, (_, t)| now - *t < PIN_TTL);
 
         let mut any_configured = false;
         let mut soonest: Option<DateTime<Utc>> = None;
-        let mut eligible = Vec::new();
-        let mut overage_pool = Vec::new();
+        let mut tiers: [Vec<Arc<AccountEntry>>; 4] = Default::default();
+        let pin_key = pin_key(req);
+        let refused = pin_key
+            .as_ref()
+            .and_then(|k| st.refusals.get(k))
+            .map(|(accounts, _)| accounts.clone())
+            .unwrap_or_default();
 
         for e in self.store.all() {
             if req.provider != e.provider {
@@ -179,7 +199,7 @@ impl Router {
             } else {
                 Some(Vec::new())
             };
-            let cooldowns: Vec<_> = Self::cooling(&st, &e.id, model, now).collect();
+            let cooldowns: Vec<_> = Self::cooling(st, &e.id, model, now).collect();
             let unauthorized = cooldowns.iter().any(|c| c.reason == UNAUTHORIZED);
             let cooled_until = cooldowns.iter().map(|c| c.until).max();
             let reset = windows
@@ -191,31 +211,23 @@ impl Router {
             if !cooldowns.is_empty() || tried.contains(&e.id) {
                 continue;
             }
-            if exhausted || (fresh && snap.overage_in_use) {
-                if !overage {
-                    continue;
-                }
-                if !e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool {
-                    overage_pool.push(e);
-                    continue;
-                }
+            let past_limit = exhausted || (fresh && snap.overage_in_use);
+            if past_limit && !overage {
+                continue;
             }
-            eligible.push(e);
+            let pool = past_limit && (!e.provider.has_credit_balance() || settings.credit_mode == CreditMode::Pool);
+            tiers[usize::from(pool) + 2 * usize::from(refused.contains(&e.id))].push(e);
         }
 
-        if eligible.is_empty() {
-            eligible = overage_pool;
-        }
-        if eligible.is_empty() {
+        let Some(eligible) = tiers.into_iter().find(|tier| !tier.is_empty()) else {
             return Err(if !any_configured {
                 NoAccount::NoneConfigured
             } else {
                 NoAccount::AllLimited(soonest)
             });
-        }
+        };
 
         let find = |id: &str| eligible.iter().find(|e| e.id == id).cloned();
-        let pin_key = req.session.as_ref().map(|s| format!("{}:{s}", req.provider.as_str()));
 
         let pinned = pin_key.as_ref().and_then(|k| st.pins.get(k));
         let chosen = current
@@ -246,8 +258,27 @@ impl Router {
         if let Some(k) = pin_key {
             st.pins.insert(k, (chosen.id.clone(), now));
         }
-        drop(st);
         Ok(chosen)
+    }
+
+    pub fn move_session(
+        &self,
+        req: &RouteRequest,
+        refused_by: &str,
+        tried: &HashSet<String>,
+    ) -> Option<Arc<AccountEntry>> {
+        let mut avoid = tried.clone();
+        avoid.insert(refused_by.to_string());
+        let mut st = self.state.lock().unwrap();
+        if let Some(key) = pin_key(req) {
+            let now = Utc::now();
+            st.refusals.retain(|_, (_, t)| now - *t < PIN_TTL);
+            let (accounts, at) = st.refusals.entry(key).or_default();
+            accounts.insert(refused_by.to_string());
+            *at = now;
+            avoid.extend(accounts.iter().cloned());
+        }
+        self.pick_locked(&mut st, req, &avoid, None).ok()
     }
 
     pub fn export(&self) -> Value {

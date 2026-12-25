@@ -383,6 +383,62 @@ async fn codex_usage_limit_fails_over() {
     }
 }
 
+#[tokio::test]
+async fn codex_audio_refused_by_one_account_is_answered_by_another() {
+    let refusal = || Reply::Json(400, vec![], common::audio_refusal(None).to_string());
+    let post = |h: &Harness| {
+        h.http
+            .post(format!("{}/v1/responses", h.base))
+            .header("user-agent", "codex_cli_rs/0.200.0")
+            .header("session_id", "voice")
+            .json(&json!({"model": "m"}))
+            .send()
+    };
+    let h = Harness::new().await;
+    let c1 = h.add(Provider::Codex, "c1").await;
+    let c2 = h.add(Provider::Codex, "c2").await;
+    let (first, second) = if c1 < c2 {
+        ("at-c1", "at-c2")
+    } else {
+        ("at-c2", "at-c1")
+    };
+    h.reply(first, refusal());
+    for _ in 0..2 {
+        assert_eq!(post(&h).await.unwrap().status(), 200);
+    }
+    assert_eq!(
+        (h.hits_for(first), h.hits_for(second)),
+        (1, 2),
+        "the session stays on the account that accepted the audio"
+    );
+
+    h.reply(second, refusal());
+    let r = post(&h).await.unwrap();
+    assert_eq!(r.status(), 400);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v, common::audio_refusal(None));
+    assert_eq!(
+        (h.hits_for(first), h.hits_for(second)),
+        (1, 3),
+        "every account has refused this session, so none is asked again"
+    );
+
+    let other = json!({"error": {"type": "invalid_request_error", "param": "input", "message": "Invalid input."}});
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c1").await;
+    h.add(Provider::Codex, "c2").await;
+    h.reply("at-c1", Reply::Json(400, vec![], other.to_string()));
+    h.reply("at-c2", Reply::Json(400, vec![], other.to_string()));
+    let r = post(&h).await.unwrap();
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<serde_json::Value>().await.unwrap(), other);
+    assert_eq!(
+        h.hits_for("at-c1") + h.hits_for("at-c2"),
+        1,
+        "a request that no account would accept is not replayed"
+    );
+}
+
 fn grok(h: &Harness, session: &str) -> reqwest::RequestBuilder {
     h.http
         .post(format!("{}/grok/v1/responses", h.base))
