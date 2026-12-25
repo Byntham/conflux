@@ -240,18 +240,6 @@ impl RequestLog {
         }
     }
 
-    pub fn cache_hit(&self, account: &str) -> Option<u64> {
-        let st = self.state.lock().unwrap();
-        let (mut read, mut prompt) = (0, 0);
-        for r in st.records.iter().rev().take(RECENT_ROWS) {
-            if r.account == account {
-                read += r.usage.cache_read;
-                prompt += r.usage.input + r.usage.cache_read + r.usage.cache_write;
-            }
-        }
-        (prompt > 0).then(|| read * 100 / prompt)
-    }
-
     pub fn last_hour(&self) -> Value {
         let now = Utc::now();
         let this_minute = now.timestamp().div_euclid(60);

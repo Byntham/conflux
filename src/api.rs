@@ -112,7 +112,6 @@ pub struct AccountView {
     pub billing_blocked: Option<String>,
     pub cooldowns: Vec<crate::router::Cooldown>,
     pub usage: Snapshot,
-    pub cache_hit: Option<u64>,
 }
 
 fn to_the_minute(mut usage: Snapshot) -> Snapshot {
@@ -155,7 +154,6 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         billing_blocked: app.router.billing_blocked(&e.id),
         cooldowns: app.router.cooldowns(&e.id),
         usage: to_the_minute(usage),
-        cache_hit: None,
     }
 }
 
