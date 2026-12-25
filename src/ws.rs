@@ -85,6 +85,10 @@ struct FrameRoute {
     cache_key: Option<String>,
 }
 
+fn starts_response(kind: Option<&str>) -> bool {
+    matches!(kind, Some("response.create" | "response.append"))
+}
+
 fn frame_route(frame: &[u8]) -> FrameRoute {
     let f: FrameFields = serde_json::from_slice(frame).unwrap_or_default();
     let field = |top: &Option<Value>, key: &str| {
@@ -94,7 +98,7 @@ fn frame_route(frame: &[u8]) -> FrameRoute {
             .map(str::to_string)
     };
     FrameRoute {
-        creates: matches!(f.kind.as_deref(), Some("response.create" | "response.append")),
+        creates: starts_response(f.kind.as_deref()),
         warmup: f.kind.as_deref() == Some("response.create") && f.generate == Some(Value::Bool(false)),
         model: field(&f.model, "model"),
         cache_key: field(&f.prompt_cache_key, "prompt_cache_key"),
@@ -107,14 +111,13 @@ pub struct TurnTracker {
 }
 
 impl TurnTracker {
-    pub fn started() -> Self {
-        Self { running: true }
-    }
-
     pub fn client_sent(&mut self, msg: &ClientMsg) {
-        if matches!(msg, ClientMsg::Text(_) | ClientMsg::Binary(_)) {
-            self.running = true;
-        }
+        let frame = match msg {
+            ClientMsg::Text(t) => t.as_bytes(),
+            ClientMsg::Binary(b) => b,
+            _ => return,
+        };
+        self.running |= serde_json::from_slice::<FrameKind>(frame).is_ok_and(|f| starts_response(f.kind.as_deref()));
     }
 
     pub fn upstream_sent(&mut self, text: &str) {
@@ -265,6 +268,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     }
     let frame = frame_route(first.as_bytes());
     let warmup = frame.warmup;
+    let mut turns = TurnTracker { running: frame.creates };
     let mut route = first_frame_route(&headers, frame);
     let url = ws_url(&upstream);
     let started = Instant::now();
@@ -323,7 +327,10 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 let rejection = proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now());
                 apply_rejection(&app, &account, &rejection);
                 tried.insert(account.id.clone());
-                last_rejection = Some(String::from_utf8_lossy(&body).to_string()).filter(|s| !s.is_empty());
+                last_rejection = serde_json::from_slice::<Value>(&body).ok().and_then(|v| {
+                    let error = proxy::codex_error_object(&v)?;
+                    Some(json!({ "type": "error", "status": 429, "error": error }).to_string())
+                });
             }
             Err(ConnectError::Rejected { status, body, .. }) => {
                 let text = String::from_utf8_lossy(&body).to_string();
@@ -369,7 +376,6 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
 
     let mut shutdown = app.ws_shutdown.subscribe();
     let mut drain = app.lifecycle.watch_drain();
-    let mut turns = TurnTracker::started();
     let header_session = proxy::codex_session(&headers, &Value::Null);
     loop {
         tokio::select! {
@@ -398,7 +404,6 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     let _ = up_tx.send(UpstreamMsg::Close(None)).await;
                     break;
                 };
-                turns.client_sent(&msg);
                 let closing = matches!(msg, ClientMsg::Close(_));
                 let frame = match &msg {
                     ClientMsg::Text(t) => Some(t.as_str().as_bytes()),
@@ -409,6 +414,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                     turn.started.set(Instant::now());
                     let next = frame_route(frame);
                     if next.creates {
+                        turns.running = true;
                         turn.warmup = next.warmup;
                         turn.streamed.set(false);
                     }

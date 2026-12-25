@@ -289,8 +289,9 @@ async fn handshake_quota_rejection_fails_over() {
     ws.send(create("m")).await.unwrap();
     let err = next_json(&mut ws).await.unwrap();
     assert_eq!(
-        err["error"]["resets_in_seconds"], billing,
-        "with no known pool reset the upstream frame passes through"
+        err,
+        json!({"type": "error", "status": 429, "error": {"type": "usage_limit_reached", "resets_in_seconds": billing}}),
+        "with no known pool reset the upstream error passes through"
     );
 }
 
@@ -550,6 +551,27 @@ async fn a_draining_hub_closes_the_socket_only_after_the_turn_ends() {
         .unwrap();
     assert_eq!(rows.len(), 1, "a turn that ends during a drain is recorded");
     assert_eq!(rows[0].usage.output, 7);
+}
+
+#[tokio::test]
+async fn a_frame_that_starts_no_response_does_not_hold_a_drain() {
+    let processed = || Message::Text(json!({"type": "response.processed"}).to_string().into());
+    for (script, first) in [(WsScript::OneTurn, create("m")), (WsScript::LargeEvent(1), processed())] {
+        let h = Harness::new().await;
+        h.add(Provider::Codex, "c").await;
+        h.ws_script("at-c", script);
+        let mut ws = open(&h, &[]).await.unwrap();
+        ws.send(first).await.unwrap();
+        while !matches!(
+            next_json(&mut ws).await.unwrap()["type"].as_str(),
+            Some("response.completed" | "response.output_item.done")
+        ) {}
+        ws.send(processed()).await.unwrap();
+        next_json(&mut ws).await.unwrap();
+        h.app.lifecycle.begin_drain();
+        let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+    }
 }
 
 #[tokio::test]
