@@ -696,10 +696,10 @@ impl Usage {
             }
             anyhow::bail!("the Muse mint is throttled for {wait}s");
         }
-        let body: Value = resp.json().await?;
         if !status.is_success() {
             anyhow::bail!("usage endpoint returned HTTP {status}");
         }
+        let body: Value = resp.json().await?;
         let now = Utc::now();
         let mut snap = match e.provider {
             Provider::Claude => parse_claude_usage(&body, now),

@@ -1,7 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,6 +62,17 @@ fn day_file(dir: &std::path::Path, day: NaiveDate) -> PathBuf {
     dir.join(format!("{}.jsonl", day.format("%Y-%m-%d")))
 }
 
+fn ends_mid_line(path: &std::path::Path) -> std::io::Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    Ok(last != *b"\n")
+}
+
 impl Ledger {
     pub fn open(dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
@@ -95,6 +106,8 @@ impl Ledger {
         if !path.exists() {
             fsutil::ensure_private_dir(&self.dir)?;
             self.prune(row.at);
+        } else if ends_mid_line(&path)? {
+            line.insert(0, b'\n');
         }
         fsutil::open_private_append(&path)?.write_all(&line)?;
         self.written_at.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
@@ -395,5 +408,35 @@ pub async fn usage(State(app): State<Arc<App>>, Query(q): Query<UsageQuery>) -> 
             Json(v).into_response()
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_line_does_not_swallow_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path().join("analytics"));
+        let at = Utc::now();
+        let row = |machine: &str| Row {
+            at,
+            machine: machine.into(),
+            provider: Provider::Claude,
+            account: "claude-a".into(),
+            email: None,
+            model: None,
+            session: None,
+            usage: TokenUsage::default(),
+        };
+        ledger.append(&row("first"));
+        let path = day_file(&ledger.dir, at.date_naive());
+        let mut file = fsutil::open_private_append(&path).unwrap();
+        file.write_all(br#"{"at":"2026-01-0"#).unwrap();
+        ledger.append(&row("second"));
+        ledger.append(&row("third"));
+        let machines: Vec<_> = ledger.read(at, at).unwrap().into_iter().map(|r| r.machine).collect();
+        assert_eq!(machines, ["first", "second", "third"]);
     }
 }
