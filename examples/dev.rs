@@ -729,7 +729,6 @@ async fn add_accounts(paths: &Paths, ep: &Endpoints) -> Result<()> {
                 access_token: format!("at-{name}"),
                 refresh_token: format!("rt-{name}"),
                 expires_at: Utc::now() + chrono::Duration::days(30),
-                id_token: None,
             })
             .await?;
     }

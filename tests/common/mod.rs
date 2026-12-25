@@ -439,7 +439,6 @@ impl Harness {
                 access_token: format!("at-{name}"),
                 refresh_token: format!("rt-{name}"),
                 expires_at: Utc::now() + chrono::Duration::hours(8),
-                id_token: None,
             })
             .await
             .unwrap();
