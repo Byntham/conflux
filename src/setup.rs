@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::accounts::Provider;
+use crate::config::env_dir;
 use crate::fsutil;
 
 pub const CLAUDE_TOKEN: &str = "conflux";
@@ -37,15 +38,9 @@ impl ClientPaths {
 
     pub fn from_env() -> Result<Self> {
         let home = crate::config::home_dir()?;
-        let claude_dir = std::env::var("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".claude"));
-        let codex_dir = std::env::var("CODEX_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".codex"));
-        let grok_dir = std::env::var("GROK_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".grok"));
+        let claude_dir = env_dir("CLAUDE_CONFIG_DIR", home.join(".claude"));
+        let codex_dir = env_dir("CODEX_HOME", home.join(".codex"));
+        let grok_dir = env_dir("GROK_HOME", home.join(".grok"));
         let muse_dir = std::env::var("XDG_CONFIG_HOME")
             .ok()
             .filter(|v| Path::new(v).is_absolute())
@@ -65,6 +60,7 @@ impl ClientPaths {
 pub struct Joined {
     pub active: bool,
     #[serde(default)]
+    pub ports: BTreeSet<u16>,
     pub providers: BTreeSet<Provider>,
     pub claude_base_url: Option<Value>,
     pub claude_auth_token: Option<Value>,
@@ -83,9 +79,7 @@ pub struct Joined {
     pub muse_transport: Option<Value>,
     #[serde(default)]
     pub muse_recorded: bool,
-    #[serde(default)]
     pub claude_recorded: bool,
-    #[serde(default)]
     pub codex_recorded: bool,
 }
 
@@ -160,20 +154,26 @@ fn read_claude(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-fn write_changed(path: &Path, text: &str) -> Result<()> {
-    if std::fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
-        return Ok(());
-    }
+fn write_settings(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    fsutil::write_durable(path, text.as_bytes())
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    fsutil::write_durable(&target, text.as_bytes())?;
+    if let Some(permissions) = permissions {
+        std::fs::set_permissions(&target, permissions).with_context(|| format!("chmod {}", target.display()))?;
+    }
+    Ok(())
 }
 
 fn write_claude(path: &Path, m: Map<String, Value>) -> Result<()> {
+    if read_claude(path).is_ok_and(|old| old == m) {
+        return Ok(());
+    }
     let mut text = serde_json::to_string_pretty(&Value::Object(m))?;
     text.push('\n');
-    write_changed(path, &text)
+    write_settings(path, &text)
 }
 
 fn read_codex(path: &Path) -> Result<DocumentMut> {
@@ -198,21 +198,23 @@ fn read_codex_config(path: &Path) -> Result<DocumentMut> {
 }
 
 fn write_codex(path: &Path, doc: &DocumentMut) -> Result<()> {
-    write_changed(path, &doc.to_string())
+    let text = doc.to_string();
+    if read_codex(path).is_ok_and(|old| old.to_string() == text) {
+        return Ok(());
+    }
+    write_settings(path, &text)
 }
 
 fn grok_url(port: u16) -> String {
     format!("{}{}", base_url(port), crate::proxy::GROK_PREFIX.trim_end_matches('/'))
 }
 
-fn grok_installed(paths: &ClientPaths) -> bool {
-    paths.grok_config.parent().is_some_and(Path::is_dir)
+fn installed(settings: &Path) -> bool {
+    settings.parent().is_some_and(Path::is_dir)
 }
 
 fn grok_has_login(paths: &ClientPaths) -> bool {
-    let Some(auth) = paths.grok_config.parent().map(|d| d.join("auth.json")) else {
-        return false;
-    };
+    let auth = paths.grok_config.with_file_name("auth.json");
     if std::fs::read_to_string(&auth).is_ok_and(|s| s.trim().is_empty()) {
         return false;
     }
@@ -232,26 +234,15 @@ fn read_grok(path: &Path) -> Result<DocumentMut> {
             anyhow::bail!("`{table}` in {} is not a table", path.display());
         }
     }
-    let item = |table: &str, key: &str| doc.get(table).and_then(|t| t.get(key));
-    let wrong = [
-        (
-            "endpoints",
-            "cli_chat_proxy_base_url",
-            item("endpoints", "cli_chat_proxy_base_url").is_some_and(|v| !v.is_str()),
-        ),
-        (
-            "auth",
-            "auth_provider_command",
-            item("auth", "auth_provider_command").is_some_and(|v| !v.is_str()),
-        ),
-        (
-            "auth",
-            "auth_token_ttl",
-            item("auth", "auth_token_ttl").is_some_and(|v| !v.is_integer()),
-        ),
-    ];
-    if let Some((table, key, _)) = wrong.into_iter().find(|w| w.2) {
-        anyhow::bail!("`{table}.{key}` in {} has the wrong type", path.display());
+    for (table, key, wanted) in [
+        ("endpoints", "cli_chat_proxy_base_url", "string"),
+        ("auth", "auth_provider_command", "string"),
+        ("auth", "auth_token_ttl", "integer"),
+    ] {
+        let item = doc.get(table).and_then(|t| t.get(key));
+        if item.is_some_and(|v| v.type_name() != wanted) {
+            anyhow::bail!("`{table}.{key}` in {} has the wrong type", path.display());
+        }
     }
     Ok(doc)
 }
@@ -360,6 +351,16 @@ fn conflux_table(port: u16) -> Table {
     t["requires_openai_auth"] = value(false);
     t["supports_websockets"] = value(true);
     t
+}
+
+fn table_text(mut t: Table) -> String {
+    t.decor_mut().clear();
+    t.set_implicit(false);
+    t.set_dotted(false);
+    t.set_position(None);
+    let mut doc = DocumentMut::new();
+    doc["t"] = Item::Table(t);
+    doc.to_string().trim_start_matches("[t]\n").to_string()
 }
 
 fn ours_claude(port: u16) -> (Value, Value) {
@@ -498,7 +499,11 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
     let routed = |p: Provider| joined.active && joined.providers.contains(&p);
     let [claude_on, codex_on, grok_on, muse_on] =
         [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Muse].map(routed);
-    let muse_installed = paths.muse_settings.parent().is_some_and(Path::is_dir);
+    let mut ports = joined.ports.clone();
+    ports.insert(port);
+    if joined.active {
+        joined.ports = ports.clone();
+    }
 
     let mut claude = (claude_on || joined.claude_recorded)
         .then(|| read_claude(&paths.claude_settings))
@@ -507,14 +512,14 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         .then(|| read_codex_config(&paths.codex_config))
         .transpose()?;
     let mut grok = if grok_on {
-        grok_installed(paths)
+        installed(&paths.grok_config)
     } else {
         joined.grok_recorded && paths.grok_config.exists()
     }
     .then(|| read_grok(&paths.grok_config))
     .transpose()?;
     let mut muse = if muse_on {
-        muse_installed
+        installed(&paths.muse_settings)
     } else {
         joined.muse_recorded && paths.muse_settings.exists()
     }
@@ -533,8 +538,8 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         joined.codex_table = doc
             .get("model_providers")
             .and_then(|p| p.get(CODEX_PROVIDER))
-            .and_then(Item::as_table)
-            .map(|t| t.to_string());
+            .and_then(|t| t.clone().into_table().ok())
+            .map(table_text);
         joined.codex_recorded = true;
     }
     if let Some(g) = grok.as_ref().filter(|_| grok_on && !joined.grok_recorded) {
@@ -549,21 +554,27 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         if claude_on {
             route_claude(m, port)?;
         } else {
-            unroute_claude(m, &joined, port);
+            for &port in &ports {
+                unroute_claude(m, &joined, port);
+            }
         }
     }
     if let Some(doc) = codex.as_mut() {
         if codex_on {
             route_codex(doc, port);
         } else {
-            unroute_codex(doc, &joined, port);
+            for &port in &ports {
+                unroute_codex(doc, &joined, port);
+            }
         }
     }
     if let Some(doc) = grok.as_mut() {
         if grok_on {
             route_grok(paths, &joined, doc, port);
         } else {
-            unroute_grok(&joined, doc, port);
+            for &port in &ports {
+                unroute_grok(&joined, doc, port);
+            }
         }
     }
     if let Some(m) = muse.as_mut() {
@@ -571,7 +582,9 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
             m.entry("schema_version").or_insert(Value::from(1));
             m.insert("endpoint_transport".into(), muse_transport(port));
         } else {
-            restore_value(m, "endpoint_transport", &muse_transport(port), &joined.muse_transport);
+            for &port in &ports {
+                restore_value(m, "endpoint_transport", &muse_transport(port), &joined.muse_transport);
+            }
         }
     }
 
@@ -597,6 +610,9 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         write_claude(&paths.muse_settings, m)?;
     }
 
+    if !joined.active {
+        joined.ports.clear();
+    }
     joined.claude_recorded &= claude_on;
     joined.codex_recorded &= codex_on;
     joined.grok_recorded &= grok_on;
@@ -695,23 +711,18 @@ mod tests {
         let grok_dir = p.grok_config.parent().unwrap();
         std::fs::create_dir_all(grok_dir).unwrap();
         let read = || -> toml::Value { toml::from_str(&std::fs::read_to_string(&p.grok_config).unwrap()).unwrap() };
-        std::fs::write(grok_dir.join("auth.json"), "").unwrap();
-        apply(&p, &conf, 8317).unwrap();
-        assert_eq!(
-            read()["auth"]["auth_provider_command"].as_str(),
-            Some(GROK_AUTH_COMMAND)
-        );
-
-        std::fs::write(
-            grok_dir.join("auth.json"),
+        for no_login in [
+            "",
             r#"{"https://auth.x.ai::client":{"auth_mode":"external","key":"conflux"}}"#,
-        )
-        .unwrap();
-        apply(&p, &conf, 8317).unwrap();
-        assert_eq!(
-            read()["auth"]["auth_provider_command"].as_str(),
-            Some(GROK_AUTH_COMMAND)
-        );
+        ] {
+            std::fs::write(grok_dir.join("auth.json"), no_login).unwrap();
+            apply(&p, &conf, 8317).unwrap();
+            assert_eq!(
+                read()["auth"]["auth_provider_command"].as_str(),
+                Some(GROK_AUTH_COMMAND),
+                "{no_login}"
+            );
+        }
         for login in [
             r#"{"https://auth.x.ai::client":{"auth_mode":"external","key":"sso-token"}}"#,
             r#"{"https://auth.x.ai::client":{"auth_mode":"oidc","key":"k"}}"#,
@@ -911,12 +922,131 @@ mod tests {
     }
 
     #[test]
-    fn missing_files_are_created_and_removed_cleanly() {
+    fn a_port_change_before_off_still_restores_every_tool() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, conf) = paths(d.path());
+        let files = [
+            (&p.claude_settings, "{\n  \"theme\": \"dark\"\n}\n"),
+            (
+                &p.codex_config,
+                "model_provider = \"conflux\"\n[model_providers.conflux]\nname = \"mine\"\n",
+            ),
+            (
+                &p.grok_config,
+                "[endpoints]\ncli_chat_proxy_base_url = \"https://example.com\"\n",
+            ),
+            (&p.muse_settings, "{\n  \"schema_version\": 1\n}\n"),
+        ];
+        for (path, before) in files {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, before).unwrap();
+        }
+        let restored = || {
+            for (path, before) in files {
+                assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+            }
+        };
+
+        apply(&p, &conf, 8317).unwrap();
+        restore(&p, &conf, 9000).unwrap();
+        restored();
+
+        apply(&p, &conf, 8317).unwrap();
+        let default = ClientPaths::under(&d.path().join("default"));
+        for tool in [&default.grok_config, &default.muse_settings] {
+            std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        }
+        apply(&default, &conf, 9000).unwrap();
+        restore(&p, &conf, 9000).unwrap();
+        restored();
+
+        apply(&p, &conf, 8317).unwrap();
+        set_providers(&p, &conf, 9000, BTreeSet::new()).unwrap();
+        restored();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_port_change_that_failed_halfway_is_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        for port in [8317, 9000, 9001] {
+            let d = tempfile::tempdir().unwrap();
+            let (p, conf) = paths(d.path());
+            apply(&p, &conf, 8317).unwrap();
+            let codex_dir = p.codex_config.parent().unwrap();
+            std::fs::set_permissions(codex_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert!(apply(&p, &conf, 9000).is_err());
+            std::fs::set_permissions(codex_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            restore(&p, &conf, port).unwrap();
+            assert_eq!(std::fs::read_to_string(&p.claude_settings).unwrap(), "{}\n");
+            assert_eq!(std::fs::read_to_string(&p.codex_config).unwrap(), "");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn off_leaves_read_only_files_with_nothing_of_ours_alone() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let (p, conf) = paths(d.path());
         apply(&p, &conf, 8317).unwrap();
+        let store = d.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        for (file, name, text) in [
+            (&p.claude_settings, "settings.json", r#"{"theme":"dark"}"#),
+            (&p.codex_config, "config.toml", "model = \"mine\""),
+        ] {
+            std::fs::write(store.join(name), text).unwrap();
+            std::fs::remove_file(file).unwrap();
+            std::os::unix::fs::symlink(store.join(name), file).unwrap();
+        }
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let restored = restore(&p, &conf, 8317);
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+        restored.unwrap();
+        assert!(p.claude_settings.is_symlink() && p.codex_config.is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_settings_file_stays_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (p, conf) = paths(d.path());
+        std::fs::create_dir_all(p.codex_config.parent().unwrap()).unwrap();
+        let real = d.path().join("dotfiles.toml");
+        std::fs::write(&real, CODEX).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("../dotfiles.toml", &p.codex_config).unwrap();
+
+        apply(&p, &conf, 8317).unwrap();
+        assert!(std::fs::read_to_string(&real).unwrap().contains("127.0.0.1:8317"));
         restore(&p, &conf, 8317).unwrap();
-        assert_eq!(std::fs::read_to_string(&p.claude_settings).unwrap().trim(), "{}");
-        assert_eq!(std::fs::read_to_string(&p.codex_config).unwrap().trim(), "");
+        assert!(p.codex_config.is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), CODEX);
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn a_conflux_provider_of_your_own_comes_back_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, conf) = paths(d.path());
+        std::fs::create_dir_all(p.codex_config.parent().unwrap()).unwrap();
+        for mine in [
+            "[model_providers.conflux]\nname = \"mine\"\n\n[model_providers.conflux.http_headers]\nx-team = \"blue\"\n",
+            "[model_providers.conflux.http_headers]\nx-team = \"blue\"\n\n[model_providers.conflux]\nname = \"mine\"\n",
+            "[model_providers]\nconflux = { name = \"mine\", http_headers = { x-team = \"blue\" } }\n",
+            "[model_providers]\nconflux.name = \"mine\"\nconflux.http_headers.x-team = \"blue\"\n",
+        ] {
+            std::fs::write(&p.codex_config, mine).unwrap();
+            apply(&p, &conf, 8317).unwrap();
+            restore(&p, &conf, 8317).unwrap();
+            let after = std::fs::read_to_string(&p.codex_config).unwrap();
+            assert_eq!(
+                after.parse::<toml::Table>().unwrap(),
+                mine.parse::<toml::Table>().unwrap(),
+                "{after}"
+            );
+        }
     }
 }
