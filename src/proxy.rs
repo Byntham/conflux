@@ -169,18 +169,18 @@ pub fn apply_account_auth(provider: Provider, account: &AccountEntry, h: &mut He
     }
     match provider {
         Provider::Claude => {
-            let beta = h
-                .get("anthropic-beta")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let has = beta.split(',').any(|b| b.trim() == CLAUDE_OAUTH_BETA);
-            let merged = match (has, beta.trim().is_empty()) {
-                (true, _) => beta,
-                (false, true) => CLAUDE_OAUTH_BETA.to_string(),
-                (false, false) => format!("{beta},{CLAUDE_OAUTH_BETA}"),
-            };
-            if let Ok(v) = HeaderValue::from_str(&merged) {
+            let mut betas: Vec<_> = h
+                .get_all("anthropic-beta")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .collect();
+            if !betas.contains(&CLAUDE_OAUTH_BETA) {
+                betas.push(CLAUDE_OAUTH_BETA);
+            }
+            if let Ok(v) = HeaderValue::from_str(&betas.join(",")) {
                 h.insert("anthropic-beta", v);
             }
         }
@@ -518,12 +518,12 @@ async fn read_limited(resp: reqwest::Response, limit: usize) -> Bytes {
     Bytes::from(out)
 }
 
-async fn read_request_body(body: Body, limit: usize) -> Option<Bytes> {
+async fn read_request_body(body: Body, limit: usize) -> Result<Option<Bytes>, axum::Error> {
     let oversized = body.size_hint().lower() > limit as u64;
     let mut out = Vec::new();
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.ok()?;
+        let chunk = chunk?;
         let needed = out.len() + chunk.len();
         if oversized || needed > limit {
             let mut discarded = needed;
@@ -533,7 +533,7 @@ async fn read_request_body(body: Body, limit: usize) -> Option<Bytes> {
             {
                 discarded += chunk.len();
             }
-            return None;
+            return Ok(None);
         }
         if needed > out.capacity() {
             let target = (2 * out.capacity()).max(needed).min(limit);
@@ -541,7 +541,7 @@ async fn read_request_body(body: Body, limit: usize) -> Option<Bytes> {
         }
         out.extend_from_slice(&chunk);
     }
-    Some(Bytes::from(out))
+    Ok(Some(Bytes::from(out)))
 }
 
 struct Attempt<'a> {
@@ -629,13 +629,22 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         );
     }
     let body = match read_request_body(body, MAX_REQUEST_BODY).await {
-        Some(b) => b,
-        None => {
+        Ok(Some(b)) => b,
+        Ok(None) => {
             return provider_error(
                 provider,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request_too_large",
                 "conflux: request body is over 1 GiB",
+            );
+        }
+        Err(e) => {
+            tracing::warn!("could not read a request body: {e}");
+            return provider_error(
+                provider,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "conflux: could not read the request body",
             );
         }
     };
@@ -913,10 +922,10 @@ mod tests {
             Body::from_stream(futures_util::stream::iter(chunks))
         };
         for body in [Body::from(vec![b'x'; 10]), chunked(10)] {
-            assert_eq!(read_request_body(body, 10).await.unwrap().len(), 10);
+            assert_eq!(read_request_body(body, 10).await.unwrap().unwrap().len(), 10);
         }
         for body in [Body::from(vec![b'x'; 11]), chunked(11)] {
-            assert!(read_request_body(body, 10).await.is_none());
+            assert!(read_request_body(body, 10).await.unwrap().is_none());
         }
     }
 

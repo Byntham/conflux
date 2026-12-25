@@ -36,6 +36,42 @@ async fn swaps_client_auth_for_account_token() {
 }
 
 #[tokio::test]
+async fn every_client_beta_header_reaches_claude_once() {
+    for sent in [&["a", "b, c"][..], &["a", "oauth-2025-04-20", "b, c"]] {
+        let h = Harness::new().await;
+        h.add(Provider::Claude, "a").await;
+        let mut req = h.claude(json!({}));
+        for beta in sent {
+            req = req.header("anthropic-beta", *beta);
+        }
+        assert_eq!(req.send().await.unwrap().status(), 200);
+        let seen = &h.fake.http_headers.lock().unwrap()[0];
+        assert_eq!(seen.get_all("anthropic-beta").iter().count(), 1);
+        let mut betas: Vec<_> = seen["anthropic-beta"].to_str().unwrap().split(',').collect();
+        betas.sort_unstable();
+        assert_eq!(betas, ["a", "b", "c", "oauth-2025-04-20"], "sent {sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_request_body_is_not_called_too_large() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", h.port)).await.unwrap();
+    let request = format!(
+        "POST /v1/responses HTTP/1.1\r\nhost: 127.0.0.1:{}\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{{}}\r\nnot-a-size\r\n",
+        h.port
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    assert!(answer.contains("could not read the request body"), "{answer}");
+    assert_eq!(h.hits_for("at-c"), 0);
+}
+
+#[tokio::test]
 async fn passes_compressed_bytes_through_unchanged() {
     let h = Harness::new().await;
     h.add(Provider::Claude, "a").await;
