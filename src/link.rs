@@ -22,7 +22,7 @@ use crate::app::App;
 use crate::config::{Config, Endpoints, Paths, Role};
 use crate::lifecycle::Lifecycle;
 use crate::setup::{self, ClientPaths};
-use crate::tailnet::{self, Peer, TailnetSelf, Tailscale};
+use crate::tailnet::{self, Caller, Peer, TailnetSelf, Tailscale};
 use crate::update::{UpdateStatus, Updater};
 use crate::{dashboard, node, update};
 
@@ -101,17 +101,12 @@ fn peer_name(peer: &Peer, address: IpAddr) -> String {
 }
 
 async fn tailnet_status(app: &App) -> Result<Value, ApiError> {
-    let tailscale = app.tailscale.clone();
-    tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Tailscale is not running on the hub".into(),
-            )
-        })
+    tailnet::read_status(&app.tailscale).await.ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Tailscale is not running on the hub".into(),
+        )
+    })
 }
 
 async fn probe(app: &App, address: IpAddr) -> &'static str {
@@ -360,13 +355,16 @@ impl Waiting {
     }
 
     pub fn routes(self: &Arc<Self>) -> axum::Router {
+        let owner_only = axum::Router::new()
+            .route("/conflux/api/update", post(update_self))
+            .route("/conflux/api/update/check", post(check_update))
+            .layer(axum::middleware::from_fn_with_state(self.clone(), require_owner));
         axum::Router::new()
+            .merge(owner_only)
             .route("/conflux/link", get(offer).post(accept))
             .route("/conflux/api/hubs", get(find_hubs))
             .route("/conflux/api/join", post(join_hub))
             .route("/conflux/api/status", get(waiting_status))
-            .route("/conflux/api/update", post(update_self))
-            .route("/conflux/api/update/check", post(check_update))
             .fallback(not_linked)
             .layer(axum::middleware::from_fn_with_state(self.clone(), guard))
             .with_state(self.clone())
@@ -398,20 +396,17 @@ impl Waiting {
     async fn listen_on_tailnet(self: Arc<Self>) -> Vec<JoinHandle<()>> {
         let mut bound = HashSet::new();
         let mut servers = Vec::new();
+        let mut found = TailnetSelf::default();
         let stopped = self.stopped();
         tokio::pin!(stopped);
         loop {
-            let tailscale = self.tailscale.clone();
-            let found = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-                .await
-                .ok()
-                .flatten()
-                .map(|v| TailnetSelf::from_status(&v))
-                .unwrap_or_default();
-            let mut hosts = access::local_hosts(self.port);
-            hosts.extend(found.host_headers(self.port));
-            *self.allowed_hosts.write().unwrap() = hosts;
-            for ip in found.ips {
+            if let Some(status) = tailnet::read_status(&self.tailscale).await {
+                found = TailnetSelf::from_status(&status);
+                let mut hosts = access::local_hosts(self.port);
+                hosts.extend(found.host_headers(self.port));
+                *self.allowed_hosts.write().unwrap() = hosts;
+            }
+            for &ip in &found.ips {
                 if bound.contains(&ip) {
                     continue;
                 }
@@ -439,6 +434,21 @@ async fn guard(State(w): State<Arc<Waiting>>, req: Request, next: Next) -> Respo
         Verdict::Allow => next.run(req).await,
         Verdict::Deny(status, message) => refuse(status, message),
     }
+}
+
+async fn require_owner(
+    State(w): State<Arc<Waiting>>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !w.identify(from.ip()).await.is_owner() {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "conflux could not confirm that you own this machine",
+        );
+    }
+    next.run(req).await
 }
 
 async fn offer(State(w): State<Arc<Waiting>>) -> Json<Value> {
@@ -515,23 +525,18 @@ pub fn update_this_machine<H: update::Handoff>(
         .as_ref()
         .is_none_or(|only| only.iter().any(|name| name == hostname))
     {
-        let obstacle = if !update::is_newer(version, update::CURRENT) {
-            Some("already up to date")
+        let mut skip = |reason| skipped.push(json!({ "machine": hostname, "reason": reason }));
+        if !update::is_newer(version, update::CURRENT) {
+            skip("already up to date");
         } else if !updater.claim(version) {
-            Some("already updating")
+            skip("already updating");
         } else {
-            None
-        };
-        match obstacle {
-            Some(reason) => skipped.push(json!({ "machine": hostname, "reason": reason })),
-            None => {
-                started.push(hostname.to_string());
-                tokio::spawn(
-                    updater
-                        .clone()
-                        .run_claimed(version.to_string(), lifecycle.clone(), handoff),
-                );
-            }
+            started.push(hostname.to_string());
+            tokio::spawn(
+                updater
+                    .clone()
+                    .run_claimed(version.to_string(), lifecycle.clone(), handoff),
+            );
         }
     }
     json!({ "version": version, "started": started, "skipped": skipped })
@@ -545,12 +550,8 @@ async fn not_linked() -> Response {
 }
 
 async fn accept(State(w): State<Arc<Waiting>>, ConnectInfo(from): ConnectInfo<SocketAddr>) -> Response {
-    let tailscale = w.tailscale.clone();
     let caller = from.ip();
-    let owner = tokio::task::spawn_blocking(move || tailnet::identify(&tailscale, caller))
-        .await
-        .is_ok_and(|caller| matches!(caller, tailnet::Caller::Peer(p) if p.owner));
-    if !owner {
+    if !matches!(w.identify(caller).await, Caller::Peer(p) if p.owner) {
         return refuse(
             StatusCode::FORBIDDEN,
             "the hub must belong to the same Tailscale user as this machine",
@@ -627,11 +628,15 @@ impl Waiting {
         }
     }
 
-    async fn online_peers(&self) -> Option<Vec<Peer>> {
+    async fn identify(&self, caller: IpAddr) -> Caller {
         let tailscale = self.tailscale.clone();
-        let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
+        tokio::task::spawn_blocking(move || tailnet::identify(&tailscale, caller))
             .await
-            .ok()??;
+            .unwrap_or(Caller::Unknown)
+    }
+
+    async fn online_peers(&self) -> Option<Vec<Peer>> {
+        let status = tailnet::read_status(&self.tailscale).await?;
         Some(tailnet::online_peers(&status))
     }
 

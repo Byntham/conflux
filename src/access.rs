@@ -41,12 +41,8 @@ pub enum Verdict {
 }
 
 pub fn check(allowed_hosts: &[String], method: &Method, path: &str, headers: &http::HeaderMap) -> Verdict {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
         return Verdict::Deny(StatusCode::MISDIRECTED_REQUEST, "host not allowed");
     }
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());

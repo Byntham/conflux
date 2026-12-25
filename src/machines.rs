@@ -64,14 +64,26 @@ struct Link {
     address: IpAddr,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Entry {
     report: Report,
     last_seen: DateTime<Utc>,
+    #[serde(default)]
     node: Option<String>,
+    #[serde(default)]
     guest: bool,
+    #[serde(default)]
     tailnet_name: Option<String>,
+    #[serde(default)]
     user: Option<String>,
+    #[serde(skip)]
     link: Option<Link>,
+}
+
+impl Machine {
+    pub fn key(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.hostname)
+    }
 }
 
 impl Entry {
@@ -113,20 +125,6 @@ impl Entry {
             ask: self.report.ask.clone().unwrap_or_default(),
         }
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Saved {
-    report: Report,
-    last_seen: DateTime<Utc>,
-    #[serde(default)]
-    node: Option<String>,
-    #[serde(default)]
-    guest: bool,
-    #[serde(default)]
-    tailnet_name: Option<String>,
-    #[serde(default)]
-    user: Option<String>,
 }
 
 #[derive(Default)]
@@ -199,17 +197,13 @@ impl Machines {
         }
     }
 
-    pub async fn wait_for(&self, hostname: &str, limit: Duration, done: impl Fn(&Machine) -> bool) -> bool {
+    pub async fn wait_for(&self, key: &str, limit: Duration, done: impl Fn(&Machine) -> bool) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
         loop {
             let reported = self.reported.notified();
             tokio::pin!(reported);
             reported.as_mut().enable();
-            if self
-                .list()
-                .iter()
-                .any(|m| m.hostname == hostname && !m.guest && done(m))
-            {
+            if self.list().iter().any(|m| m.key() == key && !m.guest && done(m)) {
                 return true;
             }
             if tokio::time::timeout_at(deadline, reported).await.is_err() {
@@ -228,11 +222,11 @@ impl Machines {
         }
     }
 
-    pub fn send(&self, hostname: &str, command: Value) -> bool {
+    pub fn send(&self, key: &str, command: Value) -> bool {
         let map = self.map.lock().unwrap();
-        map.values()
-            .filter(|e| !e.guest && e.report.hostname == hostname)
-            .find_map(|e| e.link.as_ref())
+        map.get(key)
+            .filter(|e| !e.guest)
+            .and_then(|e| e.link.as_ref())
             .is_some_and(|l| l.commands.send(command).is_ok())
     }
 
@@ -262,39 +256,20 @@ impl Machines {
 
     pub fn export(&self) -> Value {
         let now = Utc::now();
-        let map = self.map.lock().unwrap();
-        let known: Vec<_> = map
-            .values()
-            .map(|e| Saved {
-                report: e.report.clone(),
-                last_seen: if e.link.is_some() { now } else { e.last_seen },
-                node: e.node.clone(),
-                guest: e.guest,
-                tailnet_name: e.tailnet_name.clone(),
-                user: e.user.clone(),
-            })
-            .collect();
-        json!(known)
+        let mut map = self.map.lock().unwrap();
+        for entry in map.values_mut().filter(|e| e.link.is_some()) {
+            entry.last_seen = now;
+        }
+        json!(map.values().collect::<Vec<_>>())
     }
 
     pub fn import(&self, state: &Value) {
-        let Ok(known) = serde_json::from_value::<Vec<Saved>>(state.clone()) else {
+        let Ok(known) = serde_json::from_value::<Vec<Entry>>(state.clone()) else {
             return;
         };
         let mut map = self.map.lock().unwrap();
-        for saved in known {
-            let entry = Entry {
-                report: Report {
-                    update: Value::Null,
-                    ..saved.report
-                },
-                last_seen: saved.last_seen,
-                node: saved.node,
-                guest: saved.guest,
-                tailnet_name: saved.tailnet_name,
-                user: saved.user,
-                link: None,
-            };
+        for mut entry in known {
+            entry.report.update = Value::Null;
             map.insert(entry.key(), entry);
         }
     }
@@ -416,16 +391,8 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
                     break;
                 }
             }
-            changed = accounts.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-            }
-            changed = access_changed.changed(), if guest.is_some() => {
-                if changed.is_err() {
-                    break;
-                }
-            }
+            _ = accounts.changed() => {}
+            _ = access_changed.changed(), if guest.is_some() => {}
             report = next_report(&mut node) => match report {
                 Some(Some(report)) => {
                     ask = report.ask.clone().unwrap_or_default();

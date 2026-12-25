@@ -43,7 +43,7 @@ claude_code_only = true
 | --- | --- | --- |
 | `role` | `"hub"` | `"hub"`, `"node"`, or `"waiting"`. Use `conflux join` or `conflux wait` to change it. |
 | `hub` | none | The hub's tailnet name or IP address, on a node. A node updates it on its own after a hub move. |
-| `port` | `8317` | The port conflux listens on. A node expects the hub on the same port, so every machine must use the same value. After you change it, run `conflux on` on that machine so the coding tools use the new port, then restart their sessions. |
+| `port` | `8317` | The port conflux listens on. Port 80 does not work. A node expects the hub on the same port, so every machine must use the same value. After you change it, run `conflux on` on that machine so the coding tools use the new port, then restart their sessions. |
 | `claude_code_only` | `true` | When true, the hub refuses requests for Claude accounts that don't come from Claude Code. |
 
 ## Environment variables

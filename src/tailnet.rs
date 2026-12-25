@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -32,7 +32,12 @@ fn run_tailscale(args: &[&str]) -> Option<Value> {
 }
 
 pub fn status(tailscale: &Tailscale) -> Option<Value> {
-    tailscale(&["status", "--json"])
+    tailscale(&["status", "--json"]).filter(|status| status["BackendState"] != "NoState")
+}
+
+pub async fn read_status(tailscale: &Tailscale) -> Option<Value> {
+    let tailscale = tailscale.clone();
+    tokio::task::spawn_blocking(move || status(&tailscale)).await.ok()?
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +81,6 @@ pub struct Identity {
     pub node: String,
     pub name: Option<String>,
     pub user: Option<String>,
-    pub tagged: bool,
     pub owner: bool,
 }
 
@@ -125,7 +129,6 @@ pub fn identify(tailscale: &Tailscale, caller: IpAddr) -> Caller {
         node: node.to_string(),
         name: normalized_name(&whois["Node"]["Name"]),
         user: whois["UserProfile"]["LoginName"].as_str().map(str::to_string),
-        tagged,
         owner: whois["UserProfile"]["ID"] == me["UserID"] && !tagged && !has_tags(&me),
     })
 }
@@ -177,17 +180,9 @@ impl TailnetSelf {
     }
 
     pub fn host_headers(&self, port: u16) -> Vec<String> {
-        let mut out = Vec::new();
-        for ip in &self.ips {
-            out.push(match ip {
-                IpAddr::V4(v4) => format!("{v4}:{port}"),
-                IpAddr::V6(v6) => format!("[{v6}]:{port}"),
-            });
-        }
-        for name in self.names() {
-            out.push(format!("{name}:{port}"));
-        }
-        out
+        let ips = self.ips.iter().map(|ip| SocketAddr::new(*ip, port).to_string());
+        let names = self.names().into_iter().map(|name| format!("{name}:{port}"));
+        ips.chain(names).collect()
     }
 
     pub fn names(&self) -> Vec<String> {

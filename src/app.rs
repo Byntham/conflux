@@ -100,14 +100,13 @@ impl App {
     }
 
     pub fn on_tailnet(cfg: Config, paths: &Paths, ep: Endpoints, tailscale: Tailscale) -> Result<Arc<Self>> {
-        Self::with_lifecycle(cfg, paths, ep, TailnetSelf::default(), Arc::default(), tailscale)
+        Self::with_lifecycle(cfg, paths, ep, Arc::default(), tailscale)
     }
 
     fn with_lifecycle(
         cfg: Config,
         paths: &Paths,
         ep: Endpoints,
-        tailnet: TailnetSelf,
         lifecycle: Arc<Lifecycle>,
         tailscale: Tailscale,
     ) -> Result<Arc<Self>> {
@@ -131,11 +130,10 @@ impl App {
         usage.set_paused(moving);
         let router = Router::new(store.clone(), usage.clone());
         let prices = Arc::new(Prices::new(ep.prices.clone(), Some(paths.prices_file())));
-        let mut allowed_hosts = access::local_hosts(cfg.port);
-        allowed_hosts.extend(tailnet.host_headers(cfg.port));
         let updater = Updater::new(&ep.releases);
         let hostname = std::env::var("CONFLUX_HOSTNAME").ok();
         Ok(Arc::new(Self {
+            allowed_hosts: RwLock::new(access::local_hosts(cfg.port)),
             cfg,
             ep,
             store,
@@ -145,10 +143,9 @@ impl App {
             proxy_http: proxy_client(),
             control_http,
             logins: Logins::default(),
-            allowed_hosts: RwLock::new(allowed_hosts),
             machines: Machines::default(),
             guests: Guests::load(&guests::guests_file(paths))?,
-            tailnet: RwLock::new(tailnet),
+            tailnet: RwLock::default(),
             use_tailnet_name: hostname.is_none(),
             hostname: hostname.unwrap_or_else(tailnet::local_hostname),
             paths: paths.clone(),
@@ -223,25 +220,26 @@ impl App {
         self.machines.refresh_names(&names);
     }
 
+    async fn update_tailnet(&self) {
+        if let Some(status) = tailnet::read_status(&self.tailscale).await {
+            self.refresh_names(&status);
+            let found = TailnetSelf::from_status(&status);
+            if found != *self.tailnet.read().unwrap() {
+                self.apply_tailnet(found);
+            }
+        }
+    }
+
     async fn watch_tailnet(self: Arc<Self>, mut bound: HashSet<IpAddr>) {
         let mut warned = false;
         loop {
-            let tailscale = self.tailscale.clone();
-            let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            self.refresh_names(&status);
-            let found = TailnetSelf::from_status(&status);
-            if found.ips.is_empty() && !warned {
+            self.update_tailnet().await;
+            let ips = self.tailnet.read().unwrap().ips.clone();
+            if ips.is_empty() && !warned {
                 tracing::warn!("Tailscale was not detected; the hub is only reachable from this machine for now");
                 warned = true;
             }
-            if found != *self.tailnet.read().unwrap() {
-                self.apply_tailnet(found.clone());
-            }
-            for ip in found.ips {
+            for ip in ips {
                 if bound.contains(&ip) {
                     continue;
                 }
@@ -355,11 +353,10 @@ impl App {
         (state, later)
     }
 
-    fn import_later(&self, change: &Value) {
-        self.requests.import_later(&change["request"]);
-    }
-
     fn import_state(&self, state: &Value) {
+        if let Ok(tailnet) = serde_json::from_value(state["tailnet"].clone()) {
+            self.apply_tailnet(tailnet);
+        }
         self.router.import(&state["router"]);
         self.usage.import(&state["usage"]);
         self.requests.import(&state["requests"]);
@@ -569,12 +566,8 @@ pub async fn serve(cfg: Config, paths: Paths, ep: Endpoints) -> Result<()> {
             None
         }
     };
-    let tailnet = takeover
-        .as_ref()
-        .and_then(|t| serde_json::from_value(t.state["tailnet"].clone()).ok())
-        .unwrap_or_default();
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
-    let app = App::with_lifecycle(cfg, &paths, ep, tailnet, lifecycle.clone(), tailnet::system_tailscale())?;
+    let app = App::with_lifecycle(cfg, &paths, ep, lifecycle.clone(), tailnet::system_tailscale())?;
     if let Some(takeover) = &takeover {
         app.import_state(&takeover.state);
     }
@@ -597,7 +590,9 @@ pub async fn serve(cfg: Config, paths: Paths, ep: Endpoints) -> Result<()> {
     if let Some(takeover) = takeover {
         let app = app.clone();
         takeover
-            .ready(Some(app.lifecycle.in_flight()), move |change| app.import_later(&change))
+            .ready(Some(app.lifecycle.in_flight()), move |change| {
+                app.requests.import_later(&change["request"])
+            })
             .await?;
     }
     lifecycle.restart_if_hung(addr);
@@ -609,4 +604,35 @@ pub async fn serve(cfg: Config, paths: Paths, ep: Endpoints) -> Result<()> {
     }
     lifecycle.drained().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_status_keeps_the_hubs_names_until_tailscale_reports_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Arc::new(Mutex::new(None));
+        let answer = status.clone();
+        let app = App::on_tailnet(
+            Config::default(),
+            &Paths::under(dir.path()),
+            Endpoints::all_at("http://127.0.0.1:9"),
+            Arc::new(move |_: &[&str]| answer.lock().unwrap().clone()),
+        )
+        .unwrap();
+        let poll_once = async |answer: Option<Value>| {
+            *status.lock().unwrap() = answer;
+            app.update_tailnet().await;
+            app.allowed_hosts.read().unwrap()[3..].to_vec()
+        };
+        let named = |name: &str| Some(json!({ "Self": { "HostName": name } }));
+
+        assert_eq!(poll_once(named("old-hub")).await, ["old-hub:8317"]);
+        assert_eq!(poll_once(None).await, ["old-hub:8317"]);
+        let restarting = json!({ "BackendState": "NoState", "Self": { "HostName": "os-name" } });
+        assert_eq!(poll_once(Some(restarting)).await, ["old-hub:8317"]);
+        assert_eq!(poll_once(named("new-hub")).await, ["new-hub:8317"]);
+    }
 }

@@ -85,6 +85,10 @@ fn not_found(what: &str) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, format!("{what} not found"))
 }
 
+fn bad_request(message: &str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, message.into())
+}
+
 #[derive(Serialize)]
 pub struct AccountView {
     pub id: String,
@@ -230,7 +234,7 @@ pub async fn update(State(app): State<Arc<App>>, Json(req): Json<UpdateRequest>)
         } else if !is_hub
             && !app
                 .machines
-                .send(&m.hostname, json!({ "type": "update", "version": version }))
+                .send(m.key(), json!({ "type": "update", "version": version }))
         {
             Some("offline")
         } else {
@@ -282,17 +286,7 @@ pub async fn update_machine(
             .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
         return Ok(Json(done));
     }
-    let named: Vec<_> = app
-        .machines
-        .list()
-        .into_iter()
-        .filter(|m| m.hostname == hostname)
-        .collect();
-    let machine = named
-        .iter()
-        .find(|m| !m.guest)
-        .or(named.first())
-        .ok_or_else(|| not_found("machine"))?;
+    let (machine, _) = app.machines.find(&hostname).ok_or_else(|| not_found("machine"))?;
     if machine.guest {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -309,12 +303,12 @@ pub async fn update_machine(
             format!("{hostname} runs an older conflux. Update it to change its routing from here."),
         ));
     }
-    if !app.machines.send(&hostname, machines::set_routing(on)) {
+    if !app.machines.send(machine.key(), machines::set_routing(on)) {
         return Err(offline());
     }
     if !app
         .machines
-        .wait_for(&hostname, ROUTING_CONFIRM_LIMIT, |m| m.routing == Some(on))
+        .wait_for(machine.key(), ROUTING_CONFIRM_LIMIT, |m| m.routing == Some(on))
         .await
     {
         return Err(ApiError(
@@ -502,27 +496,19 @@ pub async fn update_account(
 ) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
     if patch.credit_mode.is_some() && !e.provider.has_credit_balance() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "use conflux credits only for Codex and Grok accounts".into(),
-        ));
+        return Err(bad_request("use conflux credits only for Codex and Grok accounts"));
     }
     if patch.allow_overage.is_some() && e.provider != Provider::Claude {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Claude supports overage. Use conflux credits for Codex and Grok".into(),
+        return Err(bad_request(
+            "only Claude supports overage. Use conflux credits for Codex and Grok",
         ));
     }
     if patch.auto_reset.is_some() && e.provider != Provider::Codex {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Codex accounts have banked resets".into(),
-        ));
+        return Err(bad_request("only Codex accounts have banked resets"));
     }
     if patch.keep_rolling.is_some() && !crate::keeprolling::supported(e.provider) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Claude, Codex and Muse accounts have a five-hour window".into(),
+        return Err(bad_request(
+            "only Claude, Codex and Muse accounts have a five-hour window",
         ));
     }
     let settings = e.update_settings(|s| {
@@ -570,10 +556,7 @@ pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
 pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
     if e.provider != Provider::Codex {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Codex accounts have banked resets".into(),
-        ));
+        return Err(bad_request("only Codex accounts have banked resets"));
     }
     let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
     let (usage, owned) = (app.usage.clone(), e.clone());
