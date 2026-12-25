@@ -1840,6 +1840,7 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert_eq!(record["account"], idle["accounts"][0]["id"]);
     assert_eq!(record["machine"], "node-one");
     assert_eq!(record["streaming"], false);
     assert_eq!(record["usage"]["cache_read"], 900);
@@ -1860,14 +1861,11 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         (&json!(false), &json!([])),
         "rows the page already has are not sent again"
     );
+    h.add(Provider::Grok, "g").await;
     let changed = ask("").header("if-none-match", &seen).send().await.unwrap();
     assert_eq!(changed.status(), 200, "a changed dashboard is sent again");
     let changed: serde_json::Value = changed.json().await.unwrap();
-    assert_eq!(changed["accounts"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        changed["accounts"][0]["cache_hit"], 97,
-        "900 of 923 prompt tokens were cache reads"
-    );
+    assert_eq!(changed["accounts"].as_array().unwrap().len(), 2);
     assert!(h.fake.http_headers.lock().unwrap()[0].get("x-conflux-node").is_none());
     let since_three_days = chrono::Utc::now() - chrono::Duration::days(3);
     let recorded = || {
@@ -1896,7 +1894,6 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         "only the Usage view asks when the ledger changed, so a ledger write leaves other pollers' tag alone"
     );
 
-    h.add(Provider::Grok, "g").await;
     let incomplete = json!({"type": "response.incomplete", "response": {"service_tier": "priority", "usage": {
         "input_tokens": 120_000, "input_tokens_details": {"cached_tokens": 100_000}, "output_tokens": 9
     }}});

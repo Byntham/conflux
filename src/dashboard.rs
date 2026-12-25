@@ -150,11 +150,6 @@ pub async fn data(
         .filter(|e| e.credentials().generation > 0)
         .map(|e| account_view(&app, e))
         .collect();
-    if owner {
-        for account in &mut accounts {
-            account.cache_hit = app.requests.cache_hit(&account.id);
-        }
-    }
     let mut machines = app.fleet();
     let mut state = json!(app.hub_state.get());
     if !owner {
