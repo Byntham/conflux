@@ -136,7 +136,7 @@ struct Local {
 
     func config(_ key: String) -> String? {
         let text = (try? String(contentsOf: configDir.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
-        for line in text.split(separator: "\n") {
+        for line in text.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2, parts[0] == key else { continue }
             if let quote = parts[1].first, "\"'".contains(quote) {
@@ -147,8 +147,8 @@ struct Local {
         return nil
     }
 
-    var port: Int {
-        config("port").flatMap(Int.init) ?? 8317
+    var port: UInt16 {
+        config("port").flatMap { UInt16($0) } ?? 8317
     }
 
     var routing: Bool? {
