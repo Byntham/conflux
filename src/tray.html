@@ -271,71 +271,60 @@ function refresh() {
   return pass.done;
 }
 
+const UNREADABLE = { kind: "problem", message: "This app can't read conflux's status. Update conflux on this PC and on the hub." };
+
 async function load() {
   state.now = Date.now();
   state.lastRefresh = state.now;
-  let waitingNow = null;
+  const next = { node: null, dashboard: null, waiting: null, hubs: null, phase: UNREADABLE };
   try {
     state.local = (await call("local")) || state.local;
     applyAccent();
     const nodeAnswer = await get("/conflux/node");
-    state.node = nodeAnswer.status === 200 ? parse(nodeAnswer.body) || null : null;
-    if (state.node && state.node.access && state.node.access.state !== "approved") {
-      state.dashboard = null;
-      state.phase = { kind: "notApproved" };
+    const node = nodeAnswer.status === 200 ? parse(nodeAnswer.body) || null : null;
+    next.node = node;
+    if (node && node.access && node.access.state !== "approved") {
+      next.phase = { kind: "notApproved" };
       return;
     }
     const answer = await get("/conflux/api/dashboard");
     if (answer.unreachable) {
-      state.dashboard = null;
-      if (state.node) state.phase = { kind: "hubUnreachable" };
-      else state.phase = { kind: state.local.serviceInstalled ? "notRunning" : "notSetUp" };
+      if (node) next.phase = { kind: "hubUnreachable" };
+      else next.phase = { kind: state.local.serviceInstalled ? "notRunning" : "notSetUp" };
     } else if (answer.status === 200) {
       const dashboard = parse(answer.body);
       if (readable(dashboard)) {
-        state.dashboard = dashboard;
-        state.phase = { kind: "ready" };
-      } else {
-        state.dashboard = null;
-        state.phase = { kind: "problem", message: UNREADABLE };
+        next.dashboard = dashboard;
+        next.phase = { kind: "ready" };
       }
     } else if (answer.status === 409) {
-      state.dashboard = null;
-      state.phase = { kind: "waiting" };
+      next.phase = { kind: "waiting" };
       const status = await get("/conflux/api/status");
       const waiting = status.status === 200 ? parse(status.body) : null;
-      if (waiting && Array.isArray(waiting.machines)) waitingNow = waiting;
-      if (state.open || !state.hubs) {
+      if (waiting && Array.isArray(waiting.machines)) next.waiting = waiting;
+      next.hubs = state.hubs;
+      if (state.open || !next.hubs) {
         const found = await get("/conflux/api/hubs");
-        state.hubs = found.status === 200 ? ((parse(found.body) || {}).hubs || []) : [];
+        next.hubs = found.status === 200 ? ((parse(found.body) || {}).hubs || []) : [];
       }
+    } else if (node && node.hub_link && !node.hub_link.connected) {
+      next.phase = { kind: "hubUnreachable" };
     } else {
-      state.dashboard = null;
-      if (state.node && state.node.hub_link && !state.node.hub_link.connected) {
-        state.phase = { kind: "hubUnreachable" };
-      } else {
-        const error = (parse(answer.body) || {}).error;
-        state.phase = { kind: "problem", message: withoutHubAddress(error || `conflux answered HTTP ${answer.status}.`) };
-      }
+      const error = (parse(answer.body) || {}).error;
+      next.phase = { kind: "problem", message: withoutHubAddress(error || `conflux answered HTTP ${answer.status}.`, node) };
     }
   } catch {
-    state.dashboard = null;
-    state.phase = { kind: "problem", message: UNREADABLE };
+    next.phase = UNREADABLE;
   } finally {
-    state.waiting = waitingNow;
-    if (state.phase.kind !== "waiting") state.hubs = null;
+    Object.assign(state, next);
     try {
       render();
     } catch {
-      state.dashboard = null;
-      state.waiting = null;
-      state.phase = { kind: "problem", message: UNREADABLE };
+      Object.assign(state, { dashboard: null, waiting: null, phase: UNREADABLE });
       render();
     }
   }
 }
-
-const UNREADABLE = "This app can't read conflux's status. Update conflux on this PC and on the hub.";
 
 function readable(dashboard) {
   return !!dashboard && !!dashboard.hub && Array.isArray(dashboard.machines) && Array.isArray(dashboard.accounts)
@@ -350,15 +339,15 @@ function applyAccent() {
   document.documentElement.style.setProperty("--accent-dark", accent.dark);
 }
 
-function withoutHubAddress(text) {
-  return state.node ? text.split(` (${state.node.hub})`).join("") : text;
+function withoutHubAddress(text, node = state.node) {
+  return node ? text.split(` (${node.hub})`).join("") : text;
 }
 
 const accounts = () => (state.dashboard ? state.dashboard.accounts : []);
 const updates = () => state.node?.guest_updates ?? state.dashboard ?? state.waiting;
 const machines = () => updates()?.machines ?? [];
 const isUpdating = m => !!m.update && m.update.state !== "failed";
-const updating = () => machines().some(m => m.online && isUpdating(m));
+const updating = () => machines().some(m => m.online && isUpdating(m) && canUpdate(m));
 const guestsWaiting = () => (state.dashboard ? state.dashboard.machines.filter(m => m.access === "pending") : []);
 
 function isThisPC(machine) {
@@ -380,7 +369,7 @@ function latestVersion() {
 }
 
 function updateFailure() {
-  const machine = machines().find(m => m.online && m.update && m.update.state === "failed");
+  const machine = machines().find(m => m.online && m.update && m.update.state === "failed" && canUpdate(m));
   return machine ? `${machine.hostname}: ${machine.update.error || "update failed"}` : null;
 }
 
@@ -553,20 +542,18 @@ function roleLine() {
   }
 }
 
-function perform(label, work) {
+async function perform(label, work) {
   if (state.busy) return;
   state.busy = label;
   state.failure = null;
-  render();
-  (async () => {
-    try {
-      await work();
-    } catch (error) {
-      state.failure = withoutHubAddress(error.message || String(error));
-    }
-    state.busy = null;
-    await refresh();
-  })();
+  try {
+    render();
+    await work();
+  } catch (error) {
+    state.failure = withoutHubAddress(error.message || String(error));
+  }
+  state.busy = null;
+  await refresh();
 }
 
 async function run(op, args = {}) {
@@ -679,7 +666,6 @@ const button = (label, action, { accent = false, arg = "" } = {}) =>
 
 function waitingDetail() {
   const hubs = state.hubs;
-  if (!hubs) return "Looking for your hub on the tailnet…";
   if (hubs.length === 0) return "No hub found on your tailnet. On your hub's dashboard, open Machines and click Find machines.";
   if (hubs.length === 1 && hubs[0].guest) {
     return `Found ${hubs[0].name} on your tailnet. Joining sends the coding tools on this PC through ${hubs[0].owner || "its owner"}'s hub, once they approve.`;
@@ -713,7 +699,7 @@ function content() {
         button("Start conflux", "start", { accent: true }),
       );
     case "waiting": {
-      const hubs = (state.hubs || []).map(hub => button(linkTitle(hub), "link", { accent: true, arg: hub.address })).join("");
+      const hubs = state.hubs.map(hub => button(linkTitle(hub), "link", { accent: true, arg: hub.address })).join("");
       return `<div class="notice pad"><h2>Waiting to be linked</h2><p class="caption muted">${esc(waitingDetail())}</p>
         <div class="buttons stack">${hubs}${button("Make this the hub", "setUpHub")}</div></div>${updateBanner()}`;
     }
@@ -727,8 +713,8 @@ function content() {
           : "The hub isn't answering.",
       );
     case "notApproved": {
-      const owner = state.node && state.node.access && state.node.access.owner;
-      if (state.node.access.state === "pending") {
+      const { state: access, owner } = state.node.access;
+      if (access === "pending") {
         return notice(`Waiting for ${owner || "the hub's owner"} to approve this PC`, "Your coding tools use this PC's own logins until then.");
       }
       return notice(
@@ -892,6 +878,7 @@ function footer() {
 let lastIcon = "";
 let lastHeight = 0;
 let lastHtml = "";
+let focusTarget = null;
 
 function sameTarget(element) {
   const action = element.dataset.action;
@@ -918,15 +905,17 @@ function render() {
   if (html !== lastHtml) {
     lastHtml = html;
     panel.classList.toggle("footed", !!bottom);
-    const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.action
-      ? document.activeElement : null;
-    const target = focused && { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
+    const focused = document.activeElement;
+    if (focused && focused.dataset.action) {
+      focusTarget = { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
+    }
     panel.innerHTML = html;
     reserveFooter(panel);
-    if (target) {
+    if (focusTarget) {
       const again = [...panel.querySelectorAll("[data-action]")]
-        .filter(e => e.dataset.action === target.action && e.dataset.arg === target.arg)[target.index];
+        .filter(e => e.dataset.action === focusTarget.action && e.dataset.arg === focusTarget.arg)[focusTarget.index];
       if (again) again.focus();
+      if (!state.busy) focusTarget = null;
     }
   } else {
     reserveFooter(panel);

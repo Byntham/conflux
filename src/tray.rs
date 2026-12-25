@@ -18,7 +18,7 @@ use tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -115,7 +115,12 @@ pub fn run() -> Result<()> {
     let paths = Paths::from_env()?;
     let exe = std::env::current_exe().context("find the conflux binary")?;
     let quiet = std::env::var(MODE).is_ok_and(|mode| mode == "quiet");
-    let Some(reopened) = single_instance(&paths.config_dir, !quiet) else {
+    let report = |failed: &anyhow::Error| {
+        if !quiet && !in_terminal() {
+            alert(&format!("conflux could not open its tray app: {failed:#}"));
+        }
+    };
+    let Some(reopened) = single_instance(&paths.config_dir, !quiet).inspect_err(report)? else {
         return Ok(());
     };
     if in_terminal() {
@@ -128,11 +133,8 @@ pub fn run() -> Result<()> {
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         return spawn(&exe, Launch::Open, None).context("start the tray app");
     }
-    let open = !quiet;
-    let failed = serve(paths, exe, reopened, open).unwrap_err();
-    if open {
-        alert(&format!("conflux could not open its tray app: {failed:#}"));
-    }
+    let failed = serve(paths, exe, reopened, !quiet).unwrap_err();
+    report(&failed);
     Err(failed)
 }
 
@@ -719,7 +721,14 @@ impl Drop for Signal {
     }
 }
 
-fn single_instance(config_dir: &Path, show_running: bool) -> Option<Signal> {
+fn instance_name(config_dir: &Path) -> Vec<u16> {
+    let config_dir = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+    let digest = Sha256::digest(config_dir.to_string_lossy().to_lowercase().as_bytes());
+    let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    wide(&format!("Local\\conflux-tray-{tag}"))
+}
+
+fn single_instance(config_dir: &Path, show_running: bool) -> Result<Option<Signal>> {
     if let Some(pid) = std::env::var(REPLACES).ok().and_then(|pid| pid.parse().ok()) {
         unsafe {
             let previous = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
@@ -729,14 +738,15 @@ fn single_instance(config_dir: &Path, show_running: bool) -> Option<Signal> {
             }
         }
     }
-    let config_dir = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
-    let digest = Sha256::digest(config_dir.to_string_lossy().to_lowercase().as_bytes());
-    let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let name = wide(&format!("Local\\conflux-tray-{tag}"));
+    let name = instance_name(config_dir);
     unsafe {
         let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
         if event.is_null() {
-            return None;
+            let failed = std::io::Error::last_os_error();
+            if failed.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                bail!("the tray app is already running as administrator. Click its icon, or exit it and try again");
+            }
+            return Err(failed).context("check whether the tray app is already running");
         }
         let signal = Signal(event);
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -744,9 +754,9 @@ fn single_instance(config_dir: &Path, show_running: bool) -> Option<Signal> {
                 AllowSetForegroundWindow(ASFW_ANY);
                 SetEvent(signal.0);
             }
-            return None;
+            return Ok(None);
         }
-        Some(signal)
+        Ok(Some(signal))
     }
 }
 
@@ -972,7 +982,48 @@ fn badge_color(name: &str, light: bool) -> [u8; 3] {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Security::{
+        ACL, ACL_REVISION, InitializeAcl, InitializeSecurityDescriptor, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        SetSecurityDescriptorDacl,
+    };
+
     use super::*;
+
+    #[test]
+    fn a_running_tray_this_one_may_not_reach_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = instance_name(dir.path());
+        let elevated = unsafe {
+            let mut nobody: ACL = std::mem::zeroed();
+            assert_ne!(InitializeAcl(&mut nobody, size_of::<ACL>() as u32, ACL_REVISION), 0);
+            let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
+            let descriptor = (&raw mut descriptor).cast();
+            assert_ne!(InitializeSecurityDescriptor(descriptor, 1), 0);
+            assert_ne!(SetSecurityDescriptorDacl(descriptor, 1, &nobody, 0), 0);
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            Signal(CreateEventW(&attributes, 0, 0, name.as_ptr()))
+        };
+        assert!(!elevated.0.is_null());
+        let failed = single_instance(dir.path(), true)
+            .err()
+            .expect("not taken for a normal launch");
+        assert!(
+            failed.to_string().contains("already running as administrator"),
+            "{failed:#}"
+        );
+    }
+
+    #[test]
+    fn a_second_tray_leaves_the_first_one_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = single_instance(dir.path(), true).unwrap();
+        assert!(first.is_some());
+        assert!(single_instance(dir.path(), true).unwrap().is_none());
+    }
 
     #[test]
     fn the_tray_draws_every_dot_in_the_logo() {
