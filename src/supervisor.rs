@@ -38,11 +38,7 @@ pub fn log_to_file() -> Result<()> {
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > LOG_LIMIT) {
         let _ = std::fs::rename(&log, log.with_extension("log.old"));
     }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .with_context(|| format!("open {}", log.display()))?;
+    let file = crate::fsutil::open_private_append(&log)?;
     eprintln!("conflux logs to {}", log.display());
     let handle = file.into_raw_handle();
     for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {

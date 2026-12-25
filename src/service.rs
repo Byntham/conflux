@@ -3,13 +3,12 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::config::home_dir;
+use crate::fsutil::remove_durable;
+
 const UNIT_NAME: &str = "conflux.service";
 const LAUNCHD_LABEL: &str = "dev.conflux";
 const MENU_BAR_LABEL: &str = "dev.conflux.menubar";
-
-fn home() -> Result<PathBuf> {
-    crate::config::home_dir()
-}
 
 const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -206,27 +205,19 @@ fn uid() -> String {
         .unwrap_or_default()
 }
 
-fn plist_path_for(label: &str) -> Result<PathBuf> {
-    Ok(home()?.join("Library/LaunchAgents").join(format!("{label}.plist")))
-}
-
-fn plist_path() -> Result<PathBuf> {
-    plist_path_for(LAUNCHD_LABEL)
+fn plist_path(label: &str) -> Result<PathBuf> {
+    Ok(home_dir()?.join("Library/LaunchAgents").join(format!("{label}.plist")))
 }
 
 fn launchd_unload(label: &str) -> Result<()> {
     let _ = Command::new("launchctl")
         .args(["bootout", &format!("gui/{}/{label}", uid())])
         .output();
-    let path = plist_path_for(label)?;
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    Ok(())
+    remove_durable(&plist_path(label)?)
 }
 
 fn launchd_loaded_with(label: &str, plist: &str) -> Result<bool> {
-    let same = std::fs::read_to_string(plist_path_for(label)?).is_ok_and(|on_disk| on_disk == plist);
+    let same = std::fs::read_to_string(plist_path(label)?).is_ok_and(|on_disk| on_disk == plist);
     Ok(same
         && Command::new("launchctl")
             .args(["print", &format!("gui/{}/{label}", uid())])
@@ -236,7 +227,7 @@ fn launchd_loaded_with(label: &str, plist: &str) -> Result<bool> {
 
 fn launchd_load(label: &str, plist: &str) -> Result<()> {
     launchd_unload(label)?;
-    let path = plist_path_for(label)?;
+    let path = plist_path(label)?;
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, plist)?;
     run(
@@ -246,7 +237,7 @@ fn launchd_load(label: &str, plist: &str) -> Result<()> {
 }
 
 fn unit_path() -> Result<PathBuf> {
-    Ok(home()?.join(".config/systemd/user").join(UNIT_NAME))
+    Ok(home_dir()?.join(".config/systemd/user").join(UNIT_NAME))
 }
 
 fn systemd_reports_stopped() -> bool {
@@ -291,7 +282,7 @@ pub fn install() -> Result<String> {
             log.display()
         ))
     } else if cfg!(target_os = "macos") {
-        let log = home()?.join("Library/Logs/conflux.log");
+        let log = home_dir()?.join("Library/Logs/conflux.log");
         launchd_load(LAUNCHD_LABEL, &launchd_plist(&exe, &log))?;
         match crate::update::app_bundle(&exe) {
             Some(app) => {
@@ -329,18 +320,10 @@ pub fn install() -> Result<String> {
     }
 }
 
+#[cfg(windows)]
 pub fn restart() -> Result<()> {
-    if cfg!(windows) {
-        windows_stop_service();
-        windows_start(&std::env::current_exe().context("find the conflux binary")?)
-    } else if cfg!(target_os = "macos") {
-        run(
-            "launchctl",
-            &["kickstart", "-k", &format!("gui/{}/{LAUNCHD_LABEL}", uid())],
-        )
-    } else {
-        run("systemctl", &["--user", "restart", UNIT_NAME])
-    }
+    windows_stop_service();
+    windows_start(&std::env::current_exe().context("find the conflux binary")?)
 }
 
 pub fn installed() -> bool {
@@ -348,7 +331,7 @@ pub fn installed() -> bool {
         return windows_installed();
     }
     if cfg!(target_os = "macos") {
-        plist_path()
+        plist_path(LAUNCHD_LABEL)
     } else {
         unit_path()
     }
@@ -382,7 +365,7 @@ pub fn uninstall() -> Result<()> {
                 );
             }
         }
-        std::fs::remove_file(path)?;
+        remove_durable(&path)?;
         let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
     }
     Ok(())
