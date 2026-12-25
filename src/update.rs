@@ -322,13 +322,22 @@ impl Updater {
             return Err(e);
         }
         let backup = aside(exe, &format!("old-{CURRENT}"));
-        remove_path(&backup);
-        if let Err(e) = std::fs::rename(installed, &backup) {
-            remove_path(&incoming);
-            return Err(e).with_context(|| format!("move {} aside", installed.display()));
+        let replaced = if backup.exists() {
+            aside(exe, "old-failed")
+        } else {
+            backup.clone()
+        };
+        if installed.exists() {
+            remove_path(&replaced);
+            if let Err(e) = std::fs::rename(installed, &replaced) {
+                remove_path(&incoming);
+                return Err(e).with_context(|| format!("move {} aside", installed.display()));
+            }
         }
         if let Err(e) = std::fs::rename(&incoming, installed) {
-            let _ = std::fs::rename(&backup, installed);
+            if let Err(restore) = std::fs::rename(&backup, installed) {
+                tracing::error!("could not put the previous binary back: {restore}");
+            }
             remove_path(&incoming);
             return Err(e).with_context(|| format!("replace {}", installed.display()));
         }

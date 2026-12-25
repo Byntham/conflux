@@ -603,3 +603,52 @@ async fn a_second_hub_cannot_share_the_data_directory_until_the_first_is_killed(
     .await;
     assert_eq!(next_pid, next.child.id());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_after_a_failed_rollback_keeps_the_copy_that_was_set_aside() {
+    let releases = Harness::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let release = home.path().join("release");
+    std::fs::write(&release, "#!/bin/sh\n[ \"$1\" = --version ] && echo conflux 999.0.0\n").unwrap();
+    *releases.fake.release.lock().unwrap() = Some(("999.0.0".into(), release));
+    let port = free_port();
+    Config {
+        role: Role::Waiting,
+        port,
+        ..Config::default()
+    }
+    .save(&Paths::under(home.path()))
+    .unwrap();
+    let waiting = start("worker", &home, &releases.app.ep.anthropic_api, "");
+    let base = format!("http://127.0.0.1:{port}");
+    let status = format!("{base}/conflux/api/status");
+    eventually("the waiting machine to start", async || pid_at(&status).await).await;
+
+    let exe = waiting._bin.path().join(exe_name());
+    let set_aside = exe.with_file_name(format!("conflux.old-{}", conflux::update::CURRENT));
+    for left_in_place in [None, Some("a new version that did not start")] {
+        std::fs::rename(&exe, &set_aside).unwrap();
+        if let Some(broken) = left_in_place {
+            std::fs::write(&exe, broken).unwrap();
+        }
+        reqwest::Client::new()
+            .post(format!("{base}/conflux/api/update"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        eventually("the update to fail", async || {
+            let v: Value = reqwest::get(&status).await.ok()?.json().await.ok()?;
+            (v["machines"][0]["update"]["state"] == "failed").then_some(())
+        })
+        .await;
+        assert_eq!(
+            std::fs::metadata(&exe).map(|m| m.len()).ok(),
+            Some(std::fs::metadata(BUILT).unwrap().len()),
+            "the working conflux is back in place, left in place before: {left_in_place:?}"
+        );
+    }
+}

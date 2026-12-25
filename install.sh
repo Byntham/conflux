@@ -7,15 +7,30 @@ add_to_path() {
   case ":$PATH:" in
     *":$1:"*) return ;;
   esac
+  line="export PATH=\"$1:\$PATH\""
   case "$(basename "${SHELL:-sh}")" in
     zsh) profile="$HOME/.zshrc" ;;
-    bash) profile="$HOME/.bashrc" ;;
+    bash)
+      profile="$HOME/.bashrc"
+      if [ "$os" = darwin ]; then
+        for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$HOME/.bash_profile"; do
+          if [ -r "$profile" ]; then break; fi
+        done
+      fi
+      ;;
+    fish)
+      profile="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+      mkdir -p "$(dirname "$profile")" || true
+      line="fish_add_path \"$1\""
+      ;;
     *) profile="$HOME/.profile" ;;
   esac
-  line="export PATH=\"$1:\$PATH\""
   if ! grep -qsF "$line" "$profile"; then
-    printf '\n%s\n' "$line" >> "$profile"
-    echo "Added $1 to your PATH in $profile. Open a new terminal to use conflux."
+    if printf '\n%s\n' "$line" >> "$profile"; then
+      echo "Added $1 to your PATH in $profile. Open a new terminal to use conflux."
+    else
+      echo "Could not write to $profile. Add $1 to your PATH yourself to use conflux." >&2
+    fi
   fi
 }
 
@@ -63,6 +78,9 @@ main() {
     amd64) arch=x86_64 ;;
     arm64) arch=aarch64 ;;
   esac
+  if [ "$os-$arch" = darwin-x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+    arch=aarch64
+  fi
   case "$os-$arch" in
     linux-x86_64 | linux-aarch64 | darwin-aarch64) ;;
     *)
