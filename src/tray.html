@@ -265,6 +265,7 @@ function refresh() {
       } while (pass.again);
     } finally {
       state.refreshing = null;
+      if (!state.busy) focusTarget = null;
     }
   })();
   state.refreshing = pass;
@@ -345,9 +346,9 @@ function withoutHubAddress(text, node = state.node) {
 
 const accounts = () => (state.dashboard ? state.dashboard.accounts : []);
 const updates = () => state.node?.guest_updates ?? state.dashboard ?? state.waiting;
-const machines = () => updates()?.machines ?? [];
+const machines = () => (updates()?.machines ?? []).filter(canUpdate);
 const isUpdating = m => !!m.update && m.update.state !== "failed";
-const updating = () => machines().some(m => m.online && isUpdating(m) && canUpdate(m));
+const updating = () => machines().some(m => m.online && isUpdating(m));
 const guestsWaiting = () => (state.dashboard ? state.dashboard.machines.filter(m => m.access === "pending") : []);
 
 function isThisPC(machine) {
@@ -359,7 +360,7 @@ function canUpdate(machine) {
   return isThisPC(machine) || (!(state.node && state.node.guest) && !machine.guest);
 }
 
-const outdatedMachines = () => machines().filter(m => m.outdated && m.online && !isUpdating(m) && canUpdate(m));
+const outdatedMachines = () => machines().filter(m => m.outdated && m.online && !isUpdating(m));
 
 const offersUpdate = () => !updating() && Boolean(latestVersion());
 
@@ -369,11 +370,11 @@ function latestVersion() {
 }
 
 function updateFailure() {
-  const machine = machines().find(m => m.online && m.update && m.update.state === "failed" && canUpdate(m));
+  const machine = machines().find(m => m.online && m.update && m.update.state === "failed");
   return machine ? `${machine.hostname}: ${machine.update.error || "update failed"}` : null;
 }
 
-const upToDate = () => state.checkedForUpdates && !updating() && !machines().some(m => m.outdated && canUpdate(m));
+const upToDate = () => state.checkedForUpdates && !updating() && !machines().some(m => m.outdated);
 
 function accountState(account, now) {
   if (!account.enabled) return { kind: "disabled" };
@@ -903,7 +904,6 @@ function render() {
     reserveFooter(panel);
     if (focusTarget) {
       sameTarget(focusTarget)[focusTarget.index]?.focus();
-      if (!state.busy) focusTarget = null;
     }
   } else {
     reserveFooter(panel);
