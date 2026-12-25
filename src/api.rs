@@ -346,10 +346,18 @@ pub struct ClaudeFinish {
 
 pub async fn claude_finish(State(app): State<Arc<App>>, Json(req): Json<ClaudeFinish>) -> ApiResult<Json<Value>> {
     let pending = app.logins.map.lock().unwrap().remove(&req.login_id);
-    let Some(PendingLogin::Claude { pkce, state, .. }) = pending else {
+    let Some(PendingLogin::Claude { pkce, state, created }) = pending else {
         return Err(not_found("login"));
     };
-    let tokens = oauth::claude_exchange(&app.control_http, &app.ep, &req.code, &pkce, &state).await?;
+    let exchanged = oauth::claude_exchange(&app.control_http, &app.ep, &req.code, &pkce, &state).await;
+    let tokens = match exchanged {
+        Ok(tokens) => tokens,
+        Err(e) => {
+            let again = PendingLogin::Claude { pkce, state, created };
+            app.logins.map.lock().unwrap().insert(req.login_id, again);
+            return Err(e.into());
+        }
+    };
     let e = app.refresher.install_login(tokens).await?;
     Ok(Json(json!({ "account": e.id, "email": e.credentials().email })))
 }
@@ -405,6 +413,7 @@ enum DeviceFlow {
 enum DeviceStep {
     Pending,
     SlowDown,
+    Retry(anyhow::Error),
     Done(oauth::LoginTokens),
 }
 
@@ -414,6 +423,7 @@ impl DeviceFlow {
         match self {
             DeviceFlow::Codex(start) => match oauth::codex_device_poll(http, ep, start).await? {
                 DevicePoll::Pending => Ok(DeviceStep::Pending),
+                DevicePoll::Retry(e) => Ok(DeviceStep::Retry(e)),
                 DevicePoll::Done {
                     authorization_code,
                     code_verifier,
@@ -424,11 +434,13 @@ impl DeviceFlow {
             DeviceFlow::Grok(code) => match oauth::grok_device_poll(http, ep, &code.device_code).await? {
                 DeviceToken::Pending => Ok(DeviceStep::Pending),
                 DeviceToken::SlowDown => Ok(DeviceStep::SlowDown),
+                DeviceToken::Retry(e) => Ok(DeviceStep::Retry(e)),
                 DeviceToken::Done(v) => Ok(DeviceStep::Done(oauth::grok_tokens(http, ep, &v).await?)),
             },
             DeviceFlow::Muse(code) => match oauth::muse_device_poll(http, ep, &code.device_code).await? {
                 DeviceToken::Pending => Ok(DeviceStep::Pending),
                 DeviceToken::SlowDown => Ok(DeviceStep::SlowDown),
+                DeviceToken::Retry(e) => Ok(DeviceStep::Retry(e)),
                 DeviceToken::Done(v) => Ok(DeviceStep::Done(oauth::muse_tokens(http, ep, &v).await?)),
             },
         }
@@ -455,6 +467,10 @@ async fn poll_device_login(app: Arc<App>, flow: DeviceFlow, mut interval_secs: u
         match flow.poll(&app).await {
             Ok(DeviceStep::Pending) => continue,
             Ok(DeviceStep::SlowDown) => interval_secs += 5,
+            Ok(DeviceStep::Retry(e)) => {
+                tracing::warn!("device login poll failed, trying again: {e:#}");
+                interval_secs += 5;
+            }
             Ok(DeviceStep::Done(tokens)) => break app.refresher.install_login(tokens).await,
             Err(e) => break Err(e),
         }

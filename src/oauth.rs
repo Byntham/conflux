@@ -5,6 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use rand::RngCore;
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -240,8 +241,18 @@ pub async fn codex_device_start(http: &reqwest::Client, ep: &Endpoints) -> Resul
     })
 }
 
+async fn poll_reply(req: reqwest::RequestBuilder) -> reqwest::Result<(StatusCode, String)> {
+    let resp = req.send().await?;
+    Ok((resp.status(), resp.text().await?))
+}
+
+fn temporary(status: StatusCode) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
 pub enum DevicePoll {
     Pending,
+    Retry(anyhow::Error),
     Done {
         authorization_code: String,
         code_verifier: String,
@@ -250,19 +261,24 @@ pub enum DevicePoll {
 
 pub async fn codex_device_poll(http: &reqwest::Client, ep: &Endpoints, start: &DeviceStart) -> Result<DevicePoll> {
     let url = format!("{}/api/accounts/deviceauth/token", ep.openai_auth);
-    let resp = http
+    let req = http
         .post(url)
         .header("Accept", "application/json")
-        .json(&json!({ "device_auth_id": start.device_auth_id, "user_code": start.user_code }))
-        .send()
-        .await?;
-    let status = resp.status().as_u16();
-    if status == 403 || status == 404 {
+        .json(&json!({ "device_auth_id": start.device_auth_id, "user_code": start.user_code }));
+    let (status, text) = match poll_reply(req).await {
+        Ok(reply) => reply,
+        Err(e) => return Ok(DevicePoll::Retry(e.into())),
+    };
+    if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
         return Ok(DevicePoll::Pending);
     }
-    let text = resp.text().await?;
-    if !(200..300).contains(&status) {
-        bail!("Codex device poll failed (HTTP {status}): {}", truncate(&text, 300));
+    if !status.is_success() {
+        let e = anyhow!("Codex device poll failed (HTTP {status}): {}", truncate(&text, 300));
+        return if temporary(status) {
+            Ok(DevicePoll::Retry(e))
+        } else {
+            Err(e)
+        };
     }
     let v: Value = serde_json::from_str(&text)?;
     Ok(DevicePoll::Done {
@@ -329,6 +345,7 @@ pub struct DeviceCode {
 pub enum DeviceToken {
     Pending,
     SlowDown,
+    Retry(anyhow::Error),
     Done(Value),
 }
 
@@ -369,7 +386,7 @@ async fn device_code_poll(
     client_id: &str,
     device_code: &str,
 ) -> Result<DeviceToken> {
-    let resp = http
+    let req = http
         .post(url)
         .header("Accept", "application/json")
         .header("User-Agent", DEVICE_USER_AGENT)
@@ -377,11 +394,11 @@ async fn device_code_poll(
             ("grant_type", DEVICE_CODE_GRANT),
             ("device_code", device_code),
             ("client_id", client_id),
-        ])
-        .send()
-        .await?;
-    let status = resp.status();
-    let text = resp.text().await?;
+        ]);
+    let (status, text) = match poll_reply(req).await {
+        Ok(reply) => reply,
+        Err(e) => return Ok(DeviceToken::Retry(e.into())),
+    };
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if status.is_success() {
         return Ok(DeviceToken::Done(v));
@@ -389,7 +406,14 @@ async fn device_code_poll(
     match v["error"].as_str() {
         Some("authorization_pending") => Ok(DeviceToken::Pending),
         Some("slow_down") => Ok(DeviceToken::SlowDown),
-        _ => bail!("device login failed (HTTP {status}): {}", truncate(&text, 300)),
+        _ => {
+            let e = anyhow!("device login failed (HTTP {status}): {}", truncate(&text, 300));
+            if temporary(status) {
+                Ok(DeviceToken::Retry(e))
+            } else {
+                Err(e)
+            }
+        }
     }
 }
 
@@ -473,20 +497,18 @@ pub fn muse_mint(http: &reqwest::Client, ep: &Endpoints, oauth_token: &str) -> r
         .json(&json!({ "onboard": false }))
 }
 
-async fn muse_key(http: &reqwest::Client, ep: &Endpoints, oauth_token: &str) -> Result<Value> {
+fn retry_after_secs(h: &reqwest::header::HeaderMap) -> Option<u64> {
+    h.get("retry-after")?.to_str().ok()?.trim().parse().ok()
+}
+
+async fn muse_key(http: &reqwest::Client, ep: &Endpoints, oauth_token: &str, wait: &mut u64) -> Result<Value> {
     let resp = muse_mint(http, ep, oauth_token).send().await?;
     let status = resp.status();
-    let wait = resp
-        .headers()
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|s| *s <= 60);
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        *wait = retry_after_secs(resp.headers()).unwrap_or(0).max(*wait);
+    }
     let text = resp.text().await?;
     if !status.is_success() {
-        if let Some(s) = wait.filter(|_| status == reqwest::StatusCode::TOO_MANY_REQUESTS) {
-            tokio::time::sleep(Duration::from_secs(s)).await;
-        }
         bail!("Muse key request failed (HTTP {status}): {}", truncate(&text, 300));
     }
     serde_json::from_str(&text).context("parse Muse key response")
@@ -497,12 +519,13 @@ pub async fn muse_tokens(http: &reqwest::Client, ep: &Endpoints, v: &Value) -> R
     let mut attempt = 0;
     let key = loop {
         attempt += 1;
-        match muse_key(http, ep, &oauth_token).await {
+        let mut wait = 2;
+        match muse_key(http, ep, &oauth_token, &mut wait).await {
             Ok(key) => break key,
-            Err(e) if attempt >= 3 => return Err(e),
+            Err(e) if attempt >= 3 || wait > 60 => return Err(e),
             Err(e) => tracing::warn!("Muse key request failed, trying again: {e:#}"),
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(wait)).await;
     };
     let api_key = key["api_key"]
         .as_str()
@@ -596,11 +619,7 @@ pub async fn refresh(
         Err(e) => return RefreshOutcome::Unknown(format!("transport: {e}")),
     };
     let status = resp.status().as_u16();
-    let retry_after = resp
-        .headers()
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
+    let retry_after = retry_after_secs(resp.headers());
     let text = match resp.text().await {
         Ok(t) => t,
         Err(e) => return RefreshOutcome::Unknown(format!("read body: {e}")),

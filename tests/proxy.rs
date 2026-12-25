@@ -2670,3 +2670,204 @@ async fn a_failed_usage_check_reports_the_http_status() {
     let error = h.app.usage.poll(&e).await.unwrap_err().to_string();
     assert!(error.contains("503"), "{error}");
 }
+
+async fn start_login(h: &Harness, provider: &str) -> serde_json::Value {
+    h.http
+        .post(format!("{}/conflux/api/login/{provider}/start", h.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn finished_login(h: &Harness, start: &serde_json::Value) -> serde_json::Value {
+    let id = start["login_id"].as_str().unwrap();
+    for _ in 0..200 {
+        let status: serde_json::Value = h
+            .http
+            .get(format!("{}/conflux/api/login/{id}", h.base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if status["state"] != "pending" {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the login is still pending");
+}
+
+fn codex_login_code(h: &Harness) {
+    let code = json!({"device_auth_id": "da-1", "user_code": "CODE-1234", "interval": "1"});
+    h.reply("", Reply::Json(200, vec![], code.to_string()));
+}
+
+fn codex_login_approval(h: &Harness) {
+    let approval = json!({"authorization_code": "ac-1", "code_verifier": "cv-1"});
+    h.reply("", Reply::Json(200, vec![], approval.to_string()));
+    let claims = json!({
+        "email": "c@example.com",
+        "https://api.openai.com/auth": {"chatgpt_account_id": "acct-1", "chatgpt_plan_type": "pro"}
+    });
+    let payload = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims.to_string());
+    let tokens = json!({"access_token": "at-new", "refresh_token": "rt-new", "id_token": format!("x.{payload}.y"), "expires_in": 3600});
+    let mut replies = h.fake.refresh_replies.lock().unwrap();
+    replies.push_back(Reply::Json(200, vec![], tokens.to_string()));
+}
+
+#[tokio::test]
+async fn codex_device_login_adds_the_account() {
+    let h = Harness::new().await;
+    codex_login_code(&h);
+    h.reply("", Reply::Json(403, vec![], "{}".into()));
+    h.reply("", Reply::Json(404, vec![], "{}".into()));
+    codex_login_approval(&h);
+
+    let start = start_login(&h, "codex").await;
+    assert_eq!(start["status"]["state"], "pending");
+    assert_eq!(start["status"]["user_code"], "CODE-1234");
+    assert_eq!(start["status"]["verify_url"], "https://auth.openai.com/codex/device");
+    let status = finished_login(&h, &start).await;
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["email"], "c@example.com");
+
+    let account = h.app.store.get(status["account"].as_str().unwrap()).unwrap();
+    let c = account.credentials();
+    assert_eq!(account.provider, Provider::Codex);
+    assert_eq!(
+        (c.identity.as_str(), c.chatgpt_account_id.as_deref(), c.plan.as_deref()),
+        ("acct-1", Some("acct-1"), Some("pro"))
+    );
+    assert_eq!(
+        (c.grant.access_token.as_str(), c.grant.refresh_token.as_str()),
+        ("at-new", "rt-new")
+    );
+
+    let bodies = h.fake.bodies.lock().unwrap();
+    let sent = |path: &str| -> Vec<String> {
+        bodies
+            .iter()
+            .filter(|(p, _)| p == path)
+            .map(|(_, b)| String::from_utf8(b.clone()).unwrap())
+            .collect()
+    };
+    let polls = sent("/api/accounts/deviceauth/token");
+    assert_eq!(polls.len(), 3);
+    for poll in polls {
+        let poll: serde_json::Value = serde_json::from_str(&poll).unwrap();
+        assert_eq!(poll, json!({"device_auth_id": "da-1", "user_code": "CODE-1234"}));
+    }
+    let exchange = sent("/oauth/token").remove(0);
+    assert!(exchange.contains("&code=ac-1&"), "{exchange}");
+    assert!(exchange.contains("&code_verifier=cv-1"), "{exchange}");
+}
+
+#[tokio::test]
+async fn device_logins_survive_failed_polls() {
+    let codex = Harness::new().await;
+    codex_login_code(&codex);
+    codex.reply("", Reply::Json(502, vec![], "bad gateway".into()));
+    codex_login_approval(&codex);
+
+    let muse = Harness::new().await;
+    let code = json!({"device_code": "dc", "user_code": "WXYZ-1234", "verification_uri": "https://auth.example/device", "interval": 1});
+    muse.reply("", Reply::Json(200, vec![], code.to_string()));
+    muse.reply("", Reply::Json(503, vec![], "busy".into()));
+    let approval = json!({"access_token": "dca-oauth"});
+    muse.reply("", Reply::Json(200, vec![], approval.to_string()));
+    let key = json!({"api_key": "LLM|1|k", "user_email": "m@example.com"});
+    muse.reply("dca-oauth", Reply::Json(200, vec![], key.to_string()));
+
+    let codex_start = start_login(&codex, "codex").await;
+    let muse_start = start_login(&muse, "muse").await;
+    let (codex_status, muse_status) =
+        tokio::join!(finished_login(&codex, &codex_start), finished_login(&muse, &muse_start));
+    assert_eq!(codex_status["state"], "done", "{codex_status}");
+    assert_eq!(muse_status["state"], "done", "{muse_status}");
+}
+
+#[tokio::test]
+async fn a_denied_device_login_fails_at_once() {
+    let h = Harness::new().await;
+    let code = json!({"device_code": "dc", "user_code": "WXYZ-1234", "verification_uri": "https://auth.example/device", "interval": 1});
+    h.reply("", Reply::Json(200, vec![], code.to_string()));
+    h.reply(
+        "",
+        Reply::Json(400, vec![], json!({"error": "access_denied"}).to_string()),
+    );
+    let start = start_login(&h, "muse").await;
+    let status = finished_login(&h, &start).await;
+    assert_eq!(status["state"], "failed", "{status}");
+    assert!(status["error"].as_str().unwrap().contains("access_denied"), "{status}");
+}
+
+#[tokio::test]
+async fn a_failed_claude_paste_can_be_tried_again() {
+    let h = Harness::new().await;
+    let start = start_login(&h, "claude").await;
+    let url = url::Url::parse(start["url"].as_str().unwrap()).unwrap();
+    let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.to_string();
+    let finish = async |state: &str| {
+        let pasted = format!("http://localhost:54545/callback?code=c1&state={state}");
+        let r = h
+            .http
+            .post(format!("{}/conflux/api/login/claude/finish", h.base))
+            .json(&json!({"login_id": start["login_id"], "code": pasted}))
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    };
+    let (status, body) = finish("another-login").await;
+    assert_eq!(status, 502);
+    assert!(body.contains("state mismatch"), "{body}");
+
+    let tokens = json!({"access_token": "at-new", "refresh_token": "rt-new", "account": {"uuid": "u1", "email_address": "a@example.com"}});
+    {
+        let mut replies = h.fake.refresh_replies.lock().unwrap();
+        replies.push_back(Reply::Json(503, vec![], "busy".into()));
+        replies.push_back(Reply::Json(200, vec![], tokens.to_string()));
+    }
+    let (status, body) = finish(&state).await;
+    assert_eq!(status, 502);
+    assert!(body.contains("busy"), "{body}");
+    let (status, body) = finish(&state).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("a@example.com"), "{body}");
+    let (status, _) = finish(&state).await;
+    assert_eq!(status, 404, "a finished login must not be reusable");
+}
+
+#[tokio::test]
+async fn a_muse_login_only_waits_when_it_will_try_the_key_again() {
+    let failed_mint = async |replies: [Reply; 3]| {
+        let h = Harness::new().await;
+        let approval = json!({"access_token": "dca-oauth"});
+        for r in replies {
+            h.reply("dca-oauth", r);
+        }
+        let started = std::time::Instant::now();
+        let http = conflux::oauth::control_client();
+        let minted = conflux::oauth::muse_tokens(&http, &h.app.ep, &approval);
+        let err = tokio::time::timeout(Duration::from_secs(20), minted)
+            .await
+            .expect("the login waited although it had already failed")
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTP 429"), "{err:#}");
+        (h.hits_for("dca-oauth"), started.elapsed())
+    };
+    let busy = |secs: &str| Reply::Json(429, vec![("retry-after", secs.into())], "{}".into());
+    let (last, long) = tokio::join!(
+        failed_mint([busy("3"), busy("1"), busy("60")]),
+        failed_mint([busy("61"), busy("61"), busy("61")]),
+    );
+    assert_eq!(last.0, 3);
+    assert!(last.1 >= Duration::from_secs(5), "{last:?}");
+    assert_eq!(long.0, 1, "a wait over a minute must end the login");
+}
