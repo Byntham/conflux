@@ -308,6 +308,18 @@ const HOW_TO_LINK: &str = "To link it, run `conflux join` here. conflux finds th
                            To make this machine the hub, run `conflux join self`.";
 
 const LOCAL_LIMIT: Duration = Duration::from_secs(2);
+const FAILED_POLLS_LIMIT: u32 = 20;
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 fn direct_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -352,7 +364,11 @@ impl Daemon {
         let status = resp.status();
         if !status.is_success() {
             let v: Value = resp.json().await.unwrap_or(Value::Null);
-            bail!("{}", v["error"].as_str().unwrap_or(&format!("HTTP {status}")));
+            let error = v["error"].as_str().map_or(format!("HTTP {status}"), str::to_string);
+            if status.is_client_error() {
+                return Err(Refused(error).into());
+            }
+            bail!(error);
         }
         let body = resp.bytes().await.context("the reply was cut off")?;
         if body.is_empty() {
@@ -995,9 +1011,18 @@ async fn login_device(daemon: &Daemon, provider: &str, site: &str) -> Result<()>
         start["status"]["user_code"].as_str().unwrap_or("")
     );
     println!("Waiting for approval...");
+    let mut failed_polls = 0;
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let s = daemon.get(&format!("/conflux/api/login/{login_id}")).await?;
+        let s = match daemon.get(&format!("/conflux/api/login/{login_id}")).await {
+            Ok(s) => s,
+            Err(e) if e.is::<Refused>() || failed_polls == FAILED_POLLS_LIMIT => return Err(e),
+            Err(_) => {
+                failed_polls += 1;
+                continue;
+            }
+        };
+        failed_polls = 0;
         match s["state"].as_str() {
             Some("pending") => continue,
             Some("done") => {
