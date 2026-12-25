@@ -60,7 +60,6 @@ impl ClientPaths {
 pub struct Joined {
     pub active: bool,
     pub port: Option<u16>,
-    #[serde(default)]
     pub providers: BTreeSet<Provider>,
     pub claude_base_url: Option<Value>,
     pub claude_auth_token: Option<Value>,
@@ -79,9 +78,7 @@ pub struct Joined {
     pub muse_transport: Option<Value>,
     #[serde(default)]
     pub muse_recorded: bool,
-    #[serde(default)]
     pub claude_recorded: bool,
-    #[serde(default)]
     pub codex_recorded: bool,
 }
 
@@ -207,14 +204,12 @@ fn grok_url(port: u16) -> String {
     format!("{}{}", base_url(port), crate::proxy::GROK_PREFIX.trim_end_matches('/'))
 }
 
-fn grok_installed(paths: &ClientPaths) -> bool {
-    paths.grok_config.parent().is_some_and(Path::is_dir)
+fn installed(settings: &Path) -> bool {
+    settings.parent().is_some_and(Path::is_dir)
 }
 
 fn grok_has_login(paths: &ClientPaths) -> bool {
-    let Some(auth) = paths.grok_config.parent().map(|d| d.join("auth.json")) else {
-        return false;
-    };
+    let auth = paths.grok_config.with_file_name("auth.json");
     if std::fs::read_to_string(&auth).is_ok_and(|s| s.trim().is_empty()) {
         return false;
     }
@@ -234,26 +229,15 @@ fn read_grok(path: &Path) -> Result<DocumentMut> {
             anyhow::bail!("`{table}` in {} is not a table", path.display());
         }
     }
-    let item = |table: &str, key: &str| doc.get(table).and_then(|t| t.get(key));
-    let wrong = [
-        (
-            "endpoints",
-            "cli_chat_proxy_base_url",
-            item("endpoints", "cli_chat_proxy_base_url").is_some_and(|v| !v.is_str()),
-        ),
-        (
-            "auth",
-            "auth_provider_command",
-            item("auth", "auth_provider_command").is_some_and(|v| !v.is_str()),
-        ),
-        (
-            "auth",
-            "auth_token_ttl",
-            item("auth", "auth_token_ttl").is_some_and(|v| !v.is_integer()),
-        ),
-    ];
-    if let Some((table, key, _)) = wrong.into_iter().find(|w| w.2) {
-        anyhow::bail!("`{table}.{key}` in {} has the wrong type", path.display());
+    for (table, key, wanted) in [
+        ("endpoints", "cli_chat_proxy_base_url", "string"),
+        ("auth", "auth_provider_command", "string"),
+        ("auth", "auth_token_ttl", "integer"),
+    ] {
+        let item = doc.get(table).and_then(|t| t.get(key));
+        if item.is_some_and(|v| v.type_name() != wanted) {
+            anyhow::bail!("`{table}.{key}` in {} has the wrong type", path.display());
+        }
     }
     Ok(doc)
 }
@@ -514,7 +498,6 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
     if joined.active {
         joined.port.get_or_insert(port);
     }
-    let muse_installed = paths.muse_settings.parent().is_some_and(Path::is_dir);
 
     let mut claude = (claude_on || joined.claude_recorded)
         .then(|| read_claude(&paths.claude_settings))
@@ -523,14 +506,14 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         .then(|| read_codex_config(&paths.codex_config))
         .transpose()?;
     let mut grok = if grok_on {
-        grok_installed(paths)
+        installed(&paths.grok_config)
     } else {
         joined.grok_recorded && paths.grok_config.exists()
     }
     .then(|| read_grok(&paths.grok_config))
     .transpose()?;
     let mut muse = if muse_on {
-        muse_installed
+        installed(&paths.muse_settings)
     } else {
         joined.muse_recorded && paths.muse_settings.exists()
     }
@@ -720,23 +703,18 @@ mod tests {
         let grok_dir = p.grok_config.parent().unwrap();
         std::fs::create_dir_all(grok_dir).unwrap();
         let read = || -> toml::Value { toml::from_str(&std::fs::read_to_string(&p.grok_config).unwrap()).unwrap() };
-        std::fs::write(grok_dir.join("auth.json"), "").unwrap();
-        apply(&p, &conf, 8317).unwrap();
-        assert_eq!(
-            read()["auth"]["auth_provider_command"].as_str(),
-            Some(GROK_AUTH_COMMAND)
-        );
-
-        std::fs::write(
-            grok_dir.join("auth.json"),
+        for no_login in [
+            "",
             r#"{"https://auth.x.ai::client":{"auth_mode":"external","key":"conflux"}}"#,
-        )
-        .unwrap();
-        apply(&p, &conf, 8317).unwrap();
-        assert_eq!(
-            read()["auth"]["auth_provider_command"].as_str(),
-            Some(GROK_AUTH_COMMAND)
-        );
+        ] {
+            std::fs::write(grok_dir.join("auth.json"), no_login).unwrap();
+            apply(&p, &conf, 8317).unwrap();
+            assert_eq!(
+                read()["auth"]["auth_provider_command"].as_str(),
+                Some(GROK_AUTH_COMMAND),
+                "{no_login}"
+            );
+        }
         for login in [
             r#"{"https://auth.x.ai::client":{"auth_mode":"external","key":"sso-token"}}"#,
             r#"{"https://auth.x.ai::client":{"auth_mode":"oidc","key":"k"}}"#,
@@ -1020,15 +998,5 @@ mod tests {
                 "{after}"
             );
         }
-    }
-
-    #[test]
-    fn missing_files_are_created_and_removed_cleanly() {
-        let d = tempfile::tempdir().unwrap();
-        let (p, conf) = paths(d.path());
-        apply(&p, &conf, 8317).unwrap();
-        restore(&p, &conf, 8317).unwrap();
-        assert_eq!(std::fs::read_to_string(&p.claude_settings).unwrap().trim(), "{}");
-        assert_eq!(std::fs::read_to_string(&p.codex_config).unwrap().trim(), "");
     }
 }

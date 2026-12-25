@@ -96,26 +96,14 @@ pub enum Role {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
-    #[serde(default)]
     pub role: Role,
-    #[serde(default)]
     pub hub: Option<String>,
-    #[serde(default = "default_port")]
     pub port: u16,
-    #[serde(default = "default_true")]
     pub claude_code_only: bool,
-    #[serde(default)]
     pub ask: Option<String>,
-    #[serde(default)]
     pub route_once_approved: bool,
-}
-
-fn default_port() -> u16 {
-    DEFAULT_PORT
-}
-fn default_true() -> bool {
-    true
 }
 
 impl Default for Config {
