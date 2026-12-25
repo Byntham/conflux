@@ -23,6 +23,7 @@ use crate::{fsutil, proxy, update};
 const MOVE_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMIT_ATTEMPTS: u32 = 30;
 const RETRY_EVERY: Duration = Duration::from_secs(2);
+const ROLE_RETRY_MAX: Duration = Duration::from_secs(60);
 
 fn fail(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
@@ -122,7 +123,7 @@ async fn restore_service(app: &App, id: &str) -> Result<bool> {
     }
     app.refresher.open_gate().await;
     app.usage.set_paused(false);
-    let _ = app.ws_shutdown.send(false);
+    app.ws_shutdown.send_replace(false);
     app.hub_state.compare_and_set(&aborted, HubState::Active)?;
     Ok(true)
 }
@@ -210,7 +211,7 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
     tokio::spawn(resume_after(app.clone(), id.clone(), MOVE_TIMEOUT));
     app.refresher.close_gate().await;
     app.usage.set_paused(true);
-    let _ = app.ws_shutdown.send(true);
+    app.ws_shutdown.send_replace(true);
     let sent = export_accounts(app.store.dir()).map(|files| {
         let command = json!({
             "type": "become_hub",
@@ -344,11 +345,16 @@ async fn serves_as_hub(app: &App, url: &str) -> bool {
 pub async fn follow_new_hub(app: Arc<App>) {
     let Some(hub) = app.redirect_hub() else { return };
     let url = format!("http://{hub}:{}/conflux/api/status", app.cfg.port);
-    while !serves_as_hub(&app, &url).await {
-        tokio::time::sleep(RETRY_EVERY).await;
-    }
-    if let Err(e) = become_node(&app, &hub).await {
-        tracing::error!("could not turn this machine into a node of {hub}: {e:#}");
+    let mut wait = RETRY_EVERY;
+    loop {
+        if serves_as_hub(&app, &url).await {
+            match become_node(&app, &hub).await {
+                Ok(()) => return,
+                Err(e) => tracing::error!("could not turn this machine into a node of {hub}: {e:#}"),
+            }
+            wait = (wait * 2).min(ROLE_RETRY_MAX);
+        }
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -475,6 +481,9 @@ pub fn find_pending(paths: &Paths) -> Result<Option<(PathBuf, Pending)>> {
         let dir = entry.path();
         if let Some(p) = fsutil::read_json::<Pending>(&transfer_file(&dir))? {
             return Ok(Some((dir, p)));
+        }
+        if let Err(e) = discard_incoming(&dir) {
+            tracing::warn!("could not remove an unfinished hub move: {e:#}");
         }
     }
     Ok(None)
