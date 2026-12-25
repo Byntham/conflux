@@ -3,7 +3,6 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use futures_util::StreamExt;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::{Value, json};
 
@@ -333,15 +332,7 @@ async fn start_window(app: &App, e: &Arc<AccountEntry>, model: &str) -> anyhow::
         app.usage.observe_headers(&e.id, e.provider, resp.headers());
     }
     let headers = resp.headers().clone();
-    let mut bytes = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        bytes.extend_from_slice(&chunk[..chunk.len().min(MAX_ANSWER - bytes.len())]);
-        if bytes.len() == MAX_ANSWER {
-            break;
-        }
-    }
+    let bytes = crate::management::read_capped(resp, MAX_ANSWER).await?;
     let body = crate::requests::decompressed(
         headers.get("content-encoding").and_then(|v| v.to_str().ok()),
         &bytes,

@@ -4,11 +4,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use axum::Json;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{any, get, patch, post};
 use axum::serve::ListenerExt;
 use serde_json::{Value, json};
@@ -481,7 +480,7 @@ async fn require_approved(
     let provider = proxy::provider_for(req.uri().path(), ua);
     let refuse = |status: StatusCode, message: &str| match provider {
         Some(p) => proxy::provider_error(p, status, "permission_error", message),
-        None => (status, Json(json!({ "error": message }))).into_response(),
+        None => access::refuse(status, message),
     };
     match app.identify(from.ip()).await {
         Caller::Local => {}
@@ -514,14 +513,13 @@ pub async fn require_owner(
     req: Request,
     next: Next,
 ) -> Response {
-    let refuse = |status: StatusCode, message: &str| (status, Json(json!({ "error": message }))).into_response();
     match app.identify(from.ip()).await {
-        Caller::Unknown => refuse(
+        Caller::Unknown => access::refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "the hub could not ask Tailscale who you are. Try again in a minute.",
         ),
         caller if caller.is_owner() => next.run(req).await,
-        _ => refuse(
+        _ => access::refuse(
             StatusCode::FORBIDDEN,
             "only the hub's owner can do this. Your machine is a guest, because it signs in to Tailscale as a different user or is tagged.",
         ),

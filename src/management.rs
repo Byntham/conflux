@@ -6,13 +6,14 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::access::refuse;
 use crate::accounts::{AccountEntry, Provider};
 use crate::app::App;
 use crate::config::Endpoints;
@@ -55,10 +56,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn fail(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
-}
-
 pub async fn require_key(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let presented = req
         .headers()
@@ -67,7 +64,7 @@ pub async fn require_key(State(app): State<Arc<App>>, req: Request, next: Next) 
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
     if !constant_time_eq(presented.as_bytes(), app.management_key.as_bytes()) {
-        return fail(StatusCode::UNAUTHORIZED, "invalid management key");
+        return refuse(StatusCode::UNAUTHORIZED, "invalid management key");
     }
     next.run(req).await
 }
@@ -126,53 +123,32 @@ pub async fn auth_files(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({ "files": files }))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum AllowedCall {
-    ClaudeUsage,
-    CodexUsage,
-    CodexCredits,
-    CodexConsumeCredit,
-    GrokUsage,
-}
-
-impl AllowedCall {
-    pub fn parse(method: &str, url: &str) -> Option<Self> {
-        match (method.to_ascii_uppercase().as_str(), url) {
-            ("GET", "https://api.anthropic.com/api/oauth/usage") => Some(Self::ClaudeUsage),
-            ("GET", "https://chatgpt.com/backend-api/wham/usage") => Some(Self::CodexUsage),
-            ("GET", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits") => Some(Self::CodexCredits),
-            ("POST", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume") => {
-                Some(Self::CodexConsumeCredit)
-            }
-            ("GET", "https://cli-chat-proxy.grok.com/v1/billing?format=credits") => Some(Self::GrokUsage),
-            _ => None,
+fn allowed_call(ep: &Endpoints, method: &str, url: &str) -> Option<(Provider, Method, String)> {
+    let (provider, method, base, path) = match (method.to_ascii_uppercase().as_str(), url) {
+        ("GET", "https://api.anthropic.com/api/oauth/usage") => {
+            (Provider::Claude, Method::GET, &ep.anthropic_api, "/api/oauth/usage")
         }
-    }
-
-    fn provider(self) -> Provider {
-        match self {
-            Self::ClaudeUsage => Provider::Claude,
-            Self::GrokUsage => Provider::Grok,
-            _ => Provider::Codex,
+        ("GET", "https://chatgpt.com/backend-api/wham/usage") => {
+            (Provider::Codex, Method::GET, &ep.chatgpt_backend, "/wham/usage")
         }
-    }
-
-    fn method(self) -> reqwest::Method {
-        match self {
-            Self::CodexConsumeCredit => reqwest::Method::POST,
-            _ => reqwest::Method::GET,
+        ("GET", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits") => (
+            Provider::Codex,
+            Method::GET,
+            &ep.chatgpt_backend,
+            "/wham/rate-limit-reset-credits",
+        ),
+        ("POST", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume") => (
+            Provider::Codex,
+            Method::POST,
+            &ep.chatgpt_backend,
+            "/wham/rate-limit-reset-credits/consume",
+        ),
+        ("GET", "https://cli-chat-proxy.grok.com/v1/billing?format=credits") => {
+            (Provider::Grok, Method::GET, &ep.grok_api, "/billing?format=credits")
         }
-    }
-
-    fn url(self, ep: &Endpoints) -> String {
-        match self {
-            Self::ClaudeUsage => format!("{}/api/oauth/usage", ep.anthropic_api),
-            Self::CodexUsage => format!("{}/wham/usage", ep.chatgpt_backend),
-            Self::CodexCredits => format!("{}/wham/rate-limit-reset-credits", ep.chatgpt_backend),
-            Self::CodexConsumeCredit => format!("{}/wham/rate-limit-reset-credits/consume", ep.chatgpt_backend),
-            Self::GrokUsage => format!("{}/billing?format=credits", ep.grok_api),
-        }
-    }
+        _ => return None,
+    };
+    Some((provider, method, format!("{base}{path}")))
 }
 
 #[derive(Deserialize)]
@@ -186,39 +162,34 @@ pub struct ApiCall {
     data: Option<String>,
 }
 
-async fn read_capped(resp: reqwest::Response) -> Result<String, reqwest::Error> {
-    use futures_util::StreamExt;
+pub(crate) async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, reqwest::Error> {
     let mut out = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        let room = MAX_RESPONSE.saturating_sub(out.len());
-        out.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        if out.len() >= MAX_RESPONSE {
-            break;
-        }
+    while out.len() < limit
+        && let Some(chunk) = resp.chunk().await?
+    {
+        out.extend_from_slice(&chunk[..chunk.len().min(limit - out.len())]);
     }
-    Ok(String::from_utf8_lossy(&out).to_string())
+    Ok(out)
 }
 
 pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) -> Response {
-    let Some(allowed) = AllowedCall::parse(&call.method, &call.url) else {
-        return fail(
+    let Some((provider, method, url)) = allowed_call(&app.ep, &call.method, &call.url) else {
+        return refuse(
             StatusCode::BAD_REQUEST,
             "this hub only allows the usage and reset-credit calls T3 Code makes",
         );
     };
     let Some(account) = live_account(&app, &call.auth_index) else {
-        return fail(StatusCode::NOT_FOUND, "account not found");
+        return refuse(StatusCode::NOT_FOUND, "account not found");
     };
-    if account.provider != allowed.provider() {
-        return fail(
+    if account.provider != provider {
+        return refuse(
             StatusCode::BAD_REQUEST,
             "this call does not match the account's provider",
         );
     }
     let token = account.access_token();
-    let mut req = app.api_call_http.request(allowed.method(), allowed.url(&app.ep));
+    let mut req = app.api_call_http.request(method, url);
     for (k, v) in &call.header {
         req = req.header(k.as_str(), v.replace(TOKEN_PLACEHOLDER, &token));
     }
@@ -229,7 +200,7 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(account = %account.id, "api-call failed: {e}");
-            return fail(StatusCode::BAD_GATEWAY, "the provider could not be reached");
+            return refuse(StatusCode::BAD_GATEWAY, "the provider could not be reached");
         }
     };
     let status_code = resp.status().as_u16();
@@ -246,9 +217,12 @@ pub async fn api_call(State(app): State<Arc<App>>, Json(call): Json<ApiCall>) ->
             (k.to_string(), values)
         })
         .collect();
-    match read_capped(resp).await {
-        Ok(body) => Json(json!({ "status_code": status_code, "header": header, "body": body })).into_response(),
-        Err(_) => fail(StatusCode::BAD_GATEWAY, "the provider response could not be read"),
+    match read_capped(resp, MAX_RESPONSE).await {
+        Ok(body) => {
+            let body = String::from_utf8_lossy(&body);
+            Json(json!({ "status_code": status_code, "header": header, "body": body })).into_response()
+        }
+        Err(_) => refuse(StatusCode::BAD_GATEWAY, "the provider response could not be read"),
     }
 }
 
@@ -259,7 +233,7 @@ pub struct ResetQuota {
 
 pub async fn reset_quota(State(app): State<Arc<App>>, Json(req): Json<ResetQuota>) -> Response {
     let Some(account) = live_account(&app, &req.auth_index) else {
-        return fail(StatusCode::NOT_FOUND, "account not found");
+        return refuse(StatusCode::NOT_FOUND, "account not found");
     };
     app.router.clear(&account.id);
     app.usage.invalidate(&account.id);
@@ -278,23 +252,35 @@ mod tests {
 
     #[test]
     fn only_the_exact_calls_are_allowed() {
-        assert_eq!(
-            AllowedCall::parse("get", "https://api.anthropic.com/api/oauth/usage"),
-            Some(AllowedCall::ClaudeUsage)
-        );
-        assert_eq!(
-            AllowedCall::parse(
-                "POST",
-                "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+        let ep = Endpoints::default();
+        for (provider, method, url) in [
+            (Provider::Claude, "GET", "https://api.anthropic.com/api/oauth/usage"),
+            (Provider::Codex, "GET", "https://chatgpt.com/backend-api/wham/usage"),
+            (
+                Provider::Codex,
+                "GET",
+                "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
             ),
-            Some(AllowedCall::CodexConsumeCredit)
-        );
-        assert_eq!(
-            AllowedCall::parse("POST", "https://api.anthropic.com/api/oauth/usage"),
-            None
-        );
-        assert_eq!(AllowedCall::parse("GET", "https://api.anthropic.com/v1/messages"), None);
-        assert_eq!(AllowedCall::parse("GET", "https://evil.example/wham/usage"), None);
+            (
+                Provider::Codex,
+                "POST",
+                "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+            ),
+            (
+                Provider::Grok,
+                "GET",
+                "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+            ),
+        ] {
+            let sent = Some((provider, method.parse().unwrap(), url.to_string()));
+            assert_eq!(allowed_call(&ep, method, url), sent);
+            assert_eq!(allowed_call(&ep, &method.to_lowercase(), url), sent);
+            let other = if method == "GET" { "POST" } else { "GET" };
+            assert_eq!(allowed_call(&ep, other, url), None);
+            assert_eq!(allowed_call(&ep, method, &format!("{url}/")), None);
+        }
+        assert_eq!(allowed_call(&ep, "GET", "https://api.anthropic.com/v1/messages"), None);
+        assert_eq!(allowed_call(&ep, "GET", "https://evil.example/wham/usage"), None);
     }
 
     #[test]

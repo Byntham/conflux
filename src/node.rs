@@ -20,7 +20,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
-use crate::access::{self, Verdict};
+use crate::access::{self, Verdict, refuse};
 use crate::api::UpdateRequest;
 use crate::config::{Config, Endpoints, Paths, Role};
 use crate::lifecycle::{InFlight, Lifecycle};
@@ -83,13 +83,6 @@ fn forwarded_headers(path: &str, src: &HeaderMap, also_skip: &[&str]) -> HeaderM
         copy_headers(src, &[HOP_BY_HOP, also_skip])
     }
 }
-
-const HANDSHAKE: &[&str] = &[
-    "sec-websocket-key",
-    "sec-websocket-version",
-    "sec-websocket-extensions",
-    "sec-websocket-accept",
-];
 
 fn copy_headers(src: &HeaderMap, skip: &[&[&str]]) -> HeaderMap {
     let mut out = HeaderMap::new();
@@ -173,7 +166,7 @@ impl Node {
         let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
         match proxy::provider_for(path, ua) {
             Some(p) => proxy::provider_error(p, StatusCode::SERVICE_UNAVAILABLE, "api_error", &message),
-            None => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": message }))).into_response(),
+            None => refuse(StatusCode::SERVICE_UNAVAILABLE, message),
         }
     }
 
@@ -472,7 +465,7 @@ impl update::Handoff for Node {
 async fn guard(State(node): State<Arc<Node>>, req: Request, next: Next) -> Response {
     match access::check(&node.allowed_hosts, req.method(), req.uri().path(), req.headers()) {
         Verdict::Allow => next.run(req).await,
-        Verdict::Deny(status, message) => (status, Json(json!({ "error": message }))).into_response(),
+        Verdict::Deny(status, message) => refuse(status, message),
     }
 }
 
@@ -513,11 +506,7 @@ async fn ask_again(State(node): State<Arc<Node>>) -> Response {
         .save(&node.paths)
     });
     if let Err(e) = asked {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("{e:#}") })),
-        )
-            .into_response();
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
     node.report_requested.notify_one();
     StatusCode::NO_CONTENT.into_response()
@@ -585,12 +574,8 @@ async fn forward(State(node): State<Arc<Node>>, req: Request) -> Response {
             return node.hub_down(&path, &parts.headers);
         }
     };
-    let mut out = Response::builder().status(resp.status());
-    if let Some(h) = out.headers_mut() {
-        *h = copy_headers(resp.headers(), &[HOP_BY_HOP]);
-    }
-    out.body(Body::from_stream(resp.bytes_stream()))
-        .expect("valid response")
+    let headers = copy_headers(resp.headers(), &[HOP_BY_HOP]);
+    (resp.status(), headers, Body::from_stream(resp.bytes_stream())).into_response()
 }
 
 async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_query: String) -> Response {
@@ -603,17 +588,19 @@ async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_q
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     };
-    req.headers_mut()
-        .extend(forwarded_headers(parts.uri.path(), &parts.headers, HANDSHAKE));
+    req.headers_mut().extend(forwarded_headers(
+        parts.uri.path(),
+        &parts.headers,
+        ws::WS_HANDSHAKE_HEADERS,
+    ));
     req.headers_mut().insert(NODE_HEADER, node.node_header());
     let in_flight = node.lifecycle.in_flight();
     let drain = node.lifecycle.watch_drain();
     match ws::dial(req).await {
         Ok((upstream, _)) => upgrade.on_upgrade(move |client| pipe(client, upstream, drain, in_flight)),
         Err(tungstenite::Error::Http(resp)) => {
-            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let body = Body::from(resp.body().clone().unwrap_or_default());
-            (status, copy_headers(resp.headers(), &[HOP_BY_HOP]), body).into_response()
+            (resp.status(), copy_headers(resp.headers(), &[HOP_BY_HOP]), body).into_response()
         }
         Err(e) => {
             tracing::warn!("hub websocket failed: {e}");

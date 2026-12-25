@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::Json;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use http::{Method, StatusCode, header};
 
 use crate::app::App;
@@ -16,12 +16,8 @@ pub fn local_hosts(port: u16) -> Vec<String> {
     ]
 }
 
-fn deny(status: StatusCode, message: &str) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::json!({ "error": message }).to_string()))
-        .expect("valid response")
+pub fn refuse(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
 }
 
 pub fn is_proxy_path(path: &str) -> bool {
@@ -86,7 +82,7 @@ pub async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     let allowed = app.allowed_hosts.read().unwrap().clone();
     match check(&allowed, req.method(), req.uri().path(), req.headers()) {
         Verdict::Allow => next.run(req).await,
-        Verdict::Deny(status, message) => deny(status, message),
+        Verdict::Deny(status, message) => refuse(status, message),
     }
 }
 
