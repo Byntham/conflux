@@ -55,7 +55,6 @@
     .grain::before, .grain::after { transition: transform 100ms ease-out; }
   }
   svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-  .mono { font-family: var(--mono); font-size: 12.5px; }
   .muted { color: var(--muted); }
   .small { font-size: 13.5px; }
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -88,7 +87,14 @@
   .dot.on { background: var(--ok); box-shadow: none; }
   .dot.down { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent); }
   .dot.claude, .dot.codex, .dot.grok, .dot.muse { width: 9px; height: 9px; border-radius: 50%; box-shadow: none; }
-  .dot.claude { background: var(--claude); } .dot.codex { background: var(--codex); } .dot.grok { background: var(--grok); } .dot.muse { background: var(--muse); }
+  .dot.claude, .col i.claude { background: var(--claude); }
+  .pool-claude, .series-claude { --series: var(--claude); }
+  .dot.codex, .col i.codex { background: var(--codex); }
+  .pool-codex, .series-codex { --series: var(--codex); }
+  .dot.grok, .col i.grok { background: var(--grok); }
+  .pool-grok, .series-grok { --series: var(--grok); }
+  .dot.muse, .col i.muse { background: var(--muse); }
+  .pool-muse, .series-muse { --series: var(--muse); }
 
   main { padding-block: 24px 40px; }
   .first-run .hide-first-run { display: none; }
@@ -107,8 +113,6 @@
   .key i.tick { width: 2px; height: 12px; border-radius: 1px; background: var(--fg); }
   .key i.left { width: 18px; height: 6px; color: var(--fill); }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .link { color: var(--accent); text-decoration: none; font-size: 13.5px; font-weight: 600; }
-  .link:hover { text-decoration: underline; }
 
   .card { background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--r-card); }
   button { font: inherit; color: inherit; cursor: pointer; }
@@ -124,7 +128,7 @@
   .btn.small { height: 26px; padding: 0 9px; font-size: 13.5px; }
   .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: var(--r-ctl); border: 0; background: transparent; color: var(--fg-2); }
   .icon-btn:hover { background: var(--hover); color: var(--fg); }
-  .spin svg { animation: spin .8s linear infinite; }
+  .spin svg, .waiting svg { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .alerts { display: grid; margin-bottom: 18px; border: 1px solid var(--card-line); border-radius: var(--r-ctl); background: var(--surface); overflow: hidden; }
@@ -144,7 +148,7 @@
   .stat-value { margin-top: 1px; font-size: 27px; line-height: 1.15; font-weight: 750; letter-spacing: -.01em; }
   .stat-sub { margin-top: 2px; font-size: 13.5px; color: var(--muted); }
   .stat-sub.bad, .stat-value.bad { color: var(--bad); }
-  .stat-sub.warn, .stat-value.warn { color: var(--warn); }
+  .stat-sub.warn { color: var(--warn); }
   .gauges .stat { padding: 0 20px; border-left: 1px solid var(--line); }
   .gauges .stat:first-child { padding-left: 0; border-left: 0; }
 
@@ -152,7 +156,8 @@
   .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .pill.warn { padding: 0 8px; background: var(--warn-soft); color: var(--warn); }
   .pill.bad { padding: 0 8px; background: var(--bad-soft); color: var(--bad); }
-  .ledger { overflow: clip; }
+  .ledger { overflow: clip; --id-min: 230px; --menu: 30px; }
+  body.guest .ledger { --menu: ; }
   .acct-group + .acct-group { border-top: 1px solid var(--card-line); }
   .acct-group :is(.acct-cols, .acct) { border-color: var(--card-line); }
   .acct-group .acct-cols { background: color-mix(in srgb, var(--series) 6%, var(--bg)); }
@@ -161,7 +166,7 @@
     .acct-cols::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--tile) repeat 0 0 / 164px; opacity: .08; }
   }
   .acct:hover, .acct:has(.disclose[aria-expanded=true]) { background: color-mix(in srgb, var(--series) 4%, transparent); }
-  .acct-cols, .acct { display: grid; grid-template-columns: minmax(230px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 30px; align-items: center; padding: 0 12px 0 20px; }
+  .acct-cols, .acct { display: grid; grid-template-columns: minmax(var(--id-min), 1.25fr) repeat(var(--cols), minmax(0, 1fr)) var(--menu); column-gap: 30px; align-items: center; padding: 0 12px 0 20px; }
   .acct-cols > span { white-space: nowrap; }
   .acct-cols { position: sticky; top: 0; z-index: 2; min-height: 40px; font-size: 13.5px; color: var(--muted); }
   .acct-pool { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 750; color: var(--fg); }
@@ -172,11 +177,9 @@
   .acct-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; margin-top: 1px; font-size: 13.5px; color: var(--muted); }
   .acct-menu { justify-self: end; }
   body.guest .acct-menu { display: none; }
-  body.guest :is(.acct-cols, .acct) { grid-template-columns: minmax(230px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)); }
-  .acct.off .email, .acct.off .cell-pct { color: var(--muted); font-weight: 420; }
+  .acct.off .email, .acct.off .cell-pct, .acct.blocked .cell-pct { color: var(--muted); font-weight: 420; }
   .acct.off .track { opacity: .45; }
   .acct.blocked .track { opacity: .55; }
-  .acct.blocked .cell-pct { color: var(--muted); font-weight: 420; }
   .cell { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px 8px; min-width: 0; }
   .cell-name { display: none; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cell-pct { font-weight: 750; }
@@ -222,19 +225,18 @@
   #expiries ol { margin: 6px 0 0; padding: 0; list-style: none; }
   #expiries li { display: flex; justify-content: space-between; gap: 8px; line-height: 1.8; color: var(--muted); }
   #expiries time { color: var(--fg); }
-  .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 18px; }
+  .ledger.snug { --id-min: 190px; }
+  .ledger.snug :is(.acct-cols, .acct) { column-gap: 18px; }
   .ledger.snug .email { display: block; white-space: nowrap; text-overflow: ellipsis; }
   .ledger.snug .email wbr { display: none; }
-  body.guest .ledger.snug :is(.acct-cols, .acct) { grid-template-columns: minmax(190px, 1.25fr) repeat(var(--cols), minmax(0, 1fr)); }
-  .ledger.tall :is(.acct-cols, .acct) { grid-template-columns: minmax(var(--tall-min), 1.25fr) repeat(var(--cols), minmax(0, 1fr)) 30px; column-gap: 14px; }
-  body.guest .ledger.tall :is(.acct-cols, .acct) { grid-template-columns: minmax(var(--tall-min), 1.25fr) repeat(var(--cols), minmax(0, 1fr)); }
+  .ledger.tall { --id-min: var(--tall-min); }
+  .ledger.tall :is(.acct-cols, .acct) { column-gap: 14px; }
   .ledger.tall .cell { grid-template-columns: minmax(0, 1fr); row-gap: 5px; }
   .ledger.tall .cell-reset { grid-column: 1; grid-row: 3; text-align: left; }
   .ledger.tall .cell.named { grid-template-columns: auto minmax(0, 1fr); }
   .ledger.tall .cell.named .cell-reset { grid-column: 1 / -1; }
   .ledger.stack .acct-cols > span { display: none; }
-  .ledger.stack .acct, body.guest .ledger.stack .acct { grid-template-columns: minmax(0, 1fr) 30px; padding-right: 10px; row-gap: 10px; }
-  body.guest .ledger.stack .acct { grid-template-columns: minmax(0, 1fr); }
+  .ledger.stack .acct { grid-template-columns: minmax(0, 1fr) var(--menu); padding-right: 10px; row-gap: 10px; }
   .ledger.stack .acct-menu { grid-column: 2; grid-row: 1; }
   .ledger.stack .cell { grid-column: 1 / -1; grid-template-columns: minmax(0, 112px) auto 1fr; }
   .ledger.stack .cell-name { display: block; }
@@ -261,10 +263,6 @@
   .col:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); }
   .col i { display: block; width: 100%; max-width: 10px; margin-bottom: 2px; }
   .col i:last-child { margin-bottom: 0; }
-  .col i.claude { background: var(--claude); }
-  .col i.codex { background: var(--codex); }
-  .col i.grok { background: var(--grok); }
-  .col i.muse { background: var(--muse); }
   .col i.failed, .key i.failed { background: repeating-linear-gradient(135deg, var(--bad-fill) 0 2px, color-mix(in srgb, var(--bad-fill) 62%, var(--bg)) 2px 4px); }
   .col i:first-child { border-radius: 2px 2px 0 0; }
   .x-axis { grid-column: 2; display: flex; justify-content: space-between; margin-top: 5px; font-size: 12.5px; color: var(--muted); }
@@ -274,7 +272,6 @@
   table { width: 100%; border-collapse: collapse; font-size: 15px; }
   th, td { padding: 8px 12px; text-align: left; white-space: nowrap; border-top: 1px solid var(--line); vertical-align: baseline; }
   td.dim, td.lat { color: var(--fg-2); }
-  td.num.dim { color: var(--fg-2); }
   th { border-top: 0; padding-top: 9px; padding-bottom: 9px; font-size: 13.5px; font-weight: 420; color: var(--muted); background: var(--raised); }
   th:first-child, td:first-child { padding-left: 20px; }
   th:last-child, td:last-child { padding-right: 20px; }
@@ -318,7 +315,6 @@
   .update-cell { justify-content: flex-end; }
   .routing-cell .warn { color: var(--warn); font-weight: 600; }
   .guest-actions { display: inline-flex; gap: 6px; }
-  h1 .pill { vertical-align: middle; margin-left: 6px; letter-spacing: 0; }
   .badge { padding: 0 6px; border-radius: 4px; font-size: 12.5px; line-height: 18px; font-weight: 600; background: var(--hover); color: var(--fg-2); }
 
   .seg { display: inline-flex; gap: 2px; padding: 2px; }
@@ -348,9 +344,7 @@
   .code-block { display: flex; align-items: flex-start; gap: 6px; margin-top: 9px; padding: 5px 5px 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--raised); font-family: var(--mono); font-size: 12.5px; line-height: 1.6; }
   .code-text { flex: 1; min-width: 0; padding: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .nb { white-space: nowrap; }
-  .code-text.wrap { white-space: pre-wrap; overflow-wrap: break-word; }
   .code-block .icon-btn { flex: none; }
-  .steps .code-block { margin-top: 6px; }
   .steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; font-size: 15px; counter-reset: step; }
   .steps li { position: relative; padding-left: 28px; counter-increment: step; min-width: 0; overflow-wrap: break-word; }
   .steps li::before { content: counter(step); position: absolute; left: 0; top: 1px; width: 19px; height: 19px; border-radius: 4px; background: var(--hover); color: var(--fg-2); font-size: 12.5px; font-weight: 750; text-align: center; line-height: 19px; }
@@ -389,7 +383,6 @@
   .modal-msg:empty { display: none; }
   .device-code { align-items: center; margin-top: 12px; padding: 8px 8px 8px 42px; font-size: 27px; font-weight: 600; letter-spacing: .08em; text-align: center; }
   .waiting { display: flex; align-items: center; gap: 7px; margin-top: 12px; font-size: 13.5px; color: var(--muted); }
-  .waiting svg { animation: spin .8s linear infinite; }
   .modal a { color: var(--accent); font-weight: 600; }
 
   #menu { position: fixed; z-index: 30; width: max-content; min-width: 180px; max-height: calc(100dvh - 16px); overflow: auto; overflow-wrap: anywhere; padding: 5px; border: 1px solid var(--card-line); border-radius: var(--r-card); background: var(--popover); box-shadow: var(--shadow-pop); }
@@ -405,10 +398,6 @@
   #toast.bad { background: var(--bad-fill); color: #ffffff; }
 
   #view-overview > .page-head { margin-bottom: 0; }
-  .pool-claude { --series: var(--claude); }
-  .pool-codex { --series: var(--codex); }
-  .pool-grok { --series: var(--grok); }
-  .pool-muse { --series: var(--muse); }
   .pool-lane { padding: 20px 0 16px; border-bottom: 1px solid var(--line); }
   .pool-head, .pool-title, .pool-name, .pool-stats, .pool-key, .pool-toggle, .pool-key span { display: flex; align-items: center; }
   .pool-head, .pool-title { gap: 14px; flex-wrap: wrap; }
@@ -466,10 +455,9 @@
   .narrow .pool-stats { order: 1; flex-basis: 100%; margin: 0; gap: 5px 14px; }
   .narrow .pool-stat { flex-direction: row; align-items: baseline; gap: 4px; font-size: 13px; }
   .narrow .pool-brief > div { grid-template-columns: 1fr; gap: 8px; }
-  .pool-tip { position: absolute; top: 0; z-index: 5; padding: 5px 10px 6px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
+  .pool-tip { position: absolute; top: 0; z-index: 5; min-width: min-content; padding: 5px 10px 6px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
   .pool-tip time { display: block; margin-bottom: 2px; font-weight: 600; }
   .pool-tip div { display: flex; align-items: center; gap: 7px; color: var(--fg-2); }
-  .pool-tip { min-width: min-content; }
   .narrow .pool-tip { padding: 5px 8px; line-height: 1.25; }
   .narrow .pool-tip div { gap: 5px; }
   .narrow .pool-tip div span:last-child { padding-left: 0; }
@@ -508,7 +496,6 @@
   .usage-chart .bar.part { fill: color-mix(in srgb, var(--series) 50%, var(--surface)); stroke: var(--series); stroke-width: 1; stroke-dasharray: 3 2; }
   #usage-body.loading { opacity: .55; transition: opacity .15s; }
   .partial { margin-left: .06em; color: var(--muted); font-weight: 420; }
-  .series-claude { --series: var(--claude); } .series-codex { --series: var(--codex); } .series-grok { --series: var(--grok); } .series-muse { --series: var(--muse); }
   .usage-tip { position: absolute; top: 0; z-index: 5; min-width: 190px; padding: 8px 11px 9px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--popover); box-shadow: var(--shadow-pop); font-size: 13.5px; pointer-events: none; }
   .usage-tip b { display: block; font-weight: 750; margin-bottom: 3px; }
   .usage-tip div { display: flex; align-items: center; gap: 7px; color: var(--fg-2); }
@@ -519,7 +506,6 @@
   .usage-type-key { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: 15px; color: var(--fg-2); }
   .usage-type-key span { display: inline-flex; align-items: center; gap: 6px; }
   .usage-type-key b { font-weight: 750; color: var(--fg); }
-  .usage-type-key i, .usage-type-bar i { display: inline-block; }
   .usage-type-key i { width: 9px; height: 9px; border-radius: 2px; }
   .type-input { background: #7c8694; }
   .type-cache_read { background: #1f6e82; }
@@ -563,7 +549,6 @@
     .stats { grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 16px; }
     #usage-body .stat { grid-column: span 2; }
     #usage-body .stat:nth-child(n+4) { grid-column: span 3; }
-    .gauges { row-gap: 16px; }
     .gauges .stat { padding: 0 16px 0 0; border-left: 0; }
   }
   @media (max-width: 760px) {
@@ -582,13 +567,12 @@
     #machine-list .btn.small { height: 40px; }
     #range, #report, #overview-filter { height: 36px; }
     #range, #overview-filter { padding-left: 9px; }
-    .seg button { padding-inline: 8px; }
+    .seg button { padding-inline: 8px; height: 34px; }
     .update-all { height: 40px; }
     #menu button { min-height: 44px; }
     .banked { padding: 11px 6px; margin: -11px -6px; }
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
     #usage-body .stat:nth-child(n) { grid-column: auto; }
-    .gauges { gap: 14px 12px; }
     #stats .stat { padding: 0; }
     #stats .stat-label { white-space: nowrap; }
     #stats .stat-value { margin: 0; line-height: 24px; }
@@ -611,16 +595,14 @@
     .usage-table .rank { display: none; }
     .usage-table { font-size: 13.5px; }
     .usage-table th, .usage-table td { padding-left: 6px; padding-right: 6px; }
-    .usage-table td.name { white-space: normal; overflow-wrap: anywhere; }
+    .usage-table td.name { padding-right: 12px; white-space: normal; overflow-wrap: anywhere; }
     .usage-name > span:last-child { overflow: visible; }
     .usage-name > span.model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .usage-table td.name { padding-right: 12px; }
     .acct-cols, .acct { padding-left: 16px; }
     .acct-menu .icon-btn, #machine-list .icon-btn { width: 40px; height: 40px; }
     .acct-menu { margin: -6px -4px -6px -6px; }
     #machine-setup, .first-run .empty { padding-left: 16px; padding-right: 16px; }
     .page-head .btn { height: 40px; }
-    .seg button { height: 34px; }
     .alert-row { flex-wrap: wrap; align-items: flex-start; }
     .alert-text { flex: 1 1 calc(100% - 28px); }
     .alert-row .btn { margin-left: 28px; flex: none; height: 40px; }
@@ -912,8 +894,6 @@ function ago(iso) {
 const minutesAgo = (iso) => (Date.now() - new Date(iso) < 60000 ? "under 1m\u00a0ago" : ago(iso));
 
 function windowName(w) {
-  if (w.key === "five_hour") return "5 hour";
-  if (w.key === "seven_day") return "7 day";
   if (w.key.startsWith("weekly:")) {
     const model = w.key.slice(7);
     return `${model[0].toUpperCase()}${model.slice(1)} weekly`;
@@ -1432,7 +1412,6 @@ function renderInstall() {
     const text = latest.add_machine[installKey];
     setHtml("install-text", installKey === "agent_prompt" ? masked(text) : commandHtml(text));
   }
-  $("install-text").classList.toggle("wrap", installKey === "agent_prompt");
   document.querySelectorAll("[data-install]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.install === installKey)));
 }
 
@@ -1525,14 +1504,6 @@ let poolPointer = null;
 
 const pct = (v) => `${Math.round(v)}%`;
 const pctLeft = (v) => (v > POOL_EMPTY && v < 0.5 ? "<1%" : pct(v));
-
-function hourSpan(hours) {
-  const mins = Math.max(1, Math.round(hours * 60));
-  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
-  if (d) return h ? `${d}d ${h}h` : `${d}d`;
-  if (h) return m ? `${h}h ${m}m` : `${h}h`;
-  return `${m}m`;
-}
 
 function poolWindow(a) {
   return a.usage.windows.filter((w) => !w.model_scope).sort((x, y) => (y.duration_secs || 0) - (x.duration_secs || 0))[0];
@@ -1662,7 +1633,7 @@ function buildPool(provider, d, now) {
   };
   const due = new Map();
   for (const { state } of series) if (state.allLeft < 100 && state.allReset < Infinity) due.set(state.allReset, (due.get(state.allReset) || 0) + 100 - state.allLeft);
-  pool.nextRefill = [...due].sort((p, q) => p[0] - q[0]).map(([t, used]) => ({ t, gain: used / series.length })).find((r) => r.gain >= 0.5);
+  pool.nextRefill = [...due].sort((p, q) => p[0] - q[0]).map(([t, used]) => ({ at: now + t * HOUR_MS, gain: used / series.length })).find((r) => r.gain >= 0.5);
   pool.future = [total(0)];
   pool.now = pool.future[0].v;
   pool.nowScoped = pool.future[0].s;
@@ -1686,10 +1657,6 @@ function buildPool(provider, d, now) {
   return pool;
 }
 
-function nextRefill(p) {
-  return p.nextRefill && `+${pct(p.nextRefill.gain)} in ${hourSpan(p.nextRefill.t)}`;
-}
-
 function poolStat(label, value, cls = "") {
   return `<div class="pool-stat ${cls}"><span class="pool-label">${label}</span><span class="pool-value">${esc(value)}</span></div>`;
 }
@@ -1704,8 +1671,7 @@ function poolStats(p) {
   const guest = document.body.classList.contains("guest");
   if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No usable account reports quota"}</div>`;
   stats.push(poolStat(`Burn`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
-  const refill = nextRefill(p);
-  if (refill) stats.push(poolStat(`<span class="estimate" tabindex="0" data-focus="refill-${esc(p.provider)}" data-tip="${REFILL_TIP}">Next refill<span class="sr-only">. ${REFILL_TIP}</span></span>`, refill, p.now <= POOL_EMPTY ? "warn" : ""));
+  if (p.nextRefill) stats.push(poolStat(`<span class="estimate" tabindex="0" data-focus="refill-${esc(p.provider)}" data-tip="${REFILL_TIP}">Next refill<span class="sr-only">. ${REFILL_TIP}</span></span>`, `+${pct(p.nextRefill.gain)} ${resetCountdown(p.nextRefill.at)}`, p.now <= POOL_EMPTY ? "warn" : ""));
   if (p.scope) stats.push(poolStat(`<i class="pool-fable"></i>Can be ${esc(p.scope)}`, pctLeft(p.nowScoped), p.nowScoped <= POOL_EMPTY ? "warn" : ""));
   return stats.join("");
 }
@@ -1969,20 +1935,9 @@ function usageStarts(range) {
   const now = new Date();
   if (range === "24h") {
     const floor = now.getTime() - 24 * HOUR_MS;
-    const offset = (ms) => new Date(ms).getTimezoneOffset();
-    const hourStart = (ms) => {
-      const d = new Date(ms);
-      let lo = ms - (d.getMinutes() * 60000 + d.getSeconds() * 1000 + d.getMilliseconds());
-      if (offset(lo) === offset(ms)) return lo;
-      let hi = ms;
-      while (hi - lo > 60000) {
-        const mid = lo + Math.max(60000, Math.floor((hi - lo) / 120000) * 60000);
-        if (offset(mid) === offset(ms)) hi = mid; else lo = mid;
-      }
-      return hi;
-    };
+    const hourStart = (ms) => ms - (new Date(ms).getMinutes() * 60000 + ms % 60000);
     const tops = [];
-    for (let t = hourStart(now.getTime()); t > floor; t = Math.min(hourStart(t - 1), t - 60000)) tops.unshift(t);
+    for (let t = hourStart(now.getTime()); t > floor; t = hourStart(t - 1)) tops.unshift(t);
     return [floor, ...tops];
   }
   const days = USAGE_DAYS[range];
@@ -2019,14 +1974,8 @@ async function loadUsage(background = false) {
     if (token !== usageToken) return;
     usageInFlight = false;
     $("usage-body").classList.remove("loading");
-    const next = { ...u, starts, range, hourly: range === "24h", machine: $("usage-machine").value, provider: $("usage-provider").value };
-    if (background && (pressing || usageTipOpen())) {
-      usagePending = next;
-    } else {
-      usagePending = null;
-      usage = next;
-      renderUsage();
-    }
+    usagePending = { ...u, starts, range, hourly: range === "24h", machine: $("usage-machine").value, provider: $("usage-provider").value };
+    if (!background || !(pressing || usageTipOpen())) renderUsage();
   } catch (e) {
     if (token !== usageToken) return;
     usageInFlight = false;
@@ -2212,7 +2161,7 @@ function showUsageTip(ev) {
   const rows = s.listed
     .filter((p) => s.series[p][i] > 0 || s.unpricedBy[p][i] > 0)
     .map((p) => `<div><span class="dot ${esc(p)}"></span><span>${esc(providerName(p))}</span><span>${bucketValue(s.series[p][i], s.unpricedBy[p][i])}</span></div>`);
-  const total = s.listed.reduce((sum, p) => sum + s.series[p][i], 0);
+  const total = (byCost() ? s.costAt : s.tokensAt)[i];
   tip.innerHTML = `<b>${esc(bucketLabel(usage, i))}</b>${rows.join("")}<div class="sum"><span>Total</span><span>${bucketValue(total, s.unpricedAt[i])}</span></div>`;
   tip.hidden = false;
   const chartBox = chart.getBoundingClientRect();
@@ -2262,17 +2211,10 @@ function usageRows(u) {
   if (usageBreakdown === "time") {
     const s = usageSeries(u);
     return u.starts.map((_, i) => {
-      const value = s.listed.reduce((sum, p) => sum + s.series[p][i], 0);
-      return {
-        label: esc(bucketLabel(u, i)),
-        value: byCost() && !value && s.unpricedAt[i] ? null : value,
-        unpriced: s.unpricedAt[i],
-        used: s.tokensAt[i],
-        other: byCost()
-          ? esc(amount(s.tokensAt[i]))
-          : s.costAt[i] || !s.unpricedAt[i] ? `${esc(money(s.costAt[i]))}${plus(s.unpricedAt[i])}` : "Unpriced",
-      };
-    }).reverse().filter((r) => r.used > 0);
+      const cost = s.costAt[i] || !s.unpricedAt[i] ? { total: s.costAt[i] } : null;
+      const group = { tokens: s.tokensAt[i], cost, unpriced_tokens: s.unpricedAt[i] };
+      return { label: esc(bucketLabel(u, i)), value: metricOf(group), group };
+    }).reverse().filter((r) => r.group.tokens > 0);
   }
   const groups = { model: u.by_model, account: u.by_account, machine: u.by_machine }[usageBreakdown];
   return groups.map((g) => {
@@ -2292,9 +2234,8 @@ function usageTable(u) {
   const head = `<thead><tr>${ranked ? '<th class="rank">#</th>' : ""}<th>${heading}</th><th class="num">${byCost() ? "Tokens" : "Cost"}</th><th class="num"><span class="hide-sm">${shareOf}</span><span class="show-sm-inline">Share</span></th><th class="num">${byCost() ? "Cost" : "Tokens"}</th></tr></thead>`;
   const body = rows.length ? rows.map((r, i) => {
     const g = r.group;
-    const other = !g ? r.other : byCost() ? esc(amount(g.tokens)) : moneyOf(g);
-    const marked = g ? partial(g) : byCost() ? plus(r.unpriced) : "";
-    const value = r.value === null ? `<span class="unpriced">Unpriced</span>` : `${esc(metricText(r.value))}${marked}`;
+    const other = byCost() ? esc(amount(g.tokens)) : moneyOf(g);
+    const value = r.value === null ? `<span class="unpriced">Unpriced</span>` : `${esc(metricText(r.value))}${partial(g)}`;
     const bar = time ? "" : `<div class="usage-share ${r.series || ""}" style="width: ${whole && r.value ? `max(6px, ${(r.value / whole) * 100}%)` : "0"}"></div>`;
     return `<tr>${ranked ? `<td class="rank">${i + 1}</td>` : ""}<td class="name"><div class="usage-name">${r.label}</div>${bar}</td><td class="num dim">${other}</td><td class="num dim">${share(r.value, whole)}</td><td class="num">${value}</td></tr>`;
   }).join("") : `<tr><td colspan="5"><div class="empty">Nothing in this range.</div></td></tr>`;
@@ -2601,7 +2542,21 @@ function closeModal() {
   if ($("modal").open) $("modal").close();
 }
 
-const closeDialogOf = (button) => { if (button.isConnected) closeModal(); };
+function confirmDialog(html, label, action, kind = "primary") {
+  openModal(`${html}<div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn ${kind}" id="confirm">${label}</button></div>`);
+  const button = $("confirm");
+  const close = () => { if (button.isConnected) closeModal(); };
+  button.onclick = async () => {
+    button.disabled = true;
+    button.previousElementSibling.textContent = "Close";
+    try {
+      const done = await action();
+      close();
+      if (done) toast(done);
+      await refresh();
+    } catch (e) { close(); showError(e); }
+  };
+}
 
 function loginDone(account) {
   openModal(`<h2>Account added</h2><p>${masked(account)} is ready to take requests.</p><div class="modal-actions"><button class="btn primary" data-close>Done</button></div>`);
@@ -2681,26 +2636,29 @@ function closeMenu() {
 
 function accountMenu(a) {
   const id = esc(a.id);
+  const item = (act, label, sub = "", attrs = "") => `<button role="menuitem" data-act="${act}" data-id="${id}" ${attrs}>${label}${sub && `<span class="menu-sub">${sub}</span>`}</button>`;
+  const flip = (act, on, label, sub) => item(act, label, sub, `data-on="${!on}"`);
+  const named = `data-name="${esc(a.email || a.id)}"`;
   const overage = a.provider === "claude"
-    ? `<button role="menuitem" data-act="overage" data-id="${id}" data-on="${!a.allow_overage}">${a.allow_overage ? "Skip at plan limit" : "Allow extra usage after pool limit"}<span class="menu-sub">Claude controls billing. Fast mode can use credits at any time.</span></button>`
+    ? flip("overage", a.allow_overage, a.allow_overage ? "Skip at plan limit" : "Allow extra usage after pool limit", "Claude controls billing. Fast mode can use credits at any time.")
     : "";
   const usage = a.needs_login
     ? `<button role="menuitem" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button><hr>`
-    : `<button role="menuitem" data-act="usage" data-id="${id}">Check usage now${a.usage.updated_at ? `<span class="menu-sub">Checked ${esc(minutesAgo(a.usage.updated_at))}</span>` : ""}</button><hr>`;
+    : `${item("usage", "Check usage now", a.usage.updated_at ? `Checked ${esc(minutesAgo(a.usage.updated_at))}` : "")}<hr>`;
   const { count, label } = bankedResets(a.usage);
   const reset = count && !a.needs_login
-    ? `<button role="menuitem" data-act="reset" data-id="${id}" data-name="${esc(a.email || a.id)}">Use a banked reset<span class="menu-sub">${label} banked</span></button><hr>`
+    ? `${item("reset", "Use a banked reset", `${label} banked`, named)}<hr>`
     : "";
   const autoReset = a.auto_reset != null
-    ? `<button role="menuitem" data-act="auto-reset" data-id="${id}" data-on="${!a.auto_reset}">${a.auto_reset ? "Turn off auto-reset" : "Use expiring resets automatically"}<span class="menu-sub">In the last 10 minutes before expiry</span></button>`
+    ? flip("auto-reset", a.auto_reset, a.auto_reset ? "Turn off auto-reset" : "Use expiring resets automatically", "In the last 10 minutes before expiry")
     : "";
   const roll = a.keep_rolling != null
-    ? `<button role="menuitem" data-act="roll" data-id="${id}" data-on="${!a.keep_rolling}">${a.keep_rolling ? "Stop rolling" : "Keep rolling"} the 5-hour window<span class="menu-sub">Tiny request at each reset</span></button>`
+    ? flip("roll", a.keep_rolling, `${a.keep_rolling ? "Stop rolling" : "Keep rolling"} the 5-hour window`, "Tiny request at each reset")
     : "";
   const credits = a.credit_mode
-    ? `<button role="menuitem" data-act="credits" data-id="${id}">Use credits<span class="menu-sub">${creditModes[a.credit_mode]}</span></button>`
+    ? item("credits", "Use credits", creditModes[a.credit_mode])
     : "";
-  return `${usage}${reset}${autoReset}${roll}${credits}${overage}<button role="menuitem" data-act="toggle" data-id="${id}" data-on="${!a.enabled}">${a.enabled ? "Disable account" : "Enable account"}</button><hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" data-name="${esc(a.email || a.id)}" data-kind="${esc(accountKind(a))}">Remove account</button>`;
+  return `${usage}${reset}${autoReset}${roll}${credits}${overage}${flip("toggle", a.enabled, a.enabled ? "Disable account" : "Enable account")}<hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" ${named} data-kind="${esc(accountKind(a))}">Remove account</button>`;
 }
 
 function machineMenu(m) {
@@ -2716,26 +2674,22 @@ function confirmMakeHub(name) {
   const m = latest.machines.find((x) => x.hostname === name && !x.guest);
   if (!m) return;
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. If it leaves home or changes its IP address, your other machines lose the hub.</p>` : "";
-  openModal(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the usage report on ${esc(name)} shows only what it has served as hub.</p>${battery}<div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-make-hub">${m.has_battery ? "Make hub anyway" : "Make hub"}</button></div>`);
-  $("confirm-make-hub").onclick = async ({ currentTarget: button }) => {
-    button.disabled = true;
-    try {
-      movingTo = (await api("POST", "/conflux/api/hub/move", { machine: name, force: m.has_battery })).hub;
-      closeDialogOf(button);
-      toast(`Moving the hub to ${name}`);
-      await refresh();
-    } catch (e) { closeDialogOf(button); showError(e); }
-  };
+  confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the usage report on ${esc(name)} shows only what it has served as hub.</p>${battery}`, m.has_battery ? "Make hub anyway" : "Make hub", async () => {
+    movingTo = (await api("POST", "/conflux/api/hub/move", { machine: name, force: m.has_battery })).hub;
+    return `Moving the hub to ${name}`;
+  });
 }
 
-async function cancelMove(button) {
+async function whileDisabled(button, action) {
   button.disabled = true;
-  try {
-    await api("POST", "/conflux/api/hub/resume", {});
-    movingTo = null;
-    toast("The move was cancelled");
-    await refresh();
-  } catch (e) { showError(e); button.disabled = false; }
+  try { await action(button); } catch (e) { showError(e); } finally { button.disabled = false; }
+}
+
+async function cancelMove() {
+  await api("POST", "/conflux/api/hub/resume", {});
+  movingTo = null;
+  toast("The move was cancelled");
+  await refresh();
 }
 
 function guestMenu(m) {
@@ -2771,11 +2725,10 @@ function openMenu(button) {
 }
 
 function confirmRemove(id, name, kind) {
-  openModal(`<h2>Remove this ${esc(kind)} account?</h2><p>${masked(name)} stops taking requests. You will need to log in again to add it back.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn danger" id="confirm-remove">Remove account</button></div>`);
-  $("confirm-remove").onclick = async () => {
-    closeModal();
-    try { await api("DELETE", `/conflux/api/accounts/${encodeURIComponent(id)}`); refresh(); } catch (e) { showError(e); }
-  };
+  confirmDialog(`<h2>Remove this ${esc(kind)} account?</h2><p>${masked(name)} stops taking requests. You will need to log in again to add it back.</p>`, "Remove account", async () => {
+    await api("DELETE", `/conflux/api/accounts/${encodeURIComponent(id)}`);
+    return `Removed ${name}`;
+  }, "danger");
 }
 
 function chooseCredits(id, path) {
@@ -2788,30 +2741,17 @@ function chooseCredits(id, path) {
   };
   const choices = Object.entries(creditModes).map(([mode, label]) =>
     `<label class="credit-choice"><input type="radio" name="credits" value="${mode}" ${mode === a.credit_mode ? "checked" : ""}><span><strong>${label}</strong><br><span class="muted small">${details[mode]}</span></span></label>`).join("");
-  openModal(`<h2>Use ${providerName(a.provider)} credits</h2><p>${masked(a.email || id)} · ${creditBalance(a)}</p>
-    ${choices}<p class="small">${a.provider === "grok" ? "Third-party models can spend credits even before the limit. Turn off Auto Top-up in Grok to avoid new charges." : "Automatic reload in ChatGPT can charge you for more credits. Turn it off there to spend only your current balance."}</p>
-    <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="save-credits">Save</button></div>`);
-  $("save-credits").onclick = async ({ currentTarget: button }) => {
-    button.disabled = true;
-    try {
-      await api("PATCH", path, { credit_mode: $("modal").querySelector("input:checked").value });
-      closeDialogOf(button);
-      await refresh();
-    } catch (e) { closeDialogOf(button); showError(e); }
-  };
+  confirmDialog(`<h2>Use ${providerName(a.provider)} credits</h2><p>${masked(a.email || id)} · ${creditBalance(a)}</p>
+    ${choices}<p class="small">${a.provider === "grok" ? "Third-party models can spend credits even before the limit. Turn off Auto Top-up in Grok to avoid new charges." : "Automatic reload in ChatGPT can charge you for more credits. Turn it off there to spend only your current balance."}</p>`, "Save", async () => {
+    await api("PATCH", path, { credit_mode: $("modal").querySelector("input:checked").value });
+  });
 }
 
 function confirmReset(id, name) {
-  openModal(`<h2>Use a banked reset?</h2><p>Codex refills the usage windows of ${masked(name)} now. A used reset cannot be given back.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" id="confirm-reset">Use reset</button></div>`);
-  $("confirm-reset").onclick = async ({ currentTarget: button }) => {
-    button.disabled = true;
-    try {
-      await api("POST", `/conflux/api/accounts/${encodeURIComponent(id)}/reset`, {});
-      closeDialogOf(button);
-      toast("Reset used. The bars refill within 30 seconds.");
-      await refresh();
-    } catch (e) { closeDialogOf(button); showError(e); }
-  };
+  confirmDialog(`<h2>Use a banked reset?</h2><p>Codex refills the usage windows of ${masked(name)} now. A used reset cannot be given back.</p>`, "Use reset", async () => {
+    await api("POST", `/conflux/api/accounts/${encodeURIComponent(id)}/reset`, {});
+    return "Reset used. The bars refill within 30 seconds.";
+  });
 }
 
 const OS_NAMES = { linux: "Linux", macOS: "macOS", windows: "Windows" };
@@ -2879,15 +2819,12 @@ async function installOnMachine(button) {
 
 async function startUpdate(button) {
   const machine = button.dataset.update;
-  button.disabled = true;
-  try {
-    const r = await api("POST", "/conflux/api/update", machine ? { machines: [machine] } : {});
-    const blocked = r.skipped.filter((s) => s.reason !== "already up to date");
-    if (r.started.length) toast(`Updating ${r.started.length === 1 ? r.started[0] : `${r.started.length} machines`} to v${r.version}`);
-    else if (blocked.length) toast(`${blocked[0].machine}: ${blocked[0].reason}`, true);
-    else toast(`Every machine is on v${r.version}`);
-    await refresh();
-  } catch (e) { showError(e); } finally { button.disabled = false; }
+  const r = await api("POST", "/conflux/api/update", machine ? { machines: [machine] } : {});
+  const blocked = r.skipped.filter((s) => s.reason !== "already up to date");
+  if (r.started.length) toast(`Updating ${r.started.length === 1 ? r.started[0] : `${r.started.length} machines`} to v${r.version}`);
+  else if (blocked.length) toast(`${blocked[0].machine}: ${blocked[0].reason}`, true);
+  else toast(`Every machine is on v${r.version}`);
+  await refresh();
 }
 
 async function checkForUpdates(button) {
@@ -2904,12 +2841,9 @@ async function setRouting(button) {
   const machine = button.dataset.routing;
   const on = button.dataset.on === "true";
   closeMenu();
-  button.disabled = true;
-  try {
-    await api("PATCH", `/conflux/api/machines/${encodeURIComponent(machine)}`, { routing: on });
-    await refresh();
-    toast(on ? `New sessions on ${machine} go through conflux` : `New sessions on ${machine} use its own logins`);
-  } catch (e) { showError(e); } finally { button.disabled = false; }
+  await api("PATCH", `/conflux/api/machines/${encodeURIComponent(machine)}`, { routing: on });
+  await refresh();
+  toast(on ? `New sessions on ${machine} go through conflux` : `New sessions on ${machine} use its own logins`);
 }
 
 async function decideGuest(button) {
@@ -2917,13 +2851,10 @@ async function decideGuest(button) {
   const name = (latest.machines.find((m) => m.id === guest) || {}).hostname || "the machine";
   const path = `/conflux/api/guests/${encodeURIComponent(guest)}`;
   closeMenu();
-  button.disabled = true;
-  try {
-    if (decision === "remove") await api("DELETE", path);
-    else await api("POST", path, { approve: decision === "approve" });
-    await refresh();
-    toast({ approve: `${name} can use the hub now`, deny: `Turned down ${name}`, remove: `${name} can no longer use the hub` }[decision]);
-  } catch (e) { showError(e); } finally { button.disabled = false; }
+  if (decision === "remove") await api("DELETE", path);
+  else await api("POST", path, { approve: decision === "approve" });
+  await refresh();
+  toast({ approve: `${name} can use the hub now`, deny: `Turned down ${name}`, remove: `${name} can no longer use the hub` }[decision]);
 }
 
 async function accountAction(button) {
@@ -3150,13 +3081,13 @@ document.addEventListener("click", (ev) => {
     return add.dataset.add === "claude" ? loginClaude(add.dataset.email) : loginDevice(add.dataset.add, add.dataset.email);
   }
   const routing = ev.target.closest("[data-routing]");
-  if (routing) return setRouting(routing);
+  if (routing) return whileDisabled(routing, setRouting);
   const makeHub = ev.target.closest("[data-make-hub]");
   if (makeHub) return confirmMakeHub(makeHub.dataset.makeHub);
   const cancel = ev.target.closest("[data-cancel-move]");
-  if (cancel) return cancelMove(cancel);
+  if (cancel) return whileDisabled(cancel, cancelMove);
   const guest = ev.target.closest("[data-guest]");
-  if (guest) return decideGuest(guest);
+  if (guest) return whileDisabled(guest, decideGuest);
   const action = ev.target.closest("[data-act]");
   if (action) return accountAction(action);
   const installButton = ev.target.closest("[data-install-on]");
@@ -3166,7 +3097,7 @@ document.addEventListener("click", (ev) => {
   const check = ev.target.closest("[data-check-updates]");
   if (check) return checkForUpdates(check);
   const update = ev.target.closest("[data-update], [data-update-all]");
-  if (update) return startUpdate(update);
+  if (update) return whileDisabled(update, startUpdate);
 });
 
 async function poll() {
