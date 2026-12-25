@@ -938,6 +938,8 @@ document.addEventListener("click", event => {
   action(arg);
 });
 
+document.addEventListener("pointerdown", () => { focusTarget = null; });
+
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") call("hide");
 });
