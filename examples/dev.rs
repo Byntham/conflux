@@ -538,16 +538,13 @@ async fn muse_responses(State(pretend): State<Arc<Pretend>>, headers: HeaderMap)
 }
 
 fn set_quota(pretend: &Pretend, name: &str, exhausted: bool, resets: DateTime<Utc>) -> bool {
-    pretend
-        .quotas
-        .lock()
-        .unwrap()
-        .get_mut(name)
-        .map(|q| {
-            q.exhausted = exhausted;
-            q.short_resets = resets;
-        })
-        .is_some()
+    let mut quotas = pretend.quotas.lock().unwrap();
+    let Some(q) = quotas.get_mut(name) else {
+        return false;
+    };
+    q.exhausted = exhausted;
+    q.short_resets = resets;
+    true
 }
 
 fn no_dev_account(name: &str) -> Response {
@@ -563,14 +560,11 @@ fn set_exhausted(pretend: &Pretend, name: &str, exhausted: bool) -> Response {
     if !set_quota(pretend, name, exhausted, Utc::now() + chrono::Duration::hours(3)) {
         return no_dev_account(name);
     }
-    let (status, text) = match exhausted {
-        true => (
-            StatusCode::OK,
-            format!("{name} is out of quota until you restore it.\n"),
-        ),
-        false => (StatusCode::OK, format!("{name} has quota again.\n")),
+    let text = match exhausted {
+        true => format!("{name} is out of quota until you restore it.\n"),
+        false => format!("{name} has quota again.\n"),
     };
-    respond(status, "text/plain", vec![], text)
+    respond(StatusCode::OK, "text/plain", vec![], text)
 }
 
 async fn exhaust(State(pretend): State<Arc<Pretend>>, UrlPath(name): UrlPath<String>) -> Response {
@@ -579,21 +573,9 @@ async fn exhaust(State(pretend): State<Arc<Pretend>>, UrlPath(name): UrlPath<Str
 
 async fn exhaust_for(
     State(pretend): State<Arc<Pretend>>,
-    UrlPath((name, seconds)): UrlPath<(String, u64)>,
+    UrlPath((name, seconds)): UrlPath<(String, u32)>,
 ) -> Response {
-    let Some(reset) = i64::try_from(seconds)
-        .ok()
-        .and_then(chrono::Duration::try_seconds)
-        .and_then(|d| Utc::now().checked_add_signed(d))
-        .map(conflux::proxy::whole_second_after)
-    else {
-        return respond(
-            StatusCode::BAD_REQUEST,
-            "text/plain",
-            vec![],
-            format!("{seconds} seconds is too far away.\n"),
-        );
-    };
+    let reset = conflux::proxy::whole_second_after(Utc::now() + chrono::Duration::seconds(seconds.into()));
     if !set_quota(&pretend, &name, true, reset) {
         return no_dev_account(&name);
     }
@@ -735,30 +717,21 @@ async fn add_accounts(paths: &Paths, ep: &Endpoints) -> Result<()> {
     Ok(())
 }
 
-struct Machine<'a> {
-    conflux: &'a Path,
-    home: &'a Path,
-    name: &'a str,
-    clients: &'a Path,
-}
-
-impl Machine<'_> {
-    fn start(&self, env: &[(&'static str, String)]) -> Result<Child> {
-        Command::new(self.conflux)
-            .arg("worker")
-            .env("CONFLUX_HOME", self.home)
-            .env("CONFLUX_HOSTNAME", self.name)
-            .env("CLAUDE_CONFIG_DIR", self.clients.join("claude"))
-            .env("CODEX_HOME", self.clients.join("codex"))
-            .env("GROK_HOME", self.clients.join("grok"))
-            .env("XDG_CONFIG_HOME", self.clients)
-            .env_remove("CONFLUX_HANDOFF")
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("start {}", self.name))
-    }
+fn start_machine(conflux: &Path, dir: &Path, name: &str, env: &[(&'static str, String)]) -> Result<Child> {
+    Command::new(conflux)
+        .arg("worker")
+        .env("CONFLUX_HOME", dir.join(name))
+        .env("CONFLUX_HOSTNAME", format!("dev-{name}"))
+        .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
+        .env("CODEX_HOME", dir.join("codex"))
+        .env("GROK_HOME", dir.join("grok"))
+        .env("XDG_CONFIG_HOME", dir)
+        .env_remove("CONFLUX_HANDOFF")
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("start dev-{name}"))
 }
 
 async fn wait_until_up(child: &mut Child, port: u16, name: &str) -> Result<()> {
@@ -868,22 +841,10 @@ async fn main() -> Result<()> {
         "CONFLUX_SSH",
         std::env::var("CONFLUX_SSH").unwrap_or_else(|_| "false".into()),
     ));
-    let mut hub = Machine {
-        conflux: &conflux,
-        home: &hub_home,
-        name: "dev-hub",
-        clients: dir.path(),
-    }
-    .start(&env)?;
+    let mut hub = start_machine(&conflux, dir.path(), "hub", &env)?;
     wait_until_up(&mut hub, hub_port, "the dev hub").await?;
     env.push(("CONFLUX_HUB_PORT", hub_port.to_string()));
-    let mut node = Machine {
-        conflux: &conflux,
-        home: &node_home,
-        name: "dev-node",
-        clients: dir.path(),
-    }
-    .start(&env)?;
+    let mut node = start_machine(&conflux, dir.path(), "node", &env)?;
     wait_until_up(&mut node, node_port, "the dev node").await?;
     let menu_bar = app
         .as_ref()

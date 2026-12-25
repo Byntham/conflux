@@ -1,9 +1,10 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocketUpgrade};
@@ -14,7 +15,109 @@ use conflux::accounts::Provider;
 use conflux::app::App;
 use conflux::config::{Config, Endpoints, Paths};
 use conflux::oauth::LoginTokens;
+use conflux::tailnet::Tailscale;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[track_caller]
+pub fn poll_until<T>(mut read: impl AsyncFnMut() -> T, done: impl Fn(&T) -> bool) -> impl Future<Output = T> {
+    let caller = Location::caller();
+    let limit = Duration::from_secs(10);
+    async move {
+        let give_up = Instant::now() + limit;
+        loop {
+            let value = tokio::time::timeout(limit, read())
+                .await
+                .unwrap_or_else(|_| panic!("{caller}: no answer in {limit:?}"));
+            if done(&value) || Instant::now() > give_up {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+#[track_caller]
+pub fn eventually<T>(mut check: impl FnMut() -> Option<T>) -> impl Future<Output = T> {
+    let caller = Location::caller();
+    async move {
+        poll_until(async || check(), Option::is_some)
+            .await
+            .unwrap_or_else(|| panic!("{caller}: the expected state never arrived"))
+    }
+}
+
+#[track_caller]
+pub fn fetch(req: reqwest::RequestBuilder) -> impl Future<Output = Value> {
+    let caller = Location::caller();
+    async move {
+        let r = req.send().await.unwrap_or_else(|e| panic!("{caller}: {e}"));
+        let status = r.status();
+        let body = r.bytes().await.unwrap_or_else(|e| panic!("{caller}: {e}"));
+        serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{caller}: {status} {body:?}: {e}"))
+    }
+}
+
+#[track_caller]
+pub fn ask(
+    hub: &Harness,
+    method: http::Method,
+    path: &str,
+    body: Value,
+) -> impl Future<Output = (http::StatusCode, Value)> + use<> {
+    let caller = Location::caller();
+    let req = hub.http.request(method, format!("{}{path}", hub.base)).json(&body);
+    async move {
+        let r = req.send().await.unwrap_or_else(|e| panic!("{caller}: {e}"));
+        (r.status(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+pub fn claude(http: &reqwest::Client, base: &str, body: Value) -> reqwest::RequestBuilder {
+    http.post(format!("{base}/v1/messages"))
+        .header("user-agent", "claude-cli/2.1.280 (external, cli)")
+        .header("x-app", "cli")
+        .header("authorization", "Bearer conflux")
+        .json(&body)
+}
+
+pub fn codex(http: &reqwest::Client, base: &str, body: Value) -> reqwest::RequestBuilder {
+    http.post(format!("{base}/v1/responses"))
+        .header("user-agent", "codex_cli_rs/0.200.0")
+        .header("authorization", "Bearer conflux")
+        .json(&body)
+}
+
+pub async fn codex_socket(port: u16, extra: &[(&str, &str)]) -> Result<Socket, tungstenite::Error> {
+    let mut req = format!("ws://127.0.0.1:{port}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    let headers = req.headers_mut();
+    headers.insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
+    for (k, v) in extra {
+        headers.append(http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
+    }
+    let config = WebSocketConfig::default().max_frame_size(None).max_message_size(None);
+    let (socket, _) = tokio_tungstenite::connect_async_with_config(req, Some(config), false).await?;
+    Ok(socket)
+}
+
+pub fn login(provider: Provider, name: &str) -> LoginTokens {
+    LoginTokens {
+        provider,
+        identity: name.into(),
+        email: Some(format!("{name}@example.com")),
+        plan: None,
+        chatgpt_account_id: (provider == Provider::Codex).then(|| format!("acct-{name}")),
+        access_token: format!("at-{name}"),
+        refresh_token: format!("rt-{name}"),
+        expires_at: Utc::now() + chrono::Duration::hours(8),
+    }
+}
 
 pub fn isolated_env(dir: &tempfile::TempDir) -> [(&'static str, std::path::PathBuf); 7] {
     let home = dir.path();
@@ -36,6 +139,17 @@ pub enum Reply {
     Endless,
     Delayed(Duration, Box<Reply>),
     EventsWithPause(String, Duration, String),
+}
+
+impl Reply {
+    pub fn events(mut headers: Vec<(&'static str, String)>, events: &[Value]) -> Self {
+        headers.push(("content-type", "text/event-stream".into()));
+        let body: String = events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect();
+        Self::Raw(headers, body.into_bytes())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -180,9 +294,13 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
         while let Some(Ok(msg)) = socket.recv().await {
             let (Message::Text(_) | Message::Binary(_)) = msg else { continue };
             n += 1;
+            let id = format!("resp_{token}_{n}");
+            let created = json!({"type": "response.created", "response": {"id": id}});
+            let quota = json!({
+                "type": "error", "status": 429,
+                "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
+            });
             if let WsScript::SlowTurn = script {
-                let id = format!("resp_{token}_{n}");
-                let created = json!({"type": "response.created", "response": {"id": id}});
                 if socket.send(Message::Text(created.to_string().into())).await.is_err() {
                     return;
                 }
@@ -199,13 +317,10 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                         "credits":{"has_credits":n == 1, "unlimited":false, "balance":if n == 1 {"5"} else {"0"}}}),
                     json!({"type":"response.completed"}),
                 ],
-                WsScript::QuotaMidStream => vec![json!({
-                    "type": "error", "status": 429,
-                    "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
-                })],
+                WsScript::QuotaMidStream => vec![quota],
                 WsScript::QuotaFailedAfterCreated => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
-                    json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {
+                    created,
+                    json!({"type": "response.failed", "response": {"id": id, "error": {
                         "code": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600
                     }}}),
                 ],
@@ -214,41 +329,22 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                     json!({"type": "error", "error": {"type": "usage_limit_reached", "message": "limit"}}),
                 ],
                 WsScript::QuotaAfterFullWindow => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
+                    created,
                     json!({"type": "codex.rate_limits", "rate_limits": {"primary": {"used_percent": 100, "window_minutes": 300}}}),
-                    json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "error": {
+                    json!({"type": "response.failed", "response": {"id": id, "error": {
                         "code": "usage_limit_reached", "message": "limit"
                     }}}),
                 ],
-                WsScript::QuotaAfterInterrupt if n == 1 => {
-                    vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}})]
-                }
-                WsScript::QuotaAfterInterrupt => vec![json!({
-                    "type": "error", "status": 429,
-                    "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
-                })],
-                WsScript::QuotaAfterError if n == 1 => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),
+                WsScript::QuotaAfterInterrupt if n == 1 => vec![created],
+                WsScript::QuotaAfterError | WsScript::ErroredTurn if n == 1 => vec![
+                    created,
                     json!({"type": "error", "status": 500, "error": {"type": "server_error", "message": "boom"}}),
                 ],
-                WsScript::QuotaAfterError => vec![json!({
-                    "type": "error", "status": 429,
-                    "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
-                })],
-                WsScript::QuotaAfterCreated => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
-                    json!({
-                        "type": "error", "status": 429,
-                        "error": {"type": "usage_limit_reached", "message": "limit", "resets_in_seconds": 600}
-                    }),
-                ],
+                WsScript::QuotaAfterInterrupt | WsScript::QuotaAfterError => vec![quota],
+                WsScript::QuotaAfterCreated => vec![created, quota],
                 WsScript::LargeEvent(size) => vec![json!({"type": "response.output_item.done", "item": "x".repeat(size)})],
-                WsScript::CutTurn => vec![json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}})],
+                WsScript::CutTurn => vec![created],
                 WsScript::OneTurn if n > 1 => vec![json!({"type": "seen"})],
-                WsScript::ErroredTurn if n == 1 => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_1")}}),
-                    json!({"type": "error", "status": 500, "error": {"type": "server_error", "message": "boom"}}),
-                ],
                 WsScript::ErroredTurn => vec![
                     json!({"type": "response.completed", "response": {"id": format!("resp_{token}_1"), "usage": {"output_tokens": 5}}}),
                 ],
@@ -258,16 +354,16 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
                     json!({"type": "response.completed", "response": {"id": format!("resp_{token}_{n}_b")}}),
                 ],
                 WsScript::FailedTurn => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}")}}),
-                    json!({"type": "response.failed", "response": {"id": format!("resp_{token}_{n}"), "service_tier": "priority", "usage": {
+                    created,
+                    json!({"type": "response.failed", "response": {"id": id, "service_tier": "priority", "usage": {
                         "input_tokens": 50, "input_tokens_details": {"cached_tokens": 40}, "output_tokens": 3
                     }}}),
                 ],
                 _ => vec![
-                    json!({"type": "response.created", "response": {"id": format!("resp_{token}_{n}"), "model": "resolved-by-upstream"}}),
+                    json!({"type": "response.created", "response": {"id": id, "model": "resolved-by-upstream"}}),
                     json!({"type": "codex.rate_limits", "rate_limits": {
                         "primary": {"used_percent": 33.0, "window_minutes": 300, "reset_after_seconds": 100}}}),
-                    json!({"type": "response.completed", "response": {"id": format!("resp_{token}_{n}"), "token": token, "usage": {"output_tokens": 1}}}),
+                    json!({"type": "response.completed", "response": {"id": id, "token": token, "usage": {"output_tokens": 1}}}),
                 ],
             };
             for f in frames {
@@ -385,11 +481,7 @@ impl Harness {
         Self::on_tailnet(listener, conflux::tailnet::system_tailscale(), "false").await
     }
 
-    pub async fn on_tailnet(
-        listener: tokio::net::TcpListener,
-        tailscale: conflux::tailnet::Tailscale,
-        ssh: &str,
-    ) -> Self {
+    pub async fn on_tailnet(listener: tokio::net::TcpListener, tailscale: Tailscale, ssh: &str) -> Self {
         let fake = Arc::new(Fake::default());
         let fake_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let fake_addr = fake_listener.local_addr().unwrap();
@@ -429,22 +521,16 @@ impl Harness {
     }
 
     pub async fn add(&self, provider: Provider, name: &str) -> String {
-        let e = self
-            .app
-            .refresher
-            .install_login(LoginTokens {
-                provider,
-                identity: name.into(),
-                email: Some(format!("{name}@example.com")),
-                plan: None,
-                chatgpt_account_id: (provider == Provider::Codex).then(|| format!("acct-{name}")),
-                access_token: format!("at-{name}"),
-                refresh_token: format!("rt-{name}"),
-                expires_at: Utc::now() + chrono::Duration::hours(8),
-            })
-            .await
-            .unwrap();
+        let e = self.app.refresher.install_login(login(provider, name)).await.unwrap();
         e.id.clone()
+    }
+
+    pub async fn add_two(&self, provider: Provider) -> [(&'static str, String); 2] {
+        let a = self.add(provider, "a").await;
+        let b = self.add(provider, "b").await;
+        let mut order_tried = [("at-a", a), ("at-b", b)];
+        order_tried.sort_by(|(_, x), (_, y)| x.cmp(y));
+        order_tried
     }
 
     pub fn reply(&self, token: &str, r: Reply) {
@@ -467,6 +553,16 @@ impl Harness {
             .push_back(s);
     }
 
+    pub fn refresh_reply(&self, r: Reply) {
+        self.fake.refresh_replies.lock().unwrap().push_back(r);
+    }
+
+    pub fn ledger(&self) -> Vec<conflux::analytics::Row> {
+        let now = Utc::now();
+        let ledger = self.app.requests.ledger();
+        ledger.read(now - chrono::Duration::hours(1), now).unwrap()
+    }
+
     pub fn hits_for(&self, token: &str) -> usize {
         self.fake
             .hits
@@ -477,13 +573,17 @@ impl Harness {
             .count()
     }
 
-    pub fn claude(&self, body: serde_json::Value) -> reqwest::RequestBuilder {
-        self.http
-            .post(format!("{}/v1/messages", self.base))
-            .header("user-agent", "claude-cli/2.1.280 (external, cli)")
-            .header("x-app", "cli")
-            .header("authorization", "Bearer conflux")
-            .json(&body)
+    pub fn claude(&self, body: Value) -> reqwest::RequestBuilder {
+        claude(&self.http, &self.base, body)
+    }
+
+    pub fn codex(&self, body: Value) -> reqwest::RequestBuilder {
+        codex(&self.http, &self.base, body)
+    }
+
+    #[track_caller]
+    pub fn get(&self, path: &str) -> impl Future<Output = Value> + use<> {
+        fetch(self.http.get(format!("{}{path}", self.base)))
     }
 }
 
@@ -494,10 +594,42 @@ pub fn whois(user: u64, tags: &[&str]) -> Value {
     })
 }
 
-pub fn fake_tailscale(status: Arc<Mutex<Value>>, caller: Arc<Mutex<Value>>) -> conflux::tailnet::Tailscale {
+pub fn fake_tailscale(status: Arc<Mutex<Value>>, caller: Arc<Mutex<Value>>) -> Tailscale {
     Arc::new(move |args: &[&str]| match args.first() {
         Some(&"status") => Some(status.lock().unwrap().clone()),
         Some(&"whois") => Some(caller.lock().unwrap().clone()),
         _ => None,
     })
+}
+
+pub struct Tailnet {
+    pub status: Arc<Mutex<Value>>,
+    pub caller: Arc<Mutex<Value>>,
+}
+
+impl Tailnet {
+    pub fn new() -> Self {
+        Self::with_caller(Value::Null)
+    }
+
+    pub fn with_caller(caller: Value) -> Self {
+        Self {
+            status: Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } }))),
+            caller: Arc::new(Mutex::new(caller)),
+        }
+    }
+
+    pub fn fake(&self) -> Tailscale {
+        fake_tailscale(self.status.clone(), self.caller.clone())
+    }
+
+    pub fn calls_from(&self, hub: &Harness, caller: Value) {
+        *self.caller.lock().unwrap() = caller;
+        hub.app.forget_identities();
+    }
+}
+
+pub async fn hub_on(tailnet: &Tailnet) -> Harness {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Harness::on_tailnet(listener, tailnet.fake(), "false").await
 }

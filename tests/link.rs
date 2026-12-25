@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Harness, fake_tailscale, whois};
+use common::{Harness, Tailnet, eventually, fake_tailscale, hub_on, whois};
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
 use conflux::link::{self, Waiting};
@@ -16,8 +16,7 @@ struct Machine {
     paths: Paths,
     clients: ClientPaths,
     base: String,
-    tailnet: Arc<Mutex<Value>>,
-    caller: Arc<Mutex<Value>>,
+    tailnet: Tailnet,
     running: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -27,11 +26,9 @@ async fn waiting_machine(listener: tokio::net::TcpListener) -> Machine {
     let paths = Paths::under(dir.path());
     assert_eq!(link::become_waiting(&paths).unwrap(), None);
     let clients = ClientPaths::under(dir.path());
-    let caller = Arc::new(Mutex::new(whois(1, &[])));
-    let tailnet = Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } })));
-    let tailscale = fake_tailscale(tailnet.clone(), caller.clone());
+    let tailnet = Tailnet::with_caller(whois(1, &[]));
     let addr = listener.local_addr().unwrap();
-    let waiting = Waiting::new(addr.port(), paths.clone(), clients.clone(), tailscale);
+    let waiting = Waiting::new(addr.port(), paths.clone(), clients.clone(), tailnet.fake());
     let finishes_first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let running = tokio::spawn(waiting.run(vec![listener, finishes_first]));
     Machine {
@@ -39,7 +36,6 @@ async fn waiting_machine(listener: tokio::net::TcpListener) -> Machine {
         clients,
         base: format!("http://{addr}"),
         tailnet,
-        caller,
         running,
         _dir: dir,
     }
@@ -143,18 +139,11 @@ async fn the_hub_finds_a_waiting_machine_and_links_it_as_a_node() {
     connects_as_a_node(&hub, &mut machine, "fresh").await;
     assert_eq!(Config::load(&machine.paths).unwrap().hub.as_deref(), Some("[::1]"));
     let routed = format!("http://127.0.0.1:{port}");
-    for _ in 0..200 {
-        let claude = std::fs::read_to_string(&machine.clients.claude_settings).unwrap_or_default();
-        if claude.contains(&routed) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(
-        std::fs::read_to_string(&machine.clients.claude_settings)
-            .unwrap()
-            .contains(&routed)
-    );
+    eventually(|| {
+        let claude = std::fs::read_to_string(&machine.clients.claude_settings).ok()?;
+        claude.contains(&routed).then_some(())
+    })
+    .await;
     assert!(!machine.clients.codex_config.exists());
     let r = linking.await.unwrap();
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
@@ -228,13 +217,13 @@ async fn ask_to_link(machine: &Machine) -> reqwest::StatusCode {
 async fn a_waiting_machine_refuses_links_it_should_not_take() {
     let machine = waiting_machine(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()).await;
 
-    *machine.caller.lock().unwrap() = whois(2, &[]);
+    *machine.tailnet.caller.lock().unwrap() = whois(2, &[]);
     assert_eq!(ask_to_link(&machine).await, 403);
-    *machine.caller.lock().unwrap() = whois(1, &["tag:server"]);
+    *machine.tailnet.caller.lock().unwrap() = whois(1, &["tag:server"]);
     assert_eq!(ask_to_link(&machine).await, 403);
-    *machine.caller.lock().unwrap() = Value::Null;
+    *machine.tailnet.caller.lock().unwrap() = Value::Null;
     assert_eq!(ask_to_link(&machine).await, 403);
-    *machine.caller.lock().unwrap() = whois(1, &[]);
+    *machine.tailnet.caller.lock().unwrap() = whois(1, &[]);
 
     let accounts = machine.paths.accounts_dir();
     std::fs::create_dir_all(&accounts).unwrap();
@@ -261,8 +250,8 @@ async fn a_waiting_machine_takes_update_commands_only_from_its_owner() {
         (whois(1, &["tag:server"]), &owned),
         (whois(1, &[]), &Value::Null),
     ] {
-        *machine.caller.lock().unwrap() = caller;
-        *machine.tailnet.lock().unwrap() = status.clone();
+        *machine.tailnet.caller.lock().unwrap() = caller;
+        *machine.tailnet.status.lock().unwrap() = status.clone();
         for path in ["update", "update/check"] {
             let r = reqwest::Client::new()
                 .post(format!("{}/conflux/api/{path}", machine.base))
@@ -295,13 +284,7 @@ async fn ask_to_join(machine: &Machine, address: &str) -> reqwest::StatusCode {
 
 #[tokio::test]
 async fn a_waiting_machine_finds_its_hub_and_links_itself_to_it() {
-    let hub_tailnet = Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } })));
-    let hub = Harness::on_tailnet(
-        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
-        fake_tailscale(hub_tailnet, Arc::new(Mutex::new(whois(2, &[])))),
-        "false",
-    )
-    .await;
+    let hub = hub_on(&Tailnet::with_caller(whois(2, &[]))).await;
     let machine = waiting_machine(tokio::net::TcpListener::bind(("::1", hub.port)).await.unwrap()).await;
     let tailnet = |hub_owner: u64, hub_tags: &[&str]| {
         let mut hub = peer("localhost", "linux", hub_owner, "127.0.0.1");
@@ -313,18 +296,18 @@ async fn a_waiting_machine_finds_its_hub_and_links_itself_to_it() {
         })
     };
 
-    *machine.tailnet.lock().unwrap() = tailnet(2, &[]);
+    *machine.tailnet.status.lock().unwrap() = tailnet(2, &[]);
     assert_eq!(
         find_hubs(&machine).await,
         json!([{ "name": "localhost", "address": "127.0.0.1", "guest": true, "owner": "friend@example.com" }])
     );
-    *machine.tailnet.lock().unwrap() = tailnet(1, &["tag:server"]);
+    *machine.tailnet.status.lock().unwrap() = tailnet(1, &["tag:server"]);
     assert_eq!(
         find_hubs(&machine).await,
         json!([{ "name": "localhost", "address": "127.0.0.1", "guest": true }])
     );
 
-    *machine.tailnet.lock().unwrap() = tailnet(1, &[]);
+    *machine.tailnet.status.lock().unwrap() = tailnet(1, &[]);
     assert_eq!(
         find_hubs(&machine).await,
         json!([{ "name": "localhost", "address": "127.0.0.1", "guest": false }])
@@ -350,27 +333,15 @@ async fn a_waiting_machine_finds_its_hub_and_links_itself_to_it() {
     let routes = hub.app.routes().into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(hub_again, routes).await.unwrap() });
     let mut guest = waiting_machine(tokio::net::TcpListener::bind(("::1", port)).await.unwrap()).await;
-    *guest.tailnet.lock().unwrap() = tailnet(2, &[]);
+    *guest.tailnet.status.lock().unwrap() = tailnet(2, &[]);
     assert_eq!(ask_to_join(&guest, "127.0.0.1").await, 200);
     let cfg = Config::load(&guest.paths).unwrap();
     assert!(cfg.route_once_approved);
     assert!(cfg.ask.is_some());
     connects_as_a_node(&hub, &mut guest, "guest-box").await;
     assert!(!guest.clients.claude_settings.exists());
-    let access = || {
-        hub.app
-            .fleet()
-            .into_iter()
-            .find(|m| m.hostname == "guest-box")
-            .and_then(|m| m.access)
-    };
-    for _ in 0..200 {
-        if access().is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(access(), Some(conflux::guests::Access::Pending));
+    let access = eventually(|| hub.app.fleet().into_iter().find(|m| m.hostname == "guest-box")?.access).await;
+    assert_eq!(access, conflux::guests::Access::Pending);
 }
 
 #[test]

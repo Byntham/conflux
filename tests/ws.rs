@@ -9,21 +9,11 @@ use conflux::requests::Speed;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-type Client = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Client = common::Socket;
 
 async fn open(h: &Harness, extra: &[(&str, &str)]) -> Result<Client, tokio_tungstenite::tungstenite::Error> {
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    for (k, v) in extra {
-        req.headers_mut()
-            .insert(http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
-    }
-    tokio_tungstenite::connect_async(req).await.map(|(ws, _)| ws)
+    common::codex_socket(h.port, extra).await
 }
 
 async fn next_json(ws: &mut Client) -> Option<Value> {
@@ -85,13 +75,8 @@ async fn relays_frames_with_account_auth_and_beta() {
         tags.windows(2).any(|pair| pair[0] == pair[1]),
         "turns that leave the quota alone keep the dashboard's tag, so pollers get a 304: {tags:?}"
     );
-    let now = chrono::Utc::now();
     let kept: Vec<_> = h
-        .app
-        .requests
         .ledger()
-        .read(now - chrono::Duration::hours(1), now)
-        .unwrap()
         .into_iter()
         .map(|r| (r.model.unwrap_or_default(), r.session.unwrap_or_default()))
         .collect();
@@ -101,15 +86,9 @@ async fn relays_frames_with_account_auth_and_beta() {
         expected.map(|(m, k)| (m.to_string(), k.to_string())),
         "every turn on one socket is recorded with its own session"
     );
-    let models: Vec<_> = h.app.requests.recent().into_iter().map(|r| r.model).collect();
-    assert_eq!(
-        models,
-        [
-            Some("gpt-6.2-astra".into()),
-            Some("gpt-6.2-sol".into()),
-            Some("gpt-6.1-sol".into())
-        ]
-    );
+    let recent = h.app.requests.recent();
+    let models = recent.iter().rev().map(|r| r.model.as_deref());
+    assert!(models.eq(expected.map(|(model, _)| Some(model))), "{recent:?}");
 
     let headers = h.fake.ws_headers.lock().unwrap()[0].clone();
     assert_eq!(
@@ -156,13 +135,7 @@ async fn relays_frames_with_account_auth_and_beta() {
         ws.send(keyed("gpt-6.2-sol", key)).await.unwrap();
         while next_json(&mut ws).await.unwrap()["type"] != "response.completed" {}
     }
-    let now = chrono::Utc::now();
-    let rows = h
-        .app
-        .requests
-        .ledger()
-        .read(now - chrono::Duration::hours(1), now)
-        .unwrap();
+    let rows = h.ledger();
     assert_eq!(
         rows.last().unwrap().session.as_deref(),
         Some("s1"),
@@ -187,14 +160,9 @@ async fn keeps_a_client_websocket_beta() {
 async fn every_client_header_line_reaches_codex_with_the_websocket_beta_added() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
-        .into_client_request()
-        .unwrap();
-    for beta in ["first=v1", "second=v1"] {
-        req.headers_mut().append("openai-beta", beta.parse().unwrap());
-        req.headers_mut().append("x-repeated", beta.parse().unwrap());
-    }
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let twice = |name| [(name, "first=v1"), (name, "second=v1")];
+    let sent = [twice("openai-beta"), twice("x-repeated")].concat();
+    let mut ws = open(&h, &sent).await.unwrap();
     ws.send(create("m")).await.unwrap();
     next_json(&mut ws).await.unwrap();
     let headers = h.fake.ws_headers.lock().unwrap();
@@ -245,29 +213,17 @@ async fn open_socket_stops_before_spending_unapproved_or_depleted_credits() {
 #[tokio::test]
 async fn handshake_quota_rejection_fails_over() {
     let h = Harness::new().await;
-    let a = h.add(Provider::Codex, "a").await;
-    let b = h.add(Provider::Codex, "b").await;
-    let (first, first_id, second) = if a < b {
-        ("at-a", &a, "at-b")
-    } else {
-        ("at-b", &b, "at-a")
-    };
+    let [(first, first_id), (second, _)] = h.add_two(Provider::Codex).await;
     h.ws_script(first, WsScript::RejectHandshake429(600));
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     next_json(&mut ws).await.unwrap();
     next_json(&mut ws).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
-    assert_eq!(h.app.router.cooldowns(first_id).len(), 1);
+    assert_eq!(h.app.router.cooldowns(&first_id).len(), 1);
 
     let h = Harness::new().await;
-    let a = h.add(Provider::Codex, "a").await;
-    let b = h.add(Provider::Codex, "b").await;
-    let (first, first_id, second) = if a < b {
-        ("at-a", a, "at-b")
-    } else {
-        ("at-b", b, "at-a")
-    };
+    let [(first, first_id), (second, _)] = h.add_two(Provider::Codex).await;
     h.app
         .store
         .get(&first_id)
@@ -322,11 +278,7 @@ async fn handshake_401_with_a_failed_refresh_reports_the_401() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "a").await;
     h.ws_script("at-a", WsScript::RejectHandshake401);
-    h.fake
-        .refresh_replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Json(503, vec![], "busy".into()));
+    h.refresh_reply(Reply::Json(503, vec![], "busy".into()));
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
     let frame = next_json(&mut ws).await.unwrap();
@@ -338,17 +290,11 @@ async fn handshake_401_with_a_failed_refresh_reports_the_401() {
 async fn a_handshake_401_does_not_hide_the_pool_reset_in_either_order() {
     for quota_first in [true, false] {
         let h = Harness::new().await;
-        let a = h.add(Provider::Codex, "a").await;
-        let b = h.add(Provider::Codex, "b").await;
-        let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+        let [(first, _), (second, _)] = h.add_two(Provider::Codex).await;
         let (quota, revoked) = if quota_first { (first, second) } else { (second, first) };
         h.ws_script(quota, WsScript::RejectHandshake429(600));
         h.ws_script(revoked, WsScript::RejectHandshake401);
-        h.fake
-            .refresh_replies
-            .lock()
-            .unwrap()
-            .push_back(Reply::Json(503, vec![], "busy".into()));
+        h.refresh_reply(Reply::Json(503, vec![], "busy".into()));
         let mut ws = open(&h, &[]).await.unwrap();
         ws.send(create("m")).await.unwrap();
         let frame = next_json(&mut ws).await.unwrap();
@@ -362,16 +308,10 @@ async fn a_handshake_401_does_not_hide_the_pool_reset_in_either_order() {
 #[tokio::test]
 async fn a_second_handshake_401_after_a_refresh_moves_to_the_next_account() {
     let h = Harness::new().await;
-    let a = h.add(Provider::Codex, "a").await;
-    let b = h.add(Provider::Codex, "b").await;
-    let (first, first_id, second) = if a < b {
-        ("at-a", &a, "at-b")
-    } else {
-        ("at-b", &b, "at-a")
-    };
+    let [(first, first_id), (second, _)] = h.add_two(Provider::Codex).await;
     h.ws_script(first, WsScript::RejectHandshake401);
     h.ws_script("renewed", WsScript::RejectHandshake401);
-    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Json(
+    h.refresh_reply(Reply::Json(
         200,
         vec![],
         json!({"access_token": "renewed", "refresh_token": "next", "expires_in": 3600}).to_string(),
@@ -381,7 +321,7 @@ async fn a_second_handshake_401_after_a_refresh_moves_to_the_next_account() {
     next_json(&mut ws).await.unwrap();
     next_json(&mut ws).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
-    assert_eq!(h.app.router.cooldowns(first_id).len(), 1);
+    assert_eq!(h.app.router.cooldowns(&first_id).len(), 1);
     let sent: Vec<String> = h
         .fake
         .ws_headers
@@ -408,15 +348,8 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
 
     let throttle = json!({"error": {"type": "rate_limit_exceeded"}}).to_string();
     h.reply("at-c", Reply::Json(429, vec![("retry-after", "1".into())], throttle));
-    let r = h
-        .http
-        .post(format!("{}/v1/responses", h.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .header("content-encoding", "zstd")
-        .body("compressed")
-        .send()
-        .await
-        .unwrap();
+    let r = h.codex(json!({})).header("content-encoding", "zstd").body("compressed");
+    let r = r.send().await.unwrap();
     assert_eq!(r.status(), 429);
     tokio::time::sleep(Duration::from_millis(1100)).await;
     finish_turn(&mut idle).await;
@@ -444,9 +377,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     );
 
     let h = Harness::new().await;
-    let a = h.add(Provider::Codex, "a").await;
-    let b = h.add(Provider::Codex, "b").await;
-    let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+    let [(first, _), (second, _)] = h.add_two(Provider::Codex).await;
     h.ws_script(first, WsScript::QuotaAfterError);
     let mut ws = open(&h, &[]).await.unwrap();
     ws.send(create("m")).await.unwrap();
@@ -465,9 +396,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     assert_eq!(next_json(&mut ws).await.unwrap()["response"]["token"], second);
 
     let h = Harness::new().await;
-    let a = h.add(Provider::Codex, "a").await;
-    let b = h.add(Provider::Codex, "b").await;
-    let (first, sooner) = if a < b { ("at-a", b) } else { ("at-b", a) };
+    let [(first, _), (_, sooner)] = h.add_two(Provider::Codex).await;
     h.app.router.cool(
         &sooner,
         conflux::router::ACCOUNT,
@@ -491,9 +420,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     ] {
         for room in [true, false] {
             let h = Harness::new().await;
-            let a = h.add(Provider::Codex, "a").await;
-            let b = h.add(Provider::Codex, "b").await;
-            let (first, other) = if a < b { ("at-a", b) } else { ("at-b", a) };
+            let [(first, _), (_, other)] = h.add_two(Provider::Codex).await;
             if !room {
                 h.app.router.cool(
                     &other,
@@ -564,13 +491,7 @@ async fn a_draining_hub_closes_the_socket_only_after_the_turn_ends() {
         "the running turn finishes"
     );
     assert!(next_json(&mut ws).await.is_none(), "the idle socket closes");
-    let now = chrono::Utc::now();
-    let rows = h
-        .app
-        .requests
-        .ledger()
-        .read(now - chrono::Duration::hours(1), now)
-        .unwrap();
+    let rows = h.ledger();
     assert_eq!(rows.len(), 1, "a turn that ends during a drain is recorded");
     assert_eq!(rows[0].usage.output, 7);
 }
@@ -680,13 +601,8 @@ async fn the_row_is_logged_when_the_upstream_starts_answering() {
         h.app.requests.recent().iter().all(|r| !r.streaming),
         "a turn replaced by a new response stops showing as streaming"
     );
-    let now = chrono::Utc::now();
     let kept: Vec<_> = h
-        .app
-        .requests
         .ledger()
-        .read(now - chrono::Duration::hours(1), now)
-        .unwrap()
         .into_iter()
         .map(|r| (r.usage.output, r.usage.speed))
         .collect();
@@ -698,13 +614,7 @@ async fn the_row_is_logged_when_the_upstream_starts_answering() {
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
     assert!(next_json(&mut ws).await.is_none(), "the upstream hangs up mid-turn");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let now = chrono::Utc::now();
-    let rows = h
-        .app
-        .requests
-        .ledger()
-        .read(now - chrono::Duration::hours(1), now)
-        .unwrap();
+    let rows = h.ledger();
     assert_eq!(rows.len(), 3, "a turn cut off before it ends records nothing");
     assert!(
         h.app.requests.recent().iter().all(|r| !r.streaming),

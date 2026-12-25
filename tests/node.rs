@@ -3,7 +3,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Harness, fake_tailscale, whois};
+use common::{Harness, Reply, Socket, Tailnet, ask, codex_socket, eventually, fetch, hub_on, poll_until, whois};
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
 use conflux::hubstate::HubState;
@@ -16,8 +16,6 @@ use futures_util::{SinkExt, StreamExt};
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 const LARGE_CODEX_HISTORY: usize = 88 * 1024 * 1024;
 
@@ -71,12 +69,12 @@ async fn start_named_node(
 }
 
 fn claude(n: &NodeHarness) -> reqwest::RequestBuilder {
-    n.http
-        .post(format!("{}/v1/messages", n.base))
-        .header("user-agent", "claude-cli/2.1.280 (external, cli)")
-        .header("x-app", "cli")
-        .header("authorization", "Bearer conflux")
-        .json(&json!({"model": "claude-sonnet-5-5"}))
+    common::claude(&n.http, &n.base, json!({"model": "claude-sonnet-5-5"}))
+}
+
+async fn recorded_machines(hub: &Harness) -> Vec<String> {
+    let rows = eventually(|| Some(hub.ledger()).filter(|rows| !rows.is_empty())).await;
+    rows.into_iter().map(|r| r.machine).collect()
 }
 
 #[tokio::test]
@@ -85,23 +83,16 @@ async fn request_flows_through_node_and_hub() {
     hub.add(Provider::Claude, "a").await;
     let n = start_node(hub.port).await;
     let reply = json!({"token": "at-a", "usage": {"input_tokens": 3, "output_tokens": 4}});
-    hub.reply("at-a", common::Reply::Json(200, vec![], reply.to_string()));
+    hub.reply("at-a", Reply::Json(200, vec![], reply.to_string()));
     let r = claude(&n).send().await.unwrap();
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["token"], "at-a");
-    let now = chrono::Utc::now();
-    let machines = eventually(|| {
-        let rows = hub
-            .app
-            .requests
-            .ledger()
-            .read(now - chrono::Duration::hours(1), now)
-            .unwrap();
-        (!rows.is_empty()).then(|| rows.into_iter().map(|r| r.machine).collect::<Vec<_>>())
-    })
-    .await;
-    assert_eq!(machines, ["node-one"], "the hub records the node's machine");
+    assert_eq!(
+        recorded_machines(&hub).await,
+        ["node-one"],
+        "the hub records the node's machine"
+    );
     let upstream = hub.fake.http_headers.lock().unwrap()[0].clone();
     assert!(
         upstream.get("x-conflux-node").is_none(),
@@ -133,18 +124,13 @@ async fn request_flows_through_node_and_hub() {
         304,
         "an unchanged dashboard is not sent again through the node"
     );
-    let usage_view: Value = unpacked
-        .get(format!("{}/conflux/api/dashboard?usage=1", n.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let usage_view = fetch(unpacked.get(format!("{}/conflux/api/dashboard?usage=1", n.base))).await;
     assert!(
         usage_view["usage_written_at"].is_i64(),
         "the node passes the Usage view's question on to the hub: {usage_view}"
     );
+    let status = fetch(n.http.get(format!("{}/conflux/api/status", n.base))).await;
+    assert_eq!(status["accounts"].as_array().unwrap().len(), 1, "{status}");
 }
 
 #[tokio::test]
@@ -199,15 +185,8 @@ async fn codex_http_history_over_64_mib_reaches_the_provider() {
     body.resize(LARGE_CODEX_HISTORY, b'x');
     body.extend_from_slice(br#"","model":"m"}"#);
     let body = bytes::Bytes::from(body);
-    let reply = n
-        .http
-        .post(format!("{}/v1/responses", n.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .header("content-type", "application/json")
-        .body(body.clone())
-        .send()
-        .await
-        .unwrap();
+    let request = common::codex(&n.http, &n.base, json!({})).body(body.clone());
+    let reply = request.send().await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
     assert!(hub.fake.bodies.lock().unwrap()[0].1 == body);
     assert_eq!(hub.app.requests.recent()[0].model.as_deref(), Some("m"));
@@ -222,15 +201,9 @@ async fn codex_http_stream_without_content_type_records_usage() {
         "input_tokens": 1234, "input_tokens_details": {"cached_tokens": 900}, "output_tokens": 56
     }}});
     let stream = format!("event: response.completed\ndata: {completed}\n\n");
-    hub.reply("at-c", common::Reply::Raw(vec![], stream.as_bytes().to_vec()));
-    let reply = n
-        .http
-        .post(format!("{}/v1/responses", n.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .json(&json!({"model": "m", "stream": true}))
-        .send()
-        .await
-        .unwrap();
+    hub.reply("at-c", Reply::Raw(vec![], stream.as_bytes().to_vec()));
+    let request = common::codex(&n.http, &n.base, json!({"model": "m", "stream": true}));
+    let reply = request.send().await.unwrap();
     assert_eq!(reply.text().await.unwrap(), stream);
     let usage = eventually(|| {
         let record = hub.app.requests.recent().into_iter().next()?;
@@ -245,12 +218,7 @@ async fn large_codex_frame_flows_through_node_and_hub() {
     let hub = Harness::new().await;
     hub.add(Provider::Codex, "c").await;
     let n = start_node(hub.port).await;
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut ws = codex_socket(n.port, &[]).await.unwrap();
     let history = "x".repeat(LARGE_CODEX_HISTORY);
     let request = format!(r#"{{"type":"response.create","model":"m","input":"{history}"}}"#);
     ws.send(Message::Text(request.into())).await.unwrap();
@@ -261,19 +229,8 @@ async fn large_codex_frame_flows_through_node_and_hub() {
         .unwrap();
     let v: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
     assert_eq!(v["type"], "response.created");
-    let now = chrono::Utc::now();
-    let machines = eventually(|| {
-        let rows = hub
-            .app
-            .requests
-            .ledger()
-            .read(now - chrono::Duration::hours(1), now + chrono::Duration::minutes(1))
-            .unwrap();
-        (!rows.is_empty()).then(|| rows.into_iter().map(|r| r.machine).collect::<Vec<_>>())
-    })
-    .await;
     assert_eq!(
-        machines,
+        recorded_machines(&hub).await,
         ["node-one"],
         "a Codex turn through a node is recorded under the node"
     );
@@ -286,15 +243,7 @@ async fn large_provider_event_flows_through_hub_and_node() {
     let size = 20 * 1024 * 1024;
     hub.ws_script("at-c", common::WsScript::LargeEvent(size));
     let n = start_node(hub.port).await;
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    let config = WebSocketConfig::default().max_frame_size(None).max_message_size(None);
-    let (mut ws, _) = tokio_tungstenite::connect_async_with_config(req, Some(config), false)
-        .await
-        .unwrap();
+    let mut ws = codex_socket(n.port, &[]).await.unwrap();
     ws.send(Message::Text(r#"{"type":"response.create","model":"m"}"#.into()))
         .await
         .unwrap();
@@ -321,13 +270,8 @@ async fn a_refused_websocket_keeps_repeated_headers_in_both_directions() {
     let n = start_node(listener.local_addr().unwrap().port()).await;
     tokio::spawn(async move { axum::serve(listener, hub).await.unwrap() });
 
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
-        .into_client_request()
-        .unwrap();
-    for beta in ["first=1", "second=2"] {
-        req.headers_mut().append("openai-beta", beta.parse().unwrap());
-    }
-    let Err(tokio_tungstenite::tungstenite::Error::Http(refused)) = tokio_tungstenite::connect_async(req).await else {
+    let betas = [("openai-beta", "first=1"), ("openai-beta", "second=2")];
+    let Err(tokio_tungstenite::tungstenite::Error::Http(refused)) = codex_socket(n.port, &betas).await else {
         panic!("the hub refuses the upgrade");
     };
 
@@ -352,16 +296,6 @@ async fn hub_down_names_the_hub_and_the_way_out() {
     assert!(message.contains("127.0.0.1") && message.contains("conflux off"));
 }
 
-async fn eventually<T>(mut check: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..200 {
-        if let Some(found) = check() {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the expected state never arrived");
-}
-
 async fn connect(hub: &Harness, n: &NodeHarness) -> tokio::task::JoinHandle<()> {
     let control = tokio::spawn(n.node.clone().run_control());
     eventually(|| hub.app.machines.list().into_iter().find(|m| m.online)).await;
@@ -383,44 +317,14 @@ async fn set_routing(hub: &Harness, machine: &str, on: bool) -> reqwest::Respons
         .unwrap()
 }
 
-struct Tailnet {
-    status: Arc<Mutex<Value>>,
-    caller: Arc<Mutex<Value>>,
-}
-
-impl Tailnet {
-    fn new() -> Self {
-        Self {
-            status: Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } }))),
-            caller: Arc::default(),
-        }
-    }
-
-    fn fake(&self) -> Tailscale {
-        fake_tailscale(self.status.clone(), self.caller.clone())
-    }
-
-    fn calls_from(&self, hub: &Harness, caller: Value) {
-        *self.caller.lock().unwrap() = caller;
-        hub.app.forget_identities();
-    }
-}
-
-async fn hub_on(tailnet: &Tailnet) -> Harness {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    Harness::on_tailnet(listener, tailnet.fake(), "false").await
-}
-
-type ControlSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn open_control(hub: &Harness, report: Value) -> Result<ControlSocket, tokio_tungstenite::tungstenite::Error> {
+async fn open_control(hub: &Harness, report: Value) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
     let url = format!("ws://127.0.0.1:{}/conflux/control", hub.port);
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await?;
     socket.send(Message::Text(report.to_string().into())).await?;
     Ok(socket)
 }
 
-async fn next_command(socket: &mut ControlSocket) -> Value {
+async fn next_command(socket: &mut Socket) -> Value {
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
             .await
@@ -475,17 +379,9 @@ async fn the_dashboard_follows_a_tailnet_rename_on_the_same_connection() {
     assert_eq!(hub.app.machines.find("studio").unwrap().1, link);
     assert_eq!(set_routing(&hub, "peer", true).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(set_routing(&hub, "studio", true).await.status(), StatusCode::OK);
-    let local: Value = node
-        .http
-        .get(format!("{}/conflux/node", node.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let local = fetch(node.http.get(format!("{}/conflux/node", node.base))).await;
     assert_eq!(local["hostname"], "studio");
-    let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+    let dashboard = hub.get("/conflux/api/dashboard").await;
     let rows = dashboard["machines"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2]["guest"], true);
@@ -518,8 +414,7 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
     setup::apply(&hub.app.clients, &Paths::under(hub.dir.path()).config_dir, hub.port).unwrap();
     assert_eq!(claude_base_url(&hub.app.clients), None);
     tokio::spawn(hub.app.clone().route_accounts());
-    let hub_url = format!("http://127.0.0.1:{}", hub.port);
-    eventually(|| (claude_base_url(&hub.app.clients) == Some(hub_url.clone())).then_some(())).await;
+    eventually(|| (claude_base_url(&hub.app.clients).as_ref() == Some(&hub.base)).then_some(())).await;
     let before_update = json!({ "hostname": "node-one", "version": "0.1.0" });
     hub.app
         .machines
@@ -544,10 +439,7 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
 
     let r = set_routing(&hub, "node-one", true).await;
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
-    assert_eq!(
-        claude_base_url(&n.clients),
-        Some(format!("http://127.0.0.1:{}", n.port))
-    );
+    assert_eq!(claude_base_url(&n.clients).as_ref(), Some(&n.base));
     assert_eq!(
         fleet_routing(&hub),
         [("hub".to_string(), Some(true)), ("node".to_string(), Some(true))]
@@ -556,35 +448,27 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
     assert!(!n.clients.codex_config.exists());
 
     let grok = hub.add(Provider::Grok, "g").await;
-    let node_grok = format!("http://127.0.0.1:{}/grok/v1", n.port);
+    let node_grok = format!("{}/grok/v1", n.base);
     eventually(|| {
         std::fs::read_to_string(&n.clients.grok_config)
-            .unwrap()
+            .ok()?
             .contains(&node_grok)
             .then_some(())
     })
     .await;
-    let r = hub
+    let without_a_body = hub
         .http
         .delete(format!("{}/conflux/api/accounts/{grok}", hub.base))
-        .header("content-type", "application/json")
-        .send()
-        .await
-        .unwrap();
+        .header("content-type", "application/json");
+    let r = without_a_body.send().await.unwrap();
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
-    eventually(|| (std::fs::read_to_string(&n.clients.grok_config).unwrap() == own_grok).then_some(())).await;
-    assert_eq!(
-        claude_base_url(&n.clients),
-        Some(format!("http://127.0.0.1:{}", n.port))
-    );
+    eventually(|| (std::fs::read_to_string(&n.clients.grok_config).ok()? == own_grok).then_some(())).await;
+    assert_eq!(claude_base_url(&n.clients).as_ref(), Some(&n.base));
 
     let r = set_routing(&hub, "hub-under-test", false).await;
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
     assert_eq!(claude_base_url(&hub.app.clients), None);
-    assert_eq!(
-        claude_base_url(&n.clients),
-        Some(format!("http://127.0.0.1:{}", n.port))
-    );
+    assert_eq!(claude_base_url(&n.clients).as_ref(), Some(&n.base));
 
     let r = set_routing(&hub, "node-one", false).await;
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
@@ -622,7 +506,7 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
         let grok = std::fs::read_to_string(&n.clients.grok_config).unwrap();
         let muse = std::fs::read_to_string(&n.clients.muse_settings).unwrap();
         assert_eq!(grok.contains(&node_grok), routing);
-        assert_eq!(muse.contains(&format!("http://127.0.0.1:{}/muse/v1", n.port)), routing);
+        assert_eq!(muse.contains(&format!("{}/muse/v1", n.base)), routing);
         eventually(|| {
             hub.app
                 .machines
@@ -633,15 +517,9 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
         .await;
     }
 
-    let mut old = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/conflux/control", hub.port))
+    let _old = open_control(&hub, json!({ "hostname": "old-node", "version": "0.1.5" }))
         .await
-        .unwrap()
-        .0;
-    old.send(Message::Text(
-        json!({ "hostname": "old-node", "version": "0.1.5" }).to_string().into(),
-    ))
-    .await
-    .unwrap();
+        .unwrap();
     eventually(|| hub.app.machines.list().into_iter().find(|m| m.hostname == "old-node")).await;
     assert_eq!(set_routing(&hub, "old-node", true).await.status(), StatusCode::CONFLICT);
 
@@ -655,10 +533,7 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
     assert!(online_named(&hub, "node-one").contains(&(true, Some(true))));
     let r = set_routing(&hub, "node-one", true).await;
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
-    assert_eq!(
-        claude_base_url(&n.clients),
-        Some(format!("http://127.0.0.1:{}", n.port))
-    );
+    assert_eq!(claude_base_url(&n.clients).as_ref(), Some(&n.base));
     hub.app.machines.broadcast(&machines::hub_moved("127.0.0.1"));
     assert_eq!(next_command(&mut guest).await["type"], "hub");
     set_routing(&hub, "node-one", false).await;
@@ -707,33 +582,19 @@ async fn the_dashboard_turns_routing_on_and_off_for_each_machine() {
 #[tokio::test]
 async fn nodes_follow_a_hub_move_at_once() {
     let hub = Harness::new().await;
-    let tagged = Tailnet::new();
+    let tagged = Tailnet::with_caller(whois(1, &[]));
     *tagged.status.lock().unwrap() = json!({ "Self": { "UserID": 1, "Tags": ["tag:server"] } });
-    *tagged.caller.lock().unwrap() = whois(1, &[]);
     *hub.fake.release.lock().unwrap() = Some((conflux::update::CURRENT.into(), "unused".into()));
     let before = start_node_on(hub.port, tagged.fake(), &hub.app.ep.releases).await;
     connect(&hub, &before).await;
     eventually(|| before.node.updater.latest()).await;
     *hub.fake.release.lock().unwrap() = Some(("9.9.9".into(), "unused".into()));
-    let post = |path: &str| before.http.post(format!("{}/conflux/api/update{path}", before.base));
-    let checked: Value = post("/check")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let update = format!("{}/conflux/api/update", before.base);
+    let checked = fetch(before.http.post(format!("{update}/check")).json(&json!({}))).await;
     assert_eq!(checked["latest_version"], "9.9.9", "{checked}");
-    let status: Value = before
-        .http
-        .get(format!("{}/conflux/node", before.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let status = fetch(before.http.get(format!("{}/conflux/node", before.base))).await;
+    assert_eq!(status["role"], "node");
+    assert_eq!(status["hub"], "127.0.0.1");
     assert_eq!(status["guest"], true);
     let updates = &status["guest_updates"];
     assert_eq!(updates["latest_version"], "9.9.9");
@@ -742,14 +603,8 @@ async fn nodes_follow_a_hub_move_at_once() {
     assert_eq!(machines[0]["hostname"], "node-one");
     assert_eq!(machines[0]["guest"], true);
     assert_eq!(machines[0]["outdated"], true);
-    let asked: Value = post("")
-        .json(&json!({ "machines": ["someone-else"] }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let asked = json!({ "machines": ["someone-else"] });
+    let asked = fetch(before.http.post(&update).json(&asked)).await;
     assert_eq!(asked["skipped"][0]["reason"], "unknown machine");
     assert!(hub.app.updater.latest().is_none());
     assert!(hub.app.machines.send("node-one", machines::set_routing(true)));
@@ -764,14 +619,8 @@ async fn nodes_follow_a_hub_move_at_once() {
         address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
     };
     assert!(hub.app.hub_state.compare_and_set(&HubState::Active, moving).unwrap());
-    let r = hub
-        .http
-        .post(format!("{}/conflux/move/commit", hub.base))
-        .json(&json!({"id": "x"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
+    let committed = ask(&hub, Method::POST, "/conflux/move/commit", json!({"id": "x"})).await;
+    assert_eq!(committed.0, 200);
     eventually(|| (before.node.hub() == "100.64.0.9").then_some(())).await;
     assert_eq!(claude_base_url(&before.clients), None);
     assert!(before.node.updater.status().is_none());
@@ -796,16 +645,8 @@ async fn update_reaches_connected_nodes_and_shows_their_failures() {
     eventually(|| (online_named(&hub, "node-one").len() == 2).then_some(())).await;
     tailnet.calls_from(&hub, Value::Null);
 
-    let v: Value = hub
-        .http
-        .post(format!("{}/conflux/api/update", hub.base))
-        .json(&json!({"machines": ["node-one", "node-typo"]}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let update = hub.http.post(format!("{}/conflux/api/update", hub.base));
+    let v = fetch(update.json(&json!({"machines": ["node-one", "node-typo"]}))).await;
     assert_eq!(v["version"], "9.9.9");
     assert_eq!(v["started"], json!(["node-one"]));
     assert_eq!(
@@ -871,12 +712,7 @@ async fn a_draining_node_closes_the_socket_only_after_the_turn_ends() {
     hub.add(Provider::Codex, "c").await;
     hub.ws_script("at-c", common::WsScript::SlowTurn);
     let n = start_node(hub.port).await;
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut ws = codex_socket(n.port, &[]).await.unwrap();
     ws.send(Message::Text(
         json!({"type": "response.create", "model": "m"}).to_string().into(),
     ))
@@ -964,34 +800,6 @@ async fn node_applies_its_own_host_and_origin_checks() {
     assert_eq!(hub.hits_for("at-a"), 0);
 }
 
-#[tokio::test]
-async fn control_api_reaches_the_hub_through_the_node() {
-    let hub = Harness::new().await;
-    hub.add(Provider::Claude, "a").await;
-    let n = start_node(hub.port).await;
-    let v: Value = n
-        .http
-        .get(format!("{}/conflux/api/status", n.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(v["accounts"].as_array().unwrap().len(), 1);
-    let v: Value = n
-        .http
-        .get(format!("{}/conflux/node", n.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(v["role"], "node");
-    assert_eq!(v["hub"], "127.0.0.1");
-}
-
 #[test]
 fn bare_conflux_prints_the_dashboard_link() {
     let dir = tempfile::tempdir().unwrap();
@@ -1041,17 +849,6 @@ fn bare_conflux_prints_the_dashboard_link() {
     );
 }
 
-async fn ask(hub: &Harness, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
-    let r = hub
-        .http
-        .request(method, format!("{}{path}", hub.base))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    (r.status(), r.json().await.unwrap_or(Value::Null))
-}
-
 #[tokio::test]
 async fn guests_learn_that_an_account_past_its_limit_still_serves() {
     let tailnet = Tailnet::new();
@@ -1071,9 +868,9 @@ async fn guests_learn_that_an_account_past_its_limit_still_serves() {
             "extra_usage": {"is_enabled": extra_usage},
             "five_hour": {"utilization": used, "resets_at": "2099-01-01T00:00:00Z"}
         });
-        hub.reply("at-a", common::Reply::Json(200, vec![], usage.to_string()));
+        hub.reply("at-a", Reply::Json(200, vec![], usage.to_string()));
         hub.app.usage.poll(&entry).await.unwrap();
-        let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+        let dashboard = hub.get("/conflux/api/dashboard").await;
         let seen = &dashboard["accounts"][0];
         assert_eq!(dashboard["guest"], true);
         assert_eq!(
@@ -1093,13 +890,13 @@ async fn guests_learn_that_an_account_past_its_limit_still_serves() {
         "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 4070908800u64, "limit_window_seconds": 18000}},
         "credits": {"has_credits": true, "unlimited": false, "balance": "5"}
     });
-    hub.reply("at-c", common::Reply::Json(200, vec![], usage.to_string()));
+    hub.reply("at-c", Reply::Json(200, vec![], usage.to_string()));
     hub.app.usage.poll(&entry).await.unwrap();
     hub.app.usage.invalidate(&account);
     hub.app.usage.invalidate(&codex);
     for (user, claude_serves) in [(2, Value::Null), (1, json!(true))] {
         tailnet.calls_from(&hub, whois(user, &[]));
-        let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+        let dashboard = hub.get("/conflux/api/dashboard").await;
         let serves = |id: &str| {
             let accounts = dashboard["accounts"].as_array().unwrap();
             accounts.iter().find(|a| a["id"] == id).unwrap()["serves_past_limit"].clone()
@@ -1115,7 +912,7 @@ async fn install_commands_name_the_hub_when_the_dashboard_is_opened_by_ipv6_addr
     let host = format!("[fd7a:115c:a1e0::1]:{}", hub.port);
     hub.app.allowed_hosts.write().unwrap().push(host.clone());
     let r = hub.http.get(format!("{}/conflux/api/dashboard", hub.base));
-    let dashboard: Value = r.header("host", host).send().await.unwrap().json().await.unwrap();
+    let dashboard = fetch(r.header("host", host)).await;
     let command = dashboard["add_machine"]["command"].as_str().unwrap();
     assert!(command.ends_with(" -- hub-under-test"), "{command}");
 }
@@ -1126,7 +923,7 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     let hub = hub_on(&tailnet).await;
     let account = hub.add(Provider::Claude, "a").await;
     let usage = json!({"extra_usage":{"is_enabled":true,"used_credits":1234,"monthly_limit":5000,"currency":"EUR"}});
-    hub.reply("at-a", common::Reply::Json(200, vec![], usage.to_string()));
+    hub.reply("at-a", Reply::Json(200, vec![], usage.to_string()));
     let entry = hub.app.store.get(&account).unwrap();
     entry.update_settings(|s| s.allow_overage = true).unwrap();
     hub.app.usage.poll(&entry).await.unwrap();
@@ -1212,7 +1009,7 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     let (status, _) = ask(&hub, Method::GET, "/conflux/api/dashboard/requests", Value::Null).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a guest cannot read the request log");
     assert_eq!(dashboard["add_machine"], Value::Null);
-    let (_, status) = ask(&hub, Method::GET, "/conflux/api/status", Value::Null).await;
+    let status = hub.get("/conflux/api/status").await;
     assert_eq!(
         status,
         json!({ "role": "hub", "version": conflux::update::CURRENT, "hub": "hub-under-test" })
@@ -1249,7 +1046,7 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert!(hub.app.store.all()[0].settings().enabled);
 
     tailnet.calls_from(&hub, whois(1, &[]));
-    let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+    let dashboard = hub.get("/conflux/api/dashboard").await;
     assert_eq!(dashboard["guest"], false);
     assert_eq!(dashboard["accounts"][0]["email"], "a@example.com");
     let extra = &dashboard["accounts"][0]["usage"]["extra_usage"];
@@ -1275,7 +1072,7 @@ async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     assert!(hub.app.hub_state.compare_and_set(&HubState::Active, moving).unwrap());
     *tailnet.status.lock().unwrap() = json!({ "Self": { "UserID": 1 } });
     tailnet.calls_from(&hub, whois(2, &[]));
-    let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+    let dashboard = hub.get("/conflux/api/dashboard").await;
     assert_eq!(dashboard["hub"]["state"], json!({ "state": "moving" }));
 }
 
@@ -1298,35 +1095,21 @@ fn guest_rows(hub: &Harness) -> Vec<(String, Option<conflux::guests::Access>)> {
 }
 
 async fn node_access(n: &NodeHarness, state: &str) {
-    for _ in 0..200 {
-        let v: Value = n
-            .http
-            .get(format!("{}/conflux/node", n.base))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        if v["access"]["state"] == state {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the node never reached access {state}");
+    let status = || fetch(n.http.get(format!("{}/conflux/node", n.base)));
+    let v = poll_until(status, |v| v["access"]["state"] == state).await;
+    assert_eq!(v["access"]["state"], state, "{v}");
 }
 
-async fn open_codex(n: &NodeHarness) -> Result<ControlSocket, tokio_tungstenite::tungstenite::Error> {
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", n.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    Ok(tokio_tungstenite::connect_async(req).await?.0)
+async fn assert_closes(socket: &mut Socket, which: &str) {
+    let next = tokio::time::timeout(Duration::from_secs(5), socket.next()).await;
+    assert!(
+        matches!(next, Ok(None | Some(Ok(Message::Close(_)) | Err(_)))),
+        "{which}: {next:?}"
+    );
 }
 
-async fn codex_ws(n: &NodeHarness) -> Result<ControlSocket, tokio_tungstenite::tungstenite::Error> {
-    let mut ws = open_codex(n).await?;
+async fn codex_ws(n: &NodeHarness) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    let mut ws = codex_socket(n.port, &[]).await?;
     ws.send(Message::Text(
         json!({"type": "response.create", "model": "m"}).to_string().into(),
     ))
@@ -1339,8 +1122,7 @@ async fn codex_ws(n: &NodeHarness) -> Result<ControlSocket, tokio_tungstenite::t
 async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
     use conflux::guests::Access;
 
-    let tailnet = Tailnet::new();
-    *tailnet.caller.lock().unwrap() = whois(2, &[]);
+    let tailnet = Tailnet::with_caller(whois(2, &[]));
     let hub = hub_on(&tailnet).await;
     hub.add(Provider::Claude, "a").await;
     hub.add(Provider::Codex, "c").await;
@@ -1348,6 +1130,10 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
         hub.http
             .request(method, format!("{}/conflux/api/guests/{name}", hub.base))
             .header("content-type", "application/json")
+    };
+    let answer = |name: &str, approve: bool| {
+        let request = guest_api(Method::POST, name).json(&json!({ "approve": approve }));
+        as_owner(&hub, &tailnet, request)
     };
 
     let r = hub.claude(json!({})).send().await.unwrap();
@@ -1361,31 +1147,14 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
     assert_eq!(guest_rows(&hub), [("guest-box".to_string(), Some(Access::Pending))]);
     let status = as_owner(&hub, &tailnet, hub.http.get(format!("{}/conflux/api/status", hub.base))).await;
     assert_eq!(status["guests_waiting"][0]["hostname"], "guest-box");
-    let status: Value = hub
-        .http
-        .get(format!("{}/conflux/api/status", hub.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let status = hub.get("/conflux/api/status").await;
     assert!(status["guests_waiting"].is_null());
 
-    as_owner(
-        &hub,
-        &tailnet,
-        guest_api(reqwest::Method::POST, "guest-box").json(&json!({ "approve": true })),
-    )
-    .await;
+    answer("guest-box", true).await;
     assert_eq!(next_command(&mut raw).await["state"], "approved");
     as_owner(&hub, &tailnet, guest_api(reqwest::Method::DELETE, "guest-box")).await;
     assert_eq!(next_command(&mut raw).await["state"], "denied");
-    let closed = tokio::time::timeout(Duration::from_secs(5), raw.next()).await.unwrap();
-    assert!(
-        matches!(closed, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
-        "{closed:?}"
-    );
+    assert_closes(&mut raw, "the denied control socket").await;
 
     let reconnect = json!({ "hostname": "guest-box", "version": "0.1.0", "ask": "x" });
     let mut raw = open_control(&hub, reconnect.clone()).await.unwrap();
@@ -1399,17 +1168,11 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
     .await
     .unwrap();
     assert_eq!(next_command(&mut raw).await["state"], "pending");
-    as_owner(
-        &hub,
-        &tailnet,
-        guest_api(reqwest::Method::POST, "guest-box").json(&json!({ "approve": false })),
-    )
-    .await;
+    answer("guest-box", false).await;
     assert_eq!(next_command(&mut raw).await["state"], "denied");
     drop(raw);
 
-    let hub_owner = Tailnet::new();
-    *hub_owner.caller.lock().unwrap() = whois(2, &[]);
+    let hub_owner = Tailnet::with_caller(whois(2, &[]));
     let n = start_node_on(hub.port, hub_owner.fake(), &hub.app.ep.releases).await;
     Config {
         role: Role::Node,
@@ -1437,38 +1200,20 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
             .is_none()
     );
 
-    as_owner(
-        &hub,
-        &tailnet,
-        guest_api(reqwest::Method::POST, "node-one").json(&json!({ "approve": true })),
-    )
-    .await;
+    answer("node-one", true).await;
     node_access(&n, "approved").await;
-    let routed = Some(format!("http://127.0.0.1:{}", n.port));
-    eventually(|| (claude_base_url(&n.clients) == routed).then_some(())).await;
+    eventually(|| (claude_base_url(&n.clients).as_ref() == Some(&n.base)).then_some(())).await;
     assert!(!Config::load(&Paths::under(n.dir.path())).unwrap().route_once_approved);
     assert_eq!(claude(&n).send().await.unwrap().status(), 200);
     let mut open_socket = codex_ws(&n).await.unwrap();
-    let mut idle_socket = open_codex(&n).await.unwrap();
+    let mut idle_socket = codex_socket(n.port, &[]).await.unwrap();
 
     as_owner(&hub, &tailnet, guest_api(reqwest::Method::DELETE, "node-one")).await;
     assert_eq!(claude(&n).send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    let closed = tokio::time::timeout(Duration::from_secs(5), open_socket.next())
-        .await
-        .unwrap();
-    assert!(
-        matches!(closed, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
-        "{closed:?}"
-    );
+    assert_closes(&mut open_socket, "the used Codex socket").await;
     let turn = json!({"type": "response.create", "model": "m"}).to_string();
     let _ = idle_socket.send(Message::Text(turn.into())).await;
-    let refused = tokio::time::timeout(Duration::from_secs(5), idle_socket.next())
-        .await
-        .unwrap();
-    assert!(
-        matches!(refused, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
-        "{refused:?}"
-    );
+    assert_closes(&mut idle_socket, "the idle Codex socket").await;
     node_access(&n, "denied").await;
     assert_eq!(claude_base_url(&n.clients), None);
     let r = n
@@ -1481,33 +1226,21 @@ async fn a_guest_uses_the_hub_only_while_the_owner_approves_it() {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     node_access(&n, "pending").await;
     assert_eq!(guest_rows(&hub), [("node-one".to_string(), Some(Access::Pending))]);
-    as_owner(
-        &hub,
-        &tailnet,
-        guest_api(reqwest::Method::POST, "n2").json(&json!({ "approve": true })),
-    )
-    .await;
+    answer("n2", true).await;
     node_access(&n, "approved").await;
     eventually(|| claude_base_url(&n.clients)).await;
 
     *tailnet.status.lock().unwrap() = Value::Null;
     hub.app.forget_identities();
-    let r = hub
-        .http
-        .get(format!("{}/conflux/api/dashboard", hub.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
 async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
-    let tailnet = Tailnet::new();
-    *tailnet.caller.lock().unwrap() = whois(2, &[]);
+    let tailnet = Tailnet::with_caller(whois(2, &[]));
     let hub = hub_on(&tailnet).await;
-    let hub_owner = Tailnet::new();
-    *hub_owner.caller.lock().unwrap() = whois(2, &[]);
+    let hub_owner = Tailnet::with_caller(whois(2, &[]));
     let n = start_node_on(hub.port, hub_owner.fake(), "").await;
     let paths = Paths::under(n.dir.path());
     Config {
@@ -1551,8 +1284,7 @@ async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
     assert!(!setup::routing(&paths.config_dir));
     conflux("on").await;
     hub.add(Provider::Claude, "a").await;
-    let routed = Some(format!("http://127.0.0.1:{}", n.port));
-    eventually(|| (claude_base_url(&n.clients) == routed).then_some(())).await;
+    eventually(|| (claude_base_url(&n.clients).as_ref() == Some(&n.base)).then_some(())).await;
 }
 
 #[tokio::test]
