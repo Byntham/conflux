@@ -23,6 +23,7 @@ use crate::{fsutil, proxy, update};
 const MOVE_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMIT_ATTEMPTS: u32 = 30;
 const RETRY_EVERY: Duration = Duration::from_secs(2);
+const ROLE_RETRY_MAX: Duration = Duration::from_secs(60);
 
 fn fail(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
@@ -122,7 +123,7 @@ async fn restore_service(app: &App, id: &str) -> Result<bool> {
     }
     app.refresher.open_gate().await;
     app.usage.set_paused(false);
-    let _ = app.ws_shutdown.send(false);
+    app.ws_shutdown.send_replace(false);
     app.hub_state.compare_and_set(&aborted, HubState::Active)?;
     Ok(true)
 }
@@ -208,9 +209,9 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
         Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
     tokio::spawn(resume_after(app.clone(), id.clone(), MOVE_TIMEOUT));
-    app.refresher.close_gate().await;
     app.usage.set_paused(true);
-    let _ = app.ws_shutdown.send(true);
+    app.ws_shutdown.send_replace(true);
+    app.refresher.close_gate().await;
     let sent = export_accounts(app.store.dir()).map(|files| {
         let command = json!({
             "type": "become_hub",
@@ -238,7 +239,7 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
 }
 
 #[derive(Deserialize)]
-pub struct Commit {
+pub struct Transfer {
     id: String,
 }
 
@@ -253,7 +254,7 @@ fn not_the_target() -> Response {
 pub async fn commit(
     State(app): State<Arc<App>>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
-    Json(req): Json<Commit>,
+    Json(req): Json<Transfer>,
 ) -> Response {
     let state = app.hub_state.get();
     let (HubState::Moving { id, hub, address } | HubState::Retired { id, hub, address }) = state.clone() else {
@@ -266,12 +267,14 @@ pub async fn commit(
         return not_the_target();
     }
     if matches!(state, HubState::Moving { .. }) {
-        match app
-            .hub_state
-            .compare_and_set(&state, HubState::Retired { id, hub, address })
-        {
+        let retired = HubState::Retired {
+            id,
+            hub: hub.clone(),
+            address,
+        };
+        match app.hub_state.compare_and_set(&state, retired) {
             Ok(true) => {
-                tokio::spawn(follow_new_hub(app.clone()));
+                tokio::spawn(follow_new_hub(app.clone(), hub.clone()));
             }
             Ok(false) if matches!(app.hub_state.get(), HubState::Retired { id, .. } if id == req.id) => {}
             Ok(false) => return commit_response(false),
@@ -281,21 +284,14 @@ pub async fn commit(
     if let Err(e) = finish_retirement(&app.paths, &req.id) {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
-    if let Some(hub) = app.redirect_hub() {
-        app.machines.broadcast(&crate::machines::hub_moved(&hub));
-    }
+    app.machines.broadcast(&crate::machines::hub_moved(&hub));
     commit_response(true)
-}
-
-#[derive(Deserialize)]
-pub struct Abort {
-    id: String,
 }
 
 pub async fn abort(
     State(app): State<Arc<App>>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
-    Json(req): Json<Abort>,
+    Json(req): Json<Transfer>,
 ) -> Response {
     if let HubState::Moving { id, address, .. } = app.hub_state.get()
         && id == req.id
@@ -326,29 +322,34 @@ pub fn continue_move(app: &Arc<App>) {
         HubState::Moving { id, .. } => {
             tokio::spawn(resume_after(app.clone(), id, MOVE_TIMEOUT));
         }
-        HubState::Retired { .. } => {
-            tokio::spawn(follow_new_hub(app.clone()));
+        HubState::Retired { hub, .. } => {
+            tokio::spawn(follow_new_hub(app.clone(), hub));
         }
         HubState::Active | HubState::Aborted { .. } => {}
     }
 }
 
-async fn serves_as_hub(app: &App, url: &str) -> bool {
-    let reply = app.control_http.get(url).timeout(Duration::from_secs(10)).send().await;
-    match reply {
-        Ok(r) => r.json::<Value>().await.is_ok_and(|v| v["role"] == "hub"),
-        Err(_) => false,
-    }
+pub async fn serves_as_hub(http: &reqwest::Client, host: &str, port: u16, timeout: Duration) -> bool {
+    let url = format!("http://{host}:{port}/conflux/api/status");
+    let Ok(resp) = http.get(url).timeout(timeout).send().await else {
+        return false;
+    };
+    resp.json::<Value>().await.is_ok_and(|v| v["role"] == "hub")
 }
 
-pub async fn follow_new_hub(app: Arc<App>) {
-    let Some(hub) = app.redirect_hub() else { return };
-    let url = format!("http://{hub}:{}/conflux/api/status", app.cfg.port);
-    while !serves_as_hub(&app, &url).await {
-        tokio::time::sleep(RETRY_EVERY).await;
-    }
-    if let Err(e) = become_node(&app, &hub).await {
-        tracing::error!("could not turn this machine into a node of {hub}: {e:#}");
+async fn follow_new_hub(app: Arc<App>, hub: String) {
+    let mut wait = RETRY_EVERY;
+    loop {
+        if !serves_as_hub(&app.control_http, &hub, app.cfg.port, Duration::from_secs(10)).await {
+            tokio::time::sleep(RETRY_EVERY).await;
+            continue;
+        }
+        match become_node(&app, &hub).await {
+            Ok(()) => return,
+            Err(e) => tracing::error!("could not turn this machine into a node of {hub}: {e:#}"),
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(ROLE_RETRY_MAX);
     }
 }
 
@@ -475,6 +476,9 @@ pub fn find_pending(paths: &Paths) -> Result<Option<(PathBuf, Pending)>> {
         let dir = entry.path();
         if let Some(p) = fsutil::read_json::<Pending>(&transfer_file(&dir))? {
             return Ok(Some((dir, p)));
+        }
+        if let Err(e) = discard_incoming(&dir) {
+            tracing::warn!("could not remove an unfinished hub move: {e:#}");
         }
     }
     Ok(None)

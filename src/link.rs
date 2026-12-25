@@ -24,7 +24,7 @@ use crate::lifecycle::Lifecycle;
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, Caller, Peer, TailnetSelf, Tailscale};
 use crate::update::{UpdateStatus, Updater};
-use crate::{dashboard, node, update};
+use crate::{dashboard, hubmove, node, update};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const LINK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -641,11 +641,7 @@ impl Waiting {
     }
 
     async fn is_hub(&self, host: &str) -> bool {
-        let url = format!("http://{host}:{}/conflux/api/status", self.hub_port);
-        let Ok(resp) = self.http.get(url).timeout(PROBE_TIMEOUT).send().await else {
-            return false;
-        };
-        resp.json::<Value>().await.is_ok_and(|v| v["role"] == "hub")
+        hubmove::serves_as_hub(&self.http, host, self.hub_port, PROBE_TIMEOUT).await
     }
 
     async fn link_to(&self, hub: &str, guest: bool, linked: Value) -> Response {

@@ -1,7 +1,7 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -167,10 +167,19 @@ fn login(name: &str) -> conflux::oauth::LoginTokens {
     }
 }
 
-async fn serve_new_hub(port: u16) {
+async fn serve_new_hub(port: u16) -> Arc<AtomicUsize> {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probed = probes.clone();
     let listener = tokio::net::TcpListener::bind(("::1", port)).await.unwrap();
-    let routes = axum::Router::new().route("/conflux/api/status", get(|| async { Json(json!({ "role": "hub" })) }));
+    let routes = axum::Router::new().route(
+        "/conflux/api/status",
+        get(move || async move {
+            probed.fetch_add(1, Ordering::SeqCst);
+            Json(json!({ "role": "hub" }))
+        }),
+    );
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    probes
 }
 
 #[tokio::test]
@@ -722,4 +731,89 @@ async fn a_node_restarted_mid_move_commits_again() {
         "a cancelled move is discarded"
     );
     assert!(!node.lifecycle.is_draining());
+}
+
+async fn codex_turn(h: &Harness) -> Socket {
+    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
+    let (mut codex, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let turn = json!({"type": "response.create", "model": "m"});
+    codex.send(Message::Text(turn.to_string().into())).await.unwrap();
+    codex
+}
+
+async fn turn_completes(codex: &mut Socket) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(Message::Text(text))) = codex.next().await {
+            if text.as_str().contains("response.completed") {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("the turn completes or the socket closes")
+}
+
+#[tokio::test]
+async fn codex_sockets_work_again_after_an_aborted_move() {
+    let h = hub().await;
+    h.add(Provider::Codex, "c").await;
+    let mut open = codex_turn(&h).await;
+    assert!(turn_completes(&mut open).await);
+
+    let (_ws, bundle) = moving(&h).await;
+    assert!(!turn_completes(&mut open).await, "the move closes open sockets");
+    eventually(|| (h.app.ws_shutdown.receiver_count() == 0).then_some(())).await;
+
+    let aborted = post(&h, "/conflux/move/abort", json!({ "id": bundle.id })).await;
+    assert_eq!(aborted.status(), 200);
+    assert!(turn_completes(&mut codex_turn(&h).await).await);
+}
+
+#[tokio::test]
+async fn a_codex_socket_still_connecting_when_a_move_starts_is_closed() {
+    let h = hub().await;
+    h.add(Provider::Codex, "c").await;
+    let slow = common::WsScript::SlowHandshake(Duration::from_secs(2));
+    h.fake.ws_by_token.lock().unwrap().insert("at-c".into(), [slow].into());
+    let mut codex = codex_turn(&h).await;
+    eventually(|| (h.hits_for("at-c") == 1).then_some(())).await;
+
+    let (_ws, _) = moving(&h).await;
+    assert_eq!(h.app.ws_shutdown.receiver_count(), 0, "the socket is still connecting");
+    assert!(!turn_completes(&mut codex).await);
+}
+
+#[tokio::test]
+async fn a_retired_hub_retries_after_a_failed_role_change() {
+    let h = hub().await;
+    let (_ws, bundle) = moving(&h).await;
+    let p = paths(&h);
+    std::fs::create_dir(p.config_file()).unwrap();
+    let probes = serve_new_hub(h.port).await;
+    assert_eq!(commit(&h, &bundle.id).await["status"], "ok");
+    eventually(|| (probes.load(Ordering::SeqCst) == 2).then_some(())).await;
+
+    std::fs::remove_dir(p.config_file()).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    eventually(|| h.app.lifecycle.is_draining().then_some(())).await;
+    assert_eq!(Config::load(&p).unwrap().role, Role::Node);
+}
+
+#[tokio::test]
+async fn a_restart_removes_an_import_that_was_cut_off() {
+    let h = hub().await;
+    h.add(Provider::Claude, "a").await;
+    let (_ws, bundle) = moving(&h).await;
+    let (_dir, p, node) = node_with_an_unfinished_move(&h, &bundle).await;
+    let import = p.data_dir.join("incoming").join(&bundle.id);
+    std::fs::remove_file(import.join("transfer.json")).unwrap();
+    assert!(import.join("files").exists());
+
+    assert!(!node.resume_move().await.unwrap());
+    assert!(!import.exists(), "the copied tokens are gone");
 }

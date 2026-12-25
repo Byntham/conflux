@@ -50,6 +50,7 @@ pub enum WsScript {
     QuotaAfterInterrupt,
     QuotaAfterFullWindow,
     QuotaWithFullWindow,
+    SlowHandshake(Duration),
     SlowTurn,
     FailedTurn,
     ErroredTurn,
@@ -164,6 +165,9 @@ async fn fake_ws(fake: Arc<Fake>, req: Request) -> Response {
             .status(401)
             .body(Body::from("token revoked"))
             .unwrap();
+    }
+    if let WsScript::SlowHandshake(wait) = script {
+        tokio::time::sleep(wait).await;
     }
     let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
         .await
