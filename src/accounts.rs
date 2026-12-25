@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
@@ -155,6 +156,11 @@ impl Journal {
         fsutil::write_json_durable(&self.receipt_path(n), r)
     }
 
+    pub fn withdraw(&self, n: u64) -> Result<()> {
+        fsutil::remove_durable(&self.receipt_path(n))?;
+        fsutil::remove_durable(&self.claim_path(n))
+    }
+
     pub fn cleanup(&self, generation: u64) -> Result<()> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(e) => e,
@@ -197,7 +203,8 @@ pub struct AccountEntry {
     creds: RwLock<Credentials>,
     settings: RwLock<Settings>,
     refresh: Mutex<RefreshState>,
-    pub op_lock: tokio::sync::Mutex<()>,
+    unsaved: AtomicBool,
+    pub op_lock: Arc<tokio::sync::Mutex<()>>,
     pub journal: Journal,
     accounts_dir: PathBuf,
 }
@@ -249,9 +256,25 @@ impl AccountEntry {
     pub fn apply_ok(&self, creds: Credentials) -> Result<()> {
         fsutil::write_json_durable(&self.creds_path(), &creds)?;
         let generation = creds.generation;
+        self.apply_unsaved(creds);
+        self.unsaved.store(false, Ordering::SeqCst);
+        self.journal.cleanup(generation)
+    }
+
+    pub fn apply_unsaved(&self, creds: Credentials) {
         *self.creds.write().unwrap() = creds;
+        self.unsaved.store(true, Ordering::SeqCst);
         self.set_refresh_state(RefreshState::Normal);
-        self.journal.cleanup(generation)?;
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst)
+    }
+
+    pub fn save_if_unsaved(&self) -> Result<()> {
+        if self.is_unsaved() {
+            self.apply_ok(self.credentials())?;
+        }
         Ok(())
     }
 
@@ -311,7 +334,8 @@ impl Store {
             creds: RwLock::new(creds),
             settings: RwLock::new(settings),
             refresh: Mutex::new(RefreshState::Normal),
-            op_lock: tokio::sync::Mutex::new(()),
+            unsaved: AtomicBool::new(false),
+            op_lock: Arc::default(),
             accounts_dir: dir.to_path_buf(),
         })
     }
@@ -339,6 +363,10 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Option<Arc<AccountEntry>> {
         self.accounts.read().unwrap().get(id).cloned()
+    }
+
+    pub fn is_current(&self, e: &Arc<AccountEntry>) -> bool {
+        self.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e))
     }
 
     pub fn entry_for_login(&self, provider: Provider, identity: &str) -> Result<Arc<AccountEntry>> {

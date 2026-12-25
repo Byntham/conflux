@@ -2552,3 +2552,96 @@ async fn a_stale_entry_cannot_overwrite_a_new_login() {
     ));
     assert_eq!(h.fake.hits.lock().unwrap().len(), hits);
 }
+
+#[tokio::test]
+async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Claude, "a").await;
+    let e = h.app.store.get(&id).unwrap();
+    let accounts = Paths::under(h.dir.path()).accounts_dir();
+    let (account_file, journal) = (
+        accounts.join(format!("{id}.json")),
+        accounts.join(format!("{id}.journal")),
+    );
+    let receipt = journal.join("receipt-2");
+    let saved = std::fs::read(&account_file).unwrap();
+    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Delayed(
+        Duration::from_millis(500),
+        Box::new(Reply::Json(
+            200,
+            vec![],
+            json!({"access_token": "at-new", "refresh_token": "rt-new", "expires_in": 28800}).to_string(),
+        )),
+    ));
+    let (refresher, account) = (h.app.refresher.clone(), e.clone());
+    let refresh = tokio::spawn(async move { refresher.refresh(&account).await });
+    while h.fake.hits.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let unknown = std::fs::read(&receipt).unwrap();
+    for path in [&receipt, &account_file] {
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir_all(path.join("full")).unwrap();
+    }
+    assert_eq!(refresh.await.unwrap(), RefreshResult::Refreshed);
+    assert_eq!(e.credentials().grant.refresh_token, "rt-new");
+    let v: serde_json::Value = h.claude(json!({})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["token"], "at-new");
+
+    let hits = h.fake.hits.lock().unwrap().len();
+    assert!(matches!(
+        h.app.refresher.refresh(&e).await,
+        RefreshResult::LocalError(_)
+    ));
+    assert_eq!(
+        h.fake.hits.lock().unwrap().len(),
+        hits,
+        "a token that is not on disk is not spent"
+    );
+
+    for (path, content) in [(&receipt, &unknown), (&account_file, &saved)] {
+        std::fs::remove_dir_all(path).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let reloaded = conflux::accounts::Store::load(&accounts).unwrap();
+    assert_eq!(
+        reloaded.get(&id).unwrap().refresh_state(),
+        RefreshState::Unknown,
+        "a restart before the save never sends the old token again"
+    );
+    h.app.refresher.close_gate().await;
+    let reloaded = conflux::accounts::Store::load(&accounts).unwrap();
+    let e = reloaded.get(&id).unwrap();
+    assert_eq!(e.credentials().grant.refresh_token, "rt-new");
+    assert_eq!(e.refresh_state(), RefreshState::Normal);
+}
+
+#[tokio::test]
+async fn a_login_that_waited_for_a_removal_is_listed() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Claude, "a").await;
+    let e = h.app.store.get(&id).unwrap();
+    let op = e.op_lock.lock().await;
+    let login = h.add(Provider::Claude, "a");
+    tokio::pin!(login);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut login)
+            .await
+            .is_err(),
+        "the login waits for the account"
+    );
+    h.app.store.remove(&id).unwrap();
+    drop(op);
+    login.await;
+    assert_eq!(h.app.store.get(&id).unwrap().credentials().generation, 1);
+}
+
+#[tokio::test]
+async fn a_failed_usage_check_reports_the_http_status() {
+    let h = Harness::new().await;
+    let id = h.add(Provider::Claude, "a").await;
+    h.reply("at-a", Reply::Json(503, vec![], "busy".into()));
+    let e = h.app.store.get(&id).unwrap();
+    let error = h.app.usage.poll(&e).await.unwrap_err().to_string();
+    assert!(error.contains("503"), "{error}");
+}
