@@ -59,7 +59,8 @@ impl ClientPaths {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Joined {
     pub active: bool,
-    pub port: Option<u16>,
+    #[serde(default)]
+    pub ports: BTreeSet<u16>,
     pub providers: BTreeSet<Provider>,
     pub claude_base_url: Option<Value>,
     pub claude_auth_token: Option<Value>,
@@ -153,10 +154,7 @@ fn read_claude(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-fn write_changed(path: &Path, text: &str) -> Result<()> {
-    if std::fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
-        return Ok(());
-    }
+fn write_settings(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -164,15 +162,18 @@ fn write_changed(path: &Path, text: &str) -> Result<()> {
     let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
     fsutil::write_durable(&target, text.as_bytes())?;
     if let Some(permissions) = permissions {
-        std::fs::set_permissions(&target, permissions)?;
+        std::fs::set_permissions(&target, permissions).with_context(|| format!("chmod {}", target.display()))?;
     }
     Ok(())
 }
 
 fn write_claude(path: &Path, m: Map<String, Value>) -> Result<()> {
+    if read_claude(path).is_ok_and(|old| old == m) {
+        return Ok(());
+    }
     let mut text = serde_json::to_string_pretty(&Value::Object(m))?;
     text.push('\n');
-    write_changed(path, &text)
+    write_settings(path, &text)
 }
 
 fn read_codex(path: &Path) -> Result<DocumentMut> {
@@ -197,7 +198,11 @@ fn read_codex_config(path: &Path) -> Result<DocumentMut> {
 }
 
 fn write_codex(path: &Path, doc: &DocumentMut) -> Result<()> {
-    write_changed(path, &doc.to_string())
+    let text = doc.to_string();
+    if read_codex(path).is_ok_and(|old| old.to_string() == text) {
+        return Ok(());
+    }
+    write_settings(path, &text)
 }
 
 fn grok_url(port: u16) -> String {
@@ -494,9 +499,10 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
     let routed = |p: Provider| joined.active && joined.providers.contains(&p);
     let [claude_on, codex_on, grok_on, muse_on] =
         [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Muse].map(routed);
-    let routed_ports = [joined.port.unwrap_or(port), port];
+    let mut ports = joined.ports.clone();
+    ports.insert(port);
     if joined.active {
-        joined.port.get_or_insert(port);
+        joined.ports = ports.clone();
     }
 
     let mut claude = (claude_on || joined.claude_recorded)
@@ -548,7 +554,7 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         if claude_on {
             route_claude(m, port)?;
         } else {
-            for port in routed_ports {
+            for &port in &ports {
                 unroute_claude(m, &joined, port);
             }
         }
@@ -557,7 +563,7 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         if codex_on {
             route_codex(doc, port);
         } else {
-            for port in routed_ports {
+            for &port in &ports {
                 unroute_codex(doc, &joined, port);
             }
         }
@@ -566,7 +572,7 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         if grok_on {
             route_grok(paths, &joined, doc, port);
         } else {
-            for port in routed_ports {
+            for &port in &ports {
                 unroute_grok(&joined, doc, port);
             }
         }
@@ -576,7 +582,7 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
             m.entry("schema_version").or_insert(Value::from(1));
             m.insert("endpoint_transport".into(), muse_transport(port));
         } else {
-            for port in routed_ports {
+            for &port in &ports {
                 restore_value(m, "endpoint_transport", &muse_transport(port), &joined.muse_transport);
             }
         }
@@ -604,7 +610,9 @@ fn reconcile(paths: &ClientPaths, config_dir: &Path, port: u16, saved: Joined, m
         write_claude(&paths.muse_settings, m)?;
     }
 
-    joined.port = joined.active.then_some(port);
+    if !joined.active {
+        joined.ports.clear();
+    }
     joined.claude_recorded &= claude_on;
     joined.codex_recorded &= codex_on;
     joined.grok_recorded &= grok_on;
@@ -944,17 +952,59 @@ mod tests {
         restored();
 
         apply(&p, &conf, 8317).unwrap();
-        let unfinished = [joined_path(&conf), p.codex_config.clone()].map(|f| (std::fs::read(&f).unwrap(), f));
-        apply(&p, &conf, 9000).unwrap();
-        for (bytes, file) in unfinished {
-            std::fs::write(file, bytes).unwrap();
+        let default = ClientPaths::under(&d.path().join("default"));
+        for tool in [&default.grok_config, &default.muse_settings] {
+            std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
         }
+        apply(&default, &conf, 9000).unwrap();
         restore(&p, &conf, 9000).unwrap();
         restored();
 
         apply(&p, &conf, 8317).unwrap();
         set_providers(&p, &conf, 9000, BTreeSet::new()).unwrap();
         restored();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_port_change_that_failed_halfway_is_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        for port in [8317, 9000, 9001] {
+            let d = tempfile::tempdir().unwrap();
+            let (p, conf) = paths(d.path());
+            apply(&p, &conf, 8317).unwrap();
+            let codex_dir = p.codex_config.parent().unwrap();
+            std::fs::set_permissions(codex_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert!(apply(&p, &conf, 9000).is_err());
+            std::fs::set_permissions(codex_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            restore(&p, &conf, port).unwrap();
+            assert_eq!(std::fs::read_to_string(&p.claude_settings).unwrap(), "{}\n");
+            assert_eq!(std::fs::read_to_string(&p.codex_config).unwrap(), "");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn off_leaves_read_only_files_with_nothing_of_ours_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (p, conf) = paths(d.path());
+        apply(&p, &conf, 8317).unwrap();
+        let store = d.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        for (file, name, text) in [
+            (&p.claude_settings, "settings.json", r#"{"theme":"dark"}"#),
+            (&p.codex_config, "config.toml", "model = \"mine\""),
+        ] {
+            std::fs::write(store.join(name), text).unwrap();
+            std::fs::remove_file(file).unwrap();
+            std::os::unix::fs::symlink(store.join(name), file).unwrap();
+        }
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let restored = restore(&p, &conf, 8317);
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+        restored.unwrap();
+        assert!(p.claude_settings.is_symlink() && p.codex_config.is_symlink());
     }
 
     #[cfg(unix)]
