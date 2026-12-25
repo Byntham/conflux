@@ -43,16 +43,6 @@ fn codex_limits(used: u32, reset_in: Duration) -> Headers {
     ]
 }
 
-fn stream(headers: Headers, events: &[Value]) -> Reply {
-    let mut headers = headers;
-    headers.push(("content-type", "text/event-stream".into()));
-    let body: String = events
-        .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
-        .collect();
-    Reply::Raw(headers, body.into_bytes())
-}
-
 fn completed() -> Value {
     json!({"type": "response.completed", "response": {"usage": {"output_tokens": 1}}})
 }
@@ -82,9 +72,7 @@ fn served(h: &Harness, provider: Provider, account: &str, model: &str) {
 }
 
 async fn tick(h: &Harness, token: &str) -> usize {
-    let before = h.hits_for(token);
-    check(&h.app, &mut State::default()).await;
-    h.hits_for(token) - before
+    ticks(h, token, &mut State::default(), 1).await
 }
 
 async fn ticks(h: &Harness, token: &str, state: &mut State, n: usize) -> usize {
@@ -327,7 +315,10 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
         "gpt-6.1-sol",
         "prefers the account's own model"
     );
-    h.reply("at-c", stream(codex_limits(1, Duration::hours(5)), &[completed()]));
+    h.reply(
+        "at-c",
+        Reply::events(codex_limits(1, Duration::hours(5)), &[completed()]),
+    );
     assert_eq!(ticks(&h, "at-c", &mut state, 1).await, 1);
     let (path, headers, body) = last_request(&h);
     assert_eq!(path, "/backend-api/codex/responses");
@@ -351,7 +342,10 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
     h.reply("at-c", Reply::Json(200, vec![], unstarted.to_string()));
     h.app.usage.poll(&h.app.store.get(&codex).unwrap()).await.unwrap();
     let quota = json!({"type": "response.failed", "response": {"error": {"code": "usage_limit_reached", "resets_in_seconds": 600}}});
-    h.reply("at-c", stream(vec![], &[json!({"type": "response.created"}), quota]));
+    h.reply(
+        "at-c",
+        Reply::events(vec![], &[json!({"type": "response.created"}), quota]),
+    );
     let mut state = State::default();
     assert_eq!(
         ticks(&h, "at-c", &mut state, 1).await,
@@ -364,7 +358,7 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
     );
     h.app.router.clear(&codex);
 
-    h.reply("at-c", stream(vec![], &[json!({"type": "response.created"})]));
+    h.reply("at-c", Reply::events(vec![], &[json!({"type": "response.created"})]));
     let mut state = State::default();
     assert_eq!(ticks(&h, "at-c", &mut state, 1).await, 1);
     assert!(waits_at_most(&state, &codex, 15), "a cut-off stream is a failure");
@@ -379,7 +373,10 @@ async fn codex_and_muse_start_the_next_window_with_their_last_model() {
         .usage
         .observe_event(&muse, Provider::Muse, &window(-Duration::minutes(1)));
     served(&h, Provider::Muse, &muse, "muse-wonder-1.0");
-    h.reply("at-m", stream(vec![], &[completed(), window(Duration::hours(5))]));
+    h.reply(
+        "at-m",
+        Reply::events(vec![], &[completed(), window(Duration::hours(5))]),
+    );
     assert_eq!(tick(&h, "at-m").await, 1);
     let (path, headers, body) = last_request(&h);
     assert_eq!(path, "/meta/v1/responses");

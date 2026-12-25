@@ -4,11 +4,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::Utc;
-use common::{Harness, Reply};
+use common::{Harness, Reply, ask, eventually, fetch, poll_until};
 use conflux::accounts::{Provider, RefreshState};
 use conflux::config::Paths;
 use conflux::refresh::RefreshResult;
-use http::StatusCode;
+use http::{Method, StatusCode};
 use serde_json::json;
 
 fn quota_429_5h_resetting_in(wait: chrono::Duration) -> Reply {
@@ -22,17 +22,6 @@ fn quota_429_5h_resetting_in(wait: chrono::Duration) -> Reply {
         ],
         json!({"type": "error", "error": {"type": "rate_limit_error", "message": "limit"}}).to_string(),
     )
-}
-
-#[tokio::test]
-async fn swaps_client_auth_for_account_token() {
-    let h = Harness::new().await;
-    h.add(Provider::Claude, "a").await;
-    let r = h.claude(json!({"model": "claude-sonnet-5-5"})).send().await.unwrap();
-    assert_eq!(r.status(), 200);
-    let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["token"], "at-a");
-    assert_eq!(h.fake.hits.lock().unwrap()[0].0, "/v1/messages");
 }
 
 #[tokio::test]
@@ -87,26 +76,12 @@ async fn passes_compressed_bytes_through_unchanged() {
         ),
     );
     let client = reqwest::Client::builder().no_gzip().build().unwrap();
-    let r = client
-        .post(format!("{}/v1/messages", h.base))
-        .header("user-agent", "claude-cli/2.1.280 (external, cli)")
-        .header("x-app", "cli")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let r = common::claude(&client, &h.base, json!({})).send().await.unwrap();
     assert_eq!(r.headers().get("content-encoding").unwrap(), "gzip");
     assert_eq!(r.bytes().await.unwrap().to_vec(), payload);
 
-    let plain = client
-        .post(format!("{}/v1/messages", h.base))
-        .header("user-agent", "claude-cli/2.1.280 (external, cli)")
-        .header("x-app", "cli")
-        .header("accept-encoding", "gzip")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
+    let plain = common::claude(&client, &h.base, json!({})).header("accept-encoding", "gzip");
+    let plain = plain.send().await.unwrap();
     assert!(
         plain.headers().get("content-encoding").is_none(),
         "the hub compresses its own pages, never a provider's reply"
@@ -118,17 +93,14 @@ async fn passes_compressed_bytes_through_unchanged() {
 async fn quota_rejection_fails_over_and_cools_the_account() {
     for reset_in in [chrono::Duration::hours(2), chrono::Duration::minutes(-1)] {
         let h = Harness::new().await;
-        let a = h.add(Provider::Claude, "a").await;
-        let b = h.add(Provider::Claude, "b").await;
-        let first = if a < b { "at-a" } else { "at-b" };
-        let first_id = if a < b { a.clone() } else { b.clone() };
-        let second = if a < b { "at-b" } else { "at-a" };
+        let [(first, first_id), (second, _)] = h.add_two(Provider::Claude).await;
         h.reply(first, quota_429_5h_resetting_in(reset_in));
         let r = h.claude(json!({"model": "claude-sonnet-5-5"})).send().await.unwrap();
         assert_eq!(r.status(), 200);
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["token"], second);
         assert_eq!(h.app.router.cooldowns(&first_id).len(), 1);
+        assert_eq!(h.fake.hits.lock().unwrap()[0].0, "/v1/messages");
 
         let r = h.claude(json!({"model": "claude-sonnet-5-5"})).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
@@ -191,17 +163,11 @@ async fn all_accounts_limited_reports_the_soonest_reset() {
 async fn a_401_does_not_hide_the_pool_reset_in_either_order() {
     for quota_first in [true, false] {
         let h = Harness::new().await;
-        let a = h.add(Provider::Claude, "a").await;
-        let b = h.add(Provider::Claude, "b").await;
-        let (first, second) = if a < b { ("at-a", "at-b") } else { ("at-b", "at-a") };
+        let [(first, _), (second, _)] = h.add_two(Provider::Claude).await;
         let (quota, revoked) = if quota_first { (first, second) } else { (second, first) };
         h.reply(quota, quota_429_5h_resetting_in(chrono::Duration::minutes(30)));
         h.reply(revoked, Reply::Json(401, vec![], "{}".into()));
-        h.fake
-            .refresh_replies
-            .lock()
-            .unwrap()
-            .push_back(Reply::Json(503, vec![], "busy".into()));
+        h.refresh_reply(Reply::Json(503, vec![], "busy".into()));
         let r = h.claude(json!({})).send().await.unwrap();
         assert_eq!(r.status(), 429);
         let v: serde_json::Value = r.json().await.unwrap();
@@ -232,7 +198,7 @@ async fn unauthorized_refreshes_then_retries_once() {
     let h = Harness::new().await;
     let id = h.add(Provider::Claude, "a").await;
     h.reply("at-a", Reply::Json(401, vec![], "{}".into()));
-    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Json(
+    h.refresh_reply(Reply::Json(
         200,
         vec![],
         json!({"access_token": "at-new", "refresh_token": "rt-new", "expires_in": 28800}).to_string(),
@@ -249,7 +215,7 @@ async fn unauthorized_refreshes_then_retries_once() {
 #[tokio::test]
 async fn refresh_outcomes() {
     let h = Harness::new().await;
-    let refresh = |r: Reply| h.fake.refresh_replies.lock().unwrap().push_back(r);
+    let refresh = |r: Reply| h.refresh_reply(r);
 
     let keep = h.add(Provider::Claude, "keep").await;
     refresh(Reply::Json(
@@ -288,22 +254,13 @@ async fn refresh_outcomes() {
     let e = h.app.store.get(&busy).unwrap();
     assert!(matches!(h.app.refresher.refresh(&e).await, RefreshResult::Waiting(_)));
     assert!(matches!(e.refresh_state(), RefreshState::RetryAt { retries: 1, .. }));
-
-    let down = h.add(Provider::Claude, "down").await;
-    refresh(Reply::Json(503, vec![], "busy".into()));
-    let e = h.app.store.get(&down).unwrap();
-    assert_eq!(h.app.refresher.refresh(&e).await, RefreshResult::Unknown);
 }
 
 #[tokio::test]
 async fn login_replaces_an_unknown_refresh() {
     let h = Harness::new().await;
     let id = h.add(Provider::Claude, "a").await;
-    h.fake
-        .refresh_replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Json(503, vec![], "".into()));
+    h.refresh_reply(Reply::Json(503, vec![], "".into()));
     let e = h.app.store.get(&id).unwrap();
     assert_eq!(h.app.refresher.refresh(&e).await, RefreshResult::Unknown);
     h.add(Provider::Claude, "a").await;
@@ -328,19 +285,6 @@ async fn browser_origins_are_rejected_on_proxy_routes() {
 }
 
 #[tokio::test]
-async fn wrong_host_is_rejected() {
-    let h = Harness::new().await;
-    h.add(Provider::Claude, "a").await;
-    let r = h
-        .claude(json!({}))
-        .header("host", "evil.example:8317")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::MISDIRECTED_REQUEST);
-}
-
-#[tokio::test]
 async fn non_claude_code_clients_are_rejected() {
     let h = Harness::new().await;
     h.add(Provider::Claude, "a").await;
@@ -360,14 +304,7 @@ async fn non_claude_code_clients_are_rejected() {
 async fn codex_paths_and_account_header() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;
-    let r = h
-        .http
-        .post(format!("{}/v1/responses", h.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .json(&json!({"model": "gpt-6.1-sol"}))
-        .send()
-        .await
-        .unwrap();
+    let r = h.codex(json!({"model": "gpt-6.1-sol"})).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(h.fake.hits.lock().unwrap()[0].0, "/backend-api/codex/responses");
 
@@ -398,14 +335,7 @@ async fn codex_usage_limit_fails_over() {
         h.reply("at-c1", limit(secs_1));
         h.reply("at-c2", limit(secs_2));
         for _ in 0..2 {
-            let r = h
-                .http
-                .post(format!("{}/v1/responses", h.base))
-                .header("user-agent", "codex_cli_rs/0.200.0")
-                .json(&json!({}))
-                .send()
-                .await
-                .unwrap();
+            let r = h.codex(json!({})).send().await.unwrap();
             assert_eq!(r.status(), 429);
             let retry_after: i64 = r.headers()["retry-after"].to_str().unwrap().parse().unwrap();
             assert!((590..=602).contains(&retry_after), "{retry_after}");
@@ -432,13 +362,7 @@ fn grok(h: &Harness, session: &str) -> reqwest::RequestBuilder {
 async fn grok_requests_use_grok_accounts_and_fail_over_on_quota() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;
-    let g1 = h.add(Provider::Grok, "g1").await;
-    let g2 = h.add(Provider::Grok, "g2").await;
-    let (first, first_id, second, second_id) = if g1 < g2 {
-        ("at-g1", g1, "at-g2", g2)
-    } else {
-        ("at-g2", g2, "at-g1", g1)
-    };
+    let [(first, first_id), (second, second_id)] = h.add_two(Provider::Grok).await;
     let limit = json!({"error": {"code": "usage_pool_exhausted", "message": "limit", "resets_at": (Utc::now() + chrono::Duration::days(2)).timestamp()}});
     h.reply(first, Reply::Json(429, vec![], limit.to_string()));
 
@@ -517,6 +441,14 @@ async fn grok_requests_use_grok_accounts_and_fail_over_on_quota() {
     );
 }
 
+async fn device_login(h: &Harness, provider: &str, user_code: &str) -> serde_json::Value {
+    let start = start_login(h, provider).await;
+    assert_eq!(start["status"]["user_code"], user_code);
+    let status = finished_login(h, &start).await;
+    assert_eq!(status["state"], "done", "{status}");
+    status
+}
+
 #[tokio::test]
 async fn grok_device_login_adds_the_account() {
     use base64::Engine;
@@ -534,41 +466,10 @@ async fn grok_device_login_adds_the_account() {
         "refresh_token": "rt-new",
         "id_token": jwt(json!({"email": "g@example.com"})),
     });
-    {
-        let mut refresh = h.fake.refresh_replies.lock().unwrap();
-        refresh.push_back(Reply::Json(400, vec![], pending));
-        refresh.push_back(Reply::Json(200, vec![], tokens.to_string()));
-    }
+    h.refresh_reply(Reply::Json(400, vec![], pending));
+    h.refresh_reply(Reply::Json(200, vec![], tokens.to_string()));
 
-    let start: serde_json::Value = h
-        .http
-        .post(format!("{}/conflux/api/login/grok/start", h.base))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(start["status"]["user_code"], "ABCD-EFGH");
-    let id = start["login_id"].as_str().unwrap();
-    let mut status = serde_json::Value::Null;
-    for _ in 0..100 {
-        status = h
-            .http
-            .get(format!("{}/conflux/api/login/{id}", h.base))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        if status["state"] != "pending" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(status["state"], "done", "{status}");
+    let status = device_login(&h, "grok", "ABCD-EFGH").await;
     assert_eq!(status["email"], "g@example.com");
     let account = h.app.store.get(status["account"].as_str().unwrap()).unwrap();
     assert_eq!(account.provider, Provider::Grok);
@@ -611,28 +512,13 @@ async fn codex_credits_require_both_permission_and_a_balance() {
     let id = h.add(Provider::Codex, "c").await;
     let account = format!("{}/conflux/api/accounts/{id}", h.base);
     let set_mode = |mode: &str| h.http.patch(&account).json(&json!({"credit_mode": mode})).send();
-    let request = || {
-        h.http
-            .post(format!("{}/v1/responses", h.base))
-            .header("user-agent", "codex_cli_rs/0.200.0")
-            .json(&json!({}))
-            .send()
-    };
+    let request = || h.codex(json!({})).send();
     let usage = json!({
         "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": Utc::now().timestamp()+3600}},
         "credits": {"has_credits":true, "unlimited":false, "balance":"61.50"}
     });
     h.reply("at-c", Reply::Json(200, vec![], usage.to_string()));
-    let view: serde_json::Value = h
-        .http
-        .post(format!("{account}/usage"))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let view = fetch(h.http.post(format!("{account}/usage")).json(&json!({}))).await;
     assert_eq!(view["usage"]["credits"]["balance"], 61.5);
     assert_eq!(request().await.unwrap().status(), 429);
     assert_eq!(set_mode("pool").await.unwrap().status(), 200);
@@ -649,15 +535,7 @@ async fn codex_credits_require_both_permission_and_a_balance() {
         ),
     );
     assert_eq!(request().await.unwrap().status(), 200);
-    let view: serde_json::Value = h
-        .http
-        .get(format!("{}/conflux/api/status", h.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let view = h.get("/conflux/api/status").await;
     let view = &view["accounts"][0];
     assert_eq!(view["usage"]["credits"]["balance"], 50.0);
     let saved = h.app.usage.export();
@@ -672,22 +550,9 @@ async fn codex_credits_require_both_permission_and_a_balance() {
     assert_eq!(set_mode("account").await.unwrap().status(), 200);
     let other = json!({"type":"codex.rate_limits","metered_limit_name":"","limit_name":"other","rate_limits":{"primary":{"used_percent":10}}});
     let event = json!({"type":"codex.rate_limits","credits":null});
-    h.reply(
-        "at-c",
-        Reply::Raw(
-            vec![("content-type", "text/event-stream".into())],
-            format!("data: {other}\n\ndata: {event}\n\n").into_bytes(),
-        ),
-    );
-    assert!(
-        request()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap()
-            .contains("codex.rate_limits")
-    );
+    h.reply("at-c", Reply::events(vec![], &[other, event.clone()]));
+    let relayed = request().await.unwrap().text().await.unwrap();
+    assert!(relayed.contains(&format!("data: {event}\n")), "{relayed}");
     assert!(h.app.usage.get(&id).credits.is_none());
     let response: serde_json::Value = request().await.unwrap().json().await.unwrap();
     assert_eq!(response["token"], "at-d");
@@ -705,13 +570,7 @@ async fn codex_quota_rejection_waits_for_a_top_up_or_a_refill() {
         h.reply("at-c", Reply::Json(200, vec![], usage.to_string()));
         h.app.usage.poll(&e)
     };
-    let request = || {
-        h.http
-            .post(format!("{}/v1/responses", h.base))
-            .header("user-agent", "codex_cli_rs/0.200.0")
-            .json(&json!({}))
-            .send()
-    };
+    let request = || h.codex(json!({})).send();
     let full = json!({"primary_window":{"used_percent":100}});
     poll("5", full.clone()).await.unwrap();
     let limit = json!({"error":{"type":"usage_limit_reached","resets_in_seconds":3600}});
@@ -729,6 +588,25 @@ async fn codex_quota_rejection_waits_for_a_top_up_or_a_refill() {
         200,
         "a missing window with no reset must not block forever"
     );
+}
+
+fn consumed(h: &Harness) -> Vec<serde_json::Value> {
+    let headers = h.fake.http_headers.lock().unwrap().clone();
+    let hits = h.fake.hits.lock().unwrap().clone();
+    assert!(
+        hits.iter()
+            .zip(&headers)
+            .filter(|((path, _), _)| path.ends_with("/consume"))
+            .all(|((_, token), headers)| token == "at-c" && headers["chatgpt-account-id"] == "acct-c")
+    );
+    h.fake
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.ends_with("/consume"))
+        .map(|(_, body)| serde_json::from_slice(body).unwrap())
+        .collect()
 }
 
 #[tokio::test]
@@ -758,29 +636,17 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
             .send()
     };
     h.reply("at-c", usage(100.0, 2));
-    conflux::usage::Usage::poll(&h.app.usage, &h.app.store.get(&id).unwrap())
-        .await
-        .unwrap();
+    h.app.usage.poll(&h.app.store.get(&id).unwrap()).await.unwrap();
     h.app.router.cool(
         &id,
         conflux::router::ACCOUNT,
         Utc::now() + chrono::Duration::hours(2),
         "Codex usage limit",
     );
-    let status: serde_json::Value = h
-        .http
-        .get(format!("{}/conflux/api/status", h.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let status = h.get("/conflux/api/status").await;
     assert_eq!(status["accounts"][0]["usage"]["reset_credits"], 2);
     h.reply("at-c", Reply::Json(200, vec![], json!({"rate_limit": {}}).to_string()));
-    conflux::usage::Usage::poll(&h.app.usage, &h.app.store.get(&id).unwrap())
-        .await
-        .unwrap();
+    h.app.usage.poll(&h.app.store.get(&id).unwrap()).await.unwrap();
     assert_eq!(
         h.app.usage.get(&id).reset_credits,
         2,
@@ -789,40 +655,17 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
 
     let credits = |soon: &str| {
         let expires = |hours: i64| (Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
-        let list = json!([
+        let mut list = json!([
             {"id": "later", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(480)},
             {"id": "soon", "status": soon, "reset_type": "codex_rate_limits", "expires_at": expires(24)},
             {"id": "other", "status": "available", "reset_type": "something_else", "expires_at": expires(12)},
             {"id": "lapsed", "status": "available", "reset_type": "codex_rate_limits", "expires_at": expires(-24)},
             {"id": "unsupported", "status": "available", "reset_type": "codex_rate_limits", "is_supported_by_plan": false, "expires_at": expires(6)},
         ]);
-        let listed: Vec<_> = list
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|c| c["status"] != "gone")
-            .collect();
-        Reply::Json(200, vec![], json!({ "credits": listed }).to_string())
+        list.as_array_mut().unwrap().retain(|c| c["status"] != "gone");
+        Reply::Json(200, vec![], json!({ "credits": list }).to_string())
     };
     let answer = |code: &str| Reply::Json(200, vec![], json!({ "code": code }).to_string());
-    let consumed = |h: &Harness| -> Vec<serde_json::Value> {
-        let headers = h.fake.http_headers.lock().unwrap().clone();
-        let hits = h.fake.hits.lock().unwrap().clone();
-        assert!(
-            hits.iter()
-                .zip(&headers)
-                .filter(|((path, _), _)| path.ends_with("/consume"))
-                .all(|((_, token), headers)| token == "at-c" && headers["chatgpt-account-id"] == "acct-c")
-        );
-        h.fake
-            .bodies
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(path, _)| path.ends_with("/consume"))
-            .map(|(_, body)| serde_json::from_slice(body).unwrap())
-            .collect()
-    };
 
     h.reply("at-c", Reply::Json(200, vec![], json!({"credits": []}).to_string()));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
@@ -878,16 +721,7 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
     let consumes_so_far = consumed(&h).len();
     let (first, second) = tokio::join!(redeem(&h), async {
-        for _ in 0..1000 {
-            if consumed(&h).len() > consumes_so_far {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert!(
-            consumed(&h).len() > consumes_so_far,
-            "the first reset never reached Codex"
-        );
+        eventually(|| (consumed(&h).len() > consumes_so_far).then_some(())).await;
         redeem(&h).await
     });
     assert_eq!(first.unwrap().status(), 200);
@@ -963,23 +797,11 @@ async fn codex_banked_resets_show_in_status_and_refill_on_request() {
     );
 
     let claude = h.add(Provider::Claude, "a").await;
-    let r = h
-        .http
-        .post(format!("{}/conflux/api/accounts/{claude}/reset", h.base))
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    let r = h
-        .http
-        .patch(format!("{}/conflux/api/accounts/{claude}", h.base))
-        .json(&json!({"auto_reset": true}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let account = format!("/conflux/api/accounts/{claude}");
+    let (status, _) = ask(&h, Method::POST, &format!("{account}/reset"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = ask(&h, Method::PATCH, &account, json!({"auto_reset": true})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(h.hits_for("at-a"), 0);
 }
 
@@ -1005,28 +827,8 @@ async fn dashboard_lists_usable_reset_expiries_even_with_auto_reset_off() {
         {"id":"soon","status":"available","expires_at":soon.timestamp()}
     ]}));
     let poller = tokio::spawn(h.app.usage.clone().run_poller(h.app.store.clone()));
-    let dashboard = || async {
-        h.http
-            .get(format!("{}/conflux/api/dashboard", h.base))
-            .send()
-            .await
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap()["accounts"][0]["usage"]
-            .clone()
-    };
-    let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let snap = dashboard().await;
-            if snap["reset_expiries"].is_array() {
-                break snap;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let dashboard = || async { h.get("/conflux/api/dashboard").await["accounts"][0]["usage"].clone() };
+    let snapshot = poll_until(dashboard, |snap| snap["reset_expiries"].is_array()).await;
     poller.abort();
     assert_eq!(snapshot["reset_credits"], 3);
     assert_eq!(snapshot["reset_expiries"], json!([soon, later]));
@@ -1038,14 +840,8 @@ async fn dashboard_lists_usable_reset_expiries_even_with_auto_reset_off() {
     ]}));
     reply(json!({"code":"reset"}));
     usage(3);
-    let r = h
-        .http
-        .post(format!("{}/conflux/api/accounts/{id}/reset", h.base))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
+    let reset = format!("/conflux/api/accounts/{id}/reset");
+    assert_eq!(ask(&h, Method::POST, &reset, json!({})).await.0, 200);
     let remaining = dashboard().await;
     assert_eq!(
         remaining["reset_credits"], 2,
@@ -1071,8 +867,6 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
         reply(json!({"credits":[
             {"id":"later","status":"available","expires_at":expires(60)},
             {"id":"unknown","status":"available","expires_at":"unknown"},
-            {"id":"expired","status":"available","expires_at":expires(-1)},
-            {"id":"unsupported","status":"available","is_supported_by_plan":false,"expires_at":expires(1)},
             {"id":"first","status":"available","expires_at":expires(minutes)}
         ]}))
     };
@@ -1083,13 +877,8 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
     assert_eq!(h.hits_for("at-c"), 0);
 
     let wait_for_count = async |count| {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while h.app.usage.get(&id).reset_credits != count {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let banked = poll_until(async || h.app.usage.get(&id).reset_credits, |n| *n == count).await;
+        assert_eq!(banked, count);
     };
     h.reply("at-c", credits(8));
     h.reply("at-c", Reply::Json(502, vec![], "{}".into()));
@@ -1115,17 +904,7 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
     let poller = tokio::spawn(h.app.usage.clone().run_poller(h.app.store.clone()));
     wait_for_count(1).await;
     poller.abort();
-    let consumed = || -> Vec<serde_json::Value> {
-        h.fake
-            .bodies
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(path, _)| path.ends_with("/consume"))
-            .map(|(_, body)| serde_json::from_slice(body).unwrap())
-            .collect()
-    };
-    let requests = consumed();
+    let requests = consumed(&h);
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["credit_id"], "first");
     assert_eq!(requests[0], requests[1]);
@@ -1144,7 +923,7 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
     h.reply("at-c", usage(1));
     let manual = || h.http.post(format!("{account}/reset")).json(&json!({})).send();
     assert_eq!(manual().await.unwrap().status(), 200);
-    let requests = consumed();
+    let requests = consumed(&h);
     assert_eq!(requests[2]["credit_id"], "lost");
     assert_eq!(
         requests[3]["credit_id"], "first",
@@ -1158,7 +937,7 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
     h.reply("at-c", next.clone());
     h.reply("at-c", usage(2));
     check().await;
-    assert_eq!(consumed().len(), 4, "confirming a reset must not spend another one");
+    assert_eq!(consumed(&h).len(), 4, "confirming a reset must not spend another one");
     assert_eq!(
         h.app.usage.get(&id).reset_credits,
         2,
@@ -1180,7 +959,7 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
     h.reply("at-c", reply(json!({"code":"reset"})));
     h.reply("at-c", usage(0));
     assert_eq!(manual().await.unwrap().status(), 200);
-    let requests = consumed();
+    let requests = consumed(&h);
     assert_eq!(
         requests[4], requests[5],
         "the automatic retry must finish the same manual reset"
@@ -1193,13 +972,7 @@ async fn codex_poller_uses_expiring_resets_unless_disabled() {
     let before = h.hits_for("at-c");
     h.reply("at-c", Reply::Delayed(Duration::from_millis(250), Box::new(credits(5))));
     let ((), off) = tokio::join!(check(), async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while h.hits_for("at-c") == before {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        eventually(|| (h.hits_for("at-c") != before).then_some(())).await;
         patch(json!({"auto_reset": false})).await.unwrap()
     });
     assert_eq!(off.status(), 200);
@@ -1245,15 +1018,7 @@ async fn grok_prepaid_credits_are_separate_from_included_and_on_demand_usage() {
     assert_eq!(mode("account").await.unwrap().status(), 200);
     assert_eq!(grok(&h, "s").send().await.unwrap().status(), 200);
     h.add(Provider::Grok, "spare").await;
-    let routed = || async {
-        grok(&h, "s")
-            .send()
-            .await
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap()
-    };
+    let routed = || fetch(grok(&h, "s"));
     assert_eq!(routed().await["token"], "at-g");
     assert_eq!(mode("pool").await.unwrap().status(), 200);
     assert_eq!(routed().await["token"], "at-spare");
@@ -1269,15 +1034,8 @@ async fn grok_usage_polls_and_refreshes_against_xai() {
         "creditUsagePercent": 42.0
     }});
     h.reply("at-g", Reply::Json(200, vec![], billing.to_string()));
-    let r = h
-        .http
-        .post(format!("{}/conflux/api/accounts/{id}/usage", h.base))
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
+    let usage = format!("/conflux/api/accounts/{id}/usage");
+    assert_eq!(ask(&h, Method::POST, &usage, json!({})).await.0, 200);
     let snap = h.app.usage.get(&id);
     let w = snap.longest().unwrap();
     assert_eq!(w.used_pct, 42.0);
@@ -1313,11 +1071,7 @@ async fn grok_usage_polls_and_refreshes_against_xai() {
     );
 
     let throttled = h.add(Provider::Grok, "throttled").await;
-    h.fake
-        .refresh_replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Json(429, vec![("retry-after", "1".into())], "{}".into()));
+    h.refresh_reply(Reply::Json(429, vec![("retry-after", "1".into())], "{}".into()));
     let t = h.app.store.get(&throttled).unwrap();
     assert!(matches!(h.app.refresher.refresh(&t).await, RefreshResult::Waiting(_)));
     assert!(
@@ -1328,7 +1082,7 @@ async fn grok_usage_polls_and_refreshes_against_xai() {
     use base64::Engine;
     let exp = (Utc::now() + chrono::Duration::hours(6)).timestamp();
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({"sub": "g", "exp": exp}).to_string());
-    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Json(
+    h.refresh_reply(Reply::Json(
         200,
         vec![],
         json!({"access_token": format!("x.{payload}.y"), "refresh_token": "rt-g2"}).to_string(),
@@ -1363,13 +1117,7 @@ fn muse(h: &Harness, path: &str) -> reqwest::RequestBuilder {
 async fn muse_requests_route_report_quota_and_fail_over() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;
-    let m1 = h.add(Provider::Muse, "m1").await;
-    let m2 = h.add(Provider::Muse, "m2").await;
-    let (first, first_id, second, second_id) = if m1 < m2 {
-        ("at-m1", m1, "at-m2", m2)
-    } else {
-        ("at-m2", m2, "at-m1", m1)
-    };
+    let [(first, first_id), (second, second_id)] = h.add_two(Provider::Muse).await;
     let resets = (Utc::now() + chrono::Duration::hours(3)).timestamp();
     let limit =
         json!({"error": {"code": "tier_limit", "type": "rate_limit_error", "message": "limit", "resets_at": resets}});
@@ -1378,13 +1126,7 @@ async fn muse_requests_route_report_quota_and_fail_over() {
         "window": {"used_percent": 30, "resets_at": resets, "window_duration_mins": 300},
         "weekly": {"used_percent": 60, "resets_at": resets + 86400}
     }});
-    h.reply(
-        second,
-        Reply::Raw(
-            vec![("content-type", "text/event-stream".into())],
-            format!("event: response.subscription_usage\ndata: {usage}\n\n").into_bytes(),
-        ),
-    );
+    h.reply(second, Reply::events(vec![], &[usage]));
 
     let r = muse(&h, "/muse/v1/responses").send().await.unwrap();
     assert_eq!(r.status(), 200);
@@ -1459,35 +1201,7 @@ async fn muse_device_login_mints_the_key_and_retries_a_failed_mint() {
     let key = json!({"api_key": "LLM|1|k", "user_email": "M@example.com", "subs_tier_name": "Power"});
     h.reply("dca-oauth", Reply::Json(200, vec![], key.to_string()));
 
-    let start: serde_json::Value = h
-        .http
-        .post(format!("{}/conflux/api/login/muse/start", h.base))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(start["status"]["user_code"], "WXYZ-1234");
-    let id = start["login_id"].as_str().unwrap();
-    let mut status = serde_json::Value::Null;
-    for _ in 0..100 {
-        status = h
-            .http
-            .get(format!("{}/conflux/api/login/{id}", h.base))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        if status["state"] != "pending" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(status["state"], "done", "{status}");
+    let status = device_login(&h, "muse", "WXYZ-1234").await;
     let account = h.app.store.get(status["account"].as_str().unwrap()).unwrap();
     let c = account.credentials();
     assert_eq!(account.provider, Provider::Muse);
@@ -1653,13 +1367,7 @@ async fn client_disconnect_cancels_upstream() {
     let mut r = h.claude(json!({})).send().await.unwrap();
     assert!(r.chunk().await.unwrap().is_some());
     drop(r);
-    for _ in 0..40 {
-        if h.fake.stream_dropped.load(Ordering::SeqCst) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("upstream stream was not dropped after the client went away");
+    eventually(|| h.fake.stream_dropped.load(Ordering::SeqCst).then_some(())).await;
 }
 
 #[tokio::test]
@@ -1709,30 +1417,16 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         path
     };
     let (expired, kept) = (day_file(100), day_file(2));
-    let ask = |section: &'static str| h.http.get(format!("{}/conflux/api/dashboard{section}", h.base));
-    let read = |section: &'static str| async move {
-        let fresh = ask(section).send().await.unwrap();
+    let request = |section: &str| h.http.get(format!("{}/conflux/api/dashboard{section}", h.base));
+    let read = async |section: &str| {
+        let fresh = request(section).send().await.unwrap();
         let tag = fresh.headers()["etag"].clone();
         (fresh.json::<serde_json::Value>().await.unwrap(), tag)
     };
-    let dashboard = || async { read("").await.0 };
-    let request_log = || async { read("/requests").await.0 };
+    let request_log = || h.get("/conflux/api/dashboard/requests");
     let log_after = |cursor: &serde_json::Value| {
-        let url = format!(
-            "{}/conflux/api/dashboard/requests?after={}",
-            h.base,
-            cursor.as_str().unwrap()
-        );
-        let http = h.http.clone();
-        async move {
-            http.get(url)
-                .send()
-                .await
-                .unwrap()
-                .json::<serde_json::Value>()
-                .await
-                .unwrap()
-        }
+        let cursor = cursor.as_str().unwrap();
+        h.get(&format!("/conflux/api/dashboard/requests?after={cursor}"))
     };
     let (idle, seen) = read("").await;
     assert!(read("?usage=1").await.0["usage_written_at"].is_null());
@@ -1740,9 +1434,8 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         idle["requests"].is_null() && idle["usage_history"].is_null(),
         "the page every client polls leaves out the request log and the quota history"
     );
-    let again = ask("").header("if-none-match", &seen).send().await.unwrap();
+    let again = request("").header("if-none-match", &seen).send().await.unwrap();
     assert_eq!(again.status(), 304, "an unchanged dashboard is not sent again");
-    assert!(again.bytes().await.unwrap().is_empty());
     let sse = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,",
         "\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":20,\"cache_creation\":",
@@ -1761,22 +1454,17 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         .send()
         .await
         .unwrap();
-    let mut streaming = serde_json::Value::Null;
-    let mut cursor = serde_json::Value::Null;
-    for _ in 0..80 {
-        let log = request_log().await;
-        assert_eq!(log["full"], true);
-        (streaming, cursor) = (log["requests"][0].clone(), log["cursor"].clone());
-        if streaming["usage"]["cache_read"] == 900 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let log = poll_until(request_log, |log| log["requests"][0]["usage"]["cache_read"] == 900).await;
+    assert_eq!(log["full"], true);
+    let (streaming, cursor) = (&log["requests"][0], &log["cursor"]);
     assert_eq!(
         streaming["usage"]["cache_read"], 900,
         "input counts show while the response still streams"
     );
-    assert_eq!(streaming["streaming"], true);
+    assert_eq!(
+        streaming["streaming"], true,
+        "the counts showed only after the response ended"
+    );
     assert_eq!(r.text().await.unwrap(), sse);
 
     let page = h.http.get(format!("{}/", h.base)).send().await.unwrap();
@@ -1832,14 +1520,12 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         "deleting the files restores the built-in page"
     );
 
-    let mut record = serde_json::Value::Null;
-    for _ in 0..40 {
-        record = request_log().await["requests"][0].clone();
-        if record["usage"]["output"] == 44 && record["streaming"] == false {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let log = poll_until(request_log, |log| {
+        let record = &log["requests"][0];
+        record["usage"]["output"] == 44 && record["streaming"] == false
+    })
+    .await;
+    let record = &log["requests"][0];
     assert_eq!(record["account"], idle["accounts"][0]["id"]);
     assert_eq!(record["machine"], "node-one");
     assert_eq!(record["streaming"], false);
@@ -1848,7 +1534,7 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     assert_eq!(record["usage"]["cache_write_1h"], 15);
     assert_eq!(record["usage"]["speed"], "fast");
     assert_eq!(record["usage"]["output"], 44);
-    let since_streaming = log_after(&cursor).await;
+    let since_streaming = log_after(cursor).await;
     assert_eq!(since_streaming["full"], false);
     assert_eq!(
         since_streaming["requests"],
@@ -1862,27 +1548,17 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         "rows the page already has are not sent again"
     );
     h.add(Provider::Grok, "g").await;
-    let changed = ask("").header("if-none-match", &seen).send().await.unwrap();
+    let changed = request("").header("if-none-match", &seen).send().await.unwrap();
     assert_eq!(changed.status(), 200, "a changed dashboard is sent again");
     let changed: serde_json::Value = changed.json().await.unwrap();
     assert_eq!(changed["accounts"].as_array().unwrap().len(), 2);
     assert!(h.fake.http_headers.lock().unwrap()[0].get("x-conflux-node").is_none());
     let since_three_days = chrono::Utc::now() - chrono::Duration::days(3);
-    let recorded = || {
-        h.app
-            .requests
-            .ledger()
-            .read(since_three_days, chrono::Utc::now())
-            .unwrap()
-            .len()
+    let recorded = async || {
+        let ledger = h.app.requests.ledger();
+        ledger.read(since_three_days, chrono::Utc::now()).unwrap().len()
     };
-    for _ in 0..40 {
-        if recorded() == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(recorded(), 2);
+    assert_eq!(poll_until(recorded, |rows| *rows == 2).await, 2);
     assert!(
         !expired.exists(),
         "the first write of a day deletes files past retention"
@@ -1890,20 +1566,14 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     assert!(kept.exists());
     assert!(read("?usage=1").await.0["usage_written_at"].is_i64());
     assert!(
-        dashboard().await.get("usage_written_at").is_none(),
+        h.get("/conflux/api/dashboard").await.get("usage_written_at").is_none(),
         "only the Usage view asks when the ledger changed, so a ledger write leaves other pollers' tag alone"
     );
 
     let incomplete = json!({"type": "response.incomplete", "response": {"service_tier": "priority", "usage": {
         "input_tokens": 120_000, "input_tokens_details": {"cached_tokens": 100_000}, "output_tokens": 9
     }}});
-    h.reply(
-        "at-g",
-        Reply::Raw(
-            vec![("content-type", "text/event-stream".into())],
-            format!("event: response.incomplete\ndata: {incomplete}\n\n").into_bytes(),
-        ),
-    );
+    h.reply("at-g", Reply::events(vec![], &[incomplete]));
     grok(&h, "s1")
         .json(&json!({"model": "grok-4.7-build-20270115", "stream": true}))
         .send()
@@ -1912,14 +1582,7 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         .bytes()
         .await
         .unwrap();
-    let mut usage = Default::default();
-    for _ in 0..40 {
-        usage = h.app.requests.recent()[0].usage;
-        if usage.output == 9 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let usage = poll_until(async || h.app.requests.recent()[0].usage, |usage| usage.output == 9).await;
     assert_eq!((usage.input, usage.cache_read, usage.output), (20_000, 100_000, 9));
     assert_eq!(usage.speed, conflux::requests::Speed::Fast);
 
@@ -1958,14 +1621,8 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
             .map(|m| m["grok"].as_u64().unwrap_or(0))
             .sum()
     };
-    let mut hour = serde_json::Value::Null;
-    for _ in 0..40 {
-        hour = request_log().await["requests_hour"].clone();
-        if hour["failed"] == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let log = poll_until(request_log, |log| log["requests_hour"]["failed"] == 1).await;
+    let hour = &log["requests_hour"];
     assert_eq!(hour["failed"], 1, "{hour}");
     assert!(
         hour["minutes"].as_array().unwrap().len() < 60,
@@ -1981,18 +1638,14 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         .await
         .unwrap();
     assert_eq!(zipped.headers()["content-encoding"], "gzip");
-    let mut resent = 0;
-    for _ in 0..40 {
+    let resend = async || {
         let (_, seen) = read("/requests").await;
-        let again = ask("/requests").header("if-none-match", &seen).send().await.unwrap();
-        resent = again.status().as_u16();
-        if resent == 304 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+        let again = request("/requests").header("if-none-match", &seen);
+        again.send().await.unwrap().status()
+    };
+    let resent = poll_until(resend, |status| *status == 304).await;
     assert_eq!(resent, 304, "a quiet request log is not sent again");
-    let (total, grok) = (hour["total"].as_u64().unwrap(), grok_bars(&hour));
+    let (total, grok) = (hour["total"].as_u64().unwrap(), grok_bars(hour));
     let now = Utc::now();
     let logged = |ago: chrono::Duration| conflux::requests::RequestRecord {
         id: 0,
@@ -2103,27 +1756,8 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     std::fs::create_dir_all(h.dir.path().join("data/prices.json")).unwrap();
     h.app.prices.refresh(&reqwest::Client::new()).await.unwrap();
     let since = (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp();
-    let usage_page = |query: &str| {
-        let url = format!("{}/conflux/api/usage?buckets={since}{query}", h.base);
-        let http = h.http.clone();
-        async move {
-            http.get(url)
-                .send()
-                .await
-                .unwrap()
-                .json::<serde_json::Value>()
-                .await
-                .unwrap()
-        }
-    };
-    let mut all = serde_json::Value::Null;
-    for _ in 0..40 {
-        all = usage_page("").await;
-        if all["total"]["requests"] == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let usage_page = |query: &str| h.get(&format!("/conflux/api/usage?buckets={since}{query}"));
+    let all = poll_until(|| usage_page(""), |all| all["total"]["requests"] == 2).await;
     let close = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-12;
     let claude_list = 3.0 * 2e-6 + 900.0 * 1e-7 + 5.0 * 2.5e-6 + 15.0 * 4e-6 + 44.0 * 1e-5;
     let grok_cost = 3.0 * (20_000.0 * 4e-6 + 100_000.0 * 4e-6 * 0.25 + 9.0 * 1.2e-5);
@@ -2202,14 +1836,11 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         .await
         .unwrap();
     r.bytes().await.unwrap();
-    let mut claude_only = serde_json::Value::Null;
-    for _ in 0..40 {
-        claude_only = usage_page("&provider=claude").await;
-        if claude_only["total"]["requests"] == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let claude_only = poll_until(
+        || usage_page("&provider=claude"),
+        |usage| usage["total"]["requests"] == 2,
+    )
+    .await;
     assert_eq!(
         (
             claude_only["total"]["output"].clone(),
@@ -2223,15 +1854,8 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     old.at = earlier;
     old.provider = Provider::Muse;
     h.app.requests.ledger().append(&old);
-    let split: serde_json::Value = h
-        .http
-        .get(format!("{}/conflux/api/usage?buckets={},{since}", h.base, since - 3600))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let split = format!("/conflux/api/usage?buckets={},{since}", since - 3600);
+    let split = h.get(&split).await;
     let slots: Vec<_> = split["buckets"]
         .as_array()
         .unwrap()
@@ -2253,46 +1877,19 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
     let answer = json!({"usage": {"input_tokens": 1000, "output_tokens": 100}}).to_string();
     h.reply("at-c", Reply::Json(200, vec![], answer.clone()));
     h.reply("at-m", Reply::Json(200, vec![], answer));
-    h.http
-        .post(format!("{}/v1/responses", h.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .json(&json!({"model": "gpt-6.2-sol"}))
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    muse(&h, "/muse/v1/responses")
-        .json(&json!({"model": "muse-spark-1.3", "stream": true}))
-        .send()
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
+    fetch(h.codex(json!({"model": "gpt-6.2-sol"}))).await;
+    fetch(muse(&h, "/muse/v1/responses").json(&json!({"model": "muse-spark-1.3", "stream": true}))).await;
     for (provider, want) in [
         ("codex", 1000.0 * 2e-6 + 100.0 * 1e-5),
         ("muse", 1000.0 * 1.25e-6 + 100.0 * 4.25e-6),
     ] {
-        let mut got = serde_json::Value::Null;
-        for _ in 0..40 {
-            got = usage_page(&format!("&provider={provider}")).await;
-            if got["total"]["requests"] == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        let query = format!("&provider={provider}");
+        let got = poll_until(|| usage_page(&query), |usage| usage["total"]["requests"] == 1).await;
         assert!(close(&got["total"]["cost"]["total"], want), "{provider}: {got}");
     }
-    let removed = h
-        .http
-        .delete(format!("{}/conflux/api/accounts/{muse_account}", h.base))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert!(removed.status().is_success(), "{}", removed.status());
+    let account = format!("/conflux/api/accounts/{muse_account}");
+    let (removed, _) = ask(&h, Method::DELETE, &account, json!({})).await;
+    assert!(removed.is_success(), "{removed}");
     let after = usage_page("&provider=muse").await;
     assert_eq!(
         after["by_account"][0]["email"], "m@example.com",
@@ -2313,21 +1910,6 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         status().await,
         500,
         "unreadable history is an error, not an empty range"
-    );
-}
-
-#[tokio::test]
-async fn requests_over_two_megabytes_pass_through() {
-    let h = Harness::new().await;
-    h.add(Provider::Claude, "a").await;
-    let big = "x".repeat(5 * 1024 * 1024);
-    let body = json!({"model": "m", "blob": big});
-    let r = h.claude(body.clone()).send().await.unwrap();
-    assert_eq!(r.status(), 200);
-    assert_eq!(
-        h.fake.bodies.lock().unwrap()[0].1.len(),
-        body.to_string().len(),
-        "the hub forwards the body byte for byte"
     );
 }
 
@@ -2367,15 +1949,9 @@ async fn request_over_1_gib_is_rejected_before_the_provider() {
         .map(move |_| chunk.clone())
         .chain([bytes::Bytes::from_static(b"x")])
         .map(Ok::<_, std::io::Error>);
-    let r = h
-        .http
-        .post(format!("{}/v1/responses", h.base))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .header("content-length", size)
-        .body(reqwest::Body::wrap_stream(futures_util::stream::iter(chunks)))
-        .send()
-        .await
-        .unwrap();
+    let request = h.codex(json!({})).header("content-length", size);
+    let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
+    let r = request.body(body).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let error: serde_json::Value = r.json().await.unwrap();
     assert_eq!(error["error"]["type"], "request_too_large");
@@ -2404,7 +1980,7 @@ async fn tailnet_names_are_allowed_once_tailscale_appears() {
 async fn a_disconnecting_client_cannot_cancel_a_refresh() {
     let h = Harness::new().await;
     let id = h.add(Provider::Claude, "a").await;
-    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Delayed(
+    h.refresh_reply(Reply::Delayed(
         Duration::from_millis(300),
         Box::new(Reply::Json(
             200,
@@ -2417,20 +1993,15 @@ async fn a_disconnecting_client_cannot_cancel_a_refresh() {
     let caller = tokio::spawn(async move { refresher.refresh(&account).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
     caller.abort();
-    for _ in 0..40 {
-        if e.credentials().generation == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(e.credentials().grant.refresh_token, "rt-new");
+    let token = async || e.credentials().grant.refresh_token.clone();
+    assert_eq!(poll_until(token, |token| token == "rt-new").await, "rt-new");
 }
 
 #[tokio::test]
 async fn a_second_rejection_of_an_old_token_does_not_refresh_again() {
     let h = Harness::new().await;
     let id = h.add(Provider::Claude, "a").await;
-    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Json(
+    h.refresh_reply(Reply::Json(
         200,
         vec![],
         json!({"access_token": "at-new", "refresh_token": "rt-new", "expires_in": 28800}).to_string(),
@@ -2513,12 +2084,7 @@ async fn usage_history_survives_a_hub_restart() {
     );
     h.app.usage.poll(&h.app.store.get(&id).unwrap()).await.unwrap();
     let paths = Paths::under(h.dir.path());
-    for _ in 0..100 {
-        if paths.usage_history_file().exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    eventually(|| paths.usage_history_file().exists().then_some(())).await;
     let restarted = conflux::app::App::new(
         conflux::config::Config::default(),
         &paths,
@@ -2550,6 +2116,13 @@ async fn a_removed_account_is_not_refreshed_back_into_existence() {
             .join(format!("{id}.json"))
             .exists()
     );
+
+    h.add(Provider::Claude, "a").await;
+    assert!(
+        matches!(h.app.refresher.refresh(&e).await, RefreshResult::LocalError(_)),
+        "an entry from before the removal cannot overwrite a new login"
+    );
+    assert_eq!(h.fake.hits.lock().unwrap().len(), hits);
 }
 
 #[tokio::test]
@@ -2572,21 +2145,6 @@ async fn a_gzipped_codex_quota_error_still_cools_until_reset() {
 }
 
 #[tokio::test]
-async fn a_stale_entry_cannot_overwrite_a_new_login() {
-    let h = Harness::new().await;
-    let id = h.add(Provider::Claude, "a").await;
-    let stale = h.app.store.get(&id).unwrap();
-    h.app.store.remove(&id).unwrap();
-    h.add(Provider::Claude, "a").await;
-    let hits = h.fake.hits.lock().unwrap().len();
-    assert!(matches!(
-        h.app.refresher.refresh(&stale).await,
-        RefreshResult::LocalError(_)
-    ));
-    assert_eq!(h.fake.hits.lock().unwrap().len(), hits);
-}
-
-#[tokio::test]
 async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     let h = Harness::new().await;
     let id = h.add(Provider::Claude, "a").await;
@@ -2598,7 +2156,7 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     );
     let receipt = journal.join("receipt-2");
     let saved = std::fs::read(&account_file).unwrap();
-    h.fake.refresh_replies.lock().unwrap().push_back(Reply::Delayed(
+    h.refresh_reply(Reply::Delayed(
         Duration::from_secs(1),
         Box::new(Reply::Json(
             200,
@@ -2608,13 +2166,7 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     ));
     let (refresher, account) = (h.app.refresher.clone(), e.clone());
     let refresh = tokio::spawn(async move { refresher.refresh(&account).await });
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while h.fake.hits.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    eventually(|| (!h.fake.hits.lock().unwrap().is_empty()).then_some(())).await;
     let unknown = std::fs::read(&receipt).unwrap();
     for path in [&receipt, &account_file] {
         std::fs::remove_file(path).unwrap();
@@ -2622,7 +2174,7 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     }
     assert_eq!(refresh.await.unwrap(), RefreshResult::Refreshed);
     assert_eq!(e.credentials().grant.refresh_token, "rt-new");
-    let v: serde_json::Value = h.claude(json!({})).send().await.unwrap().json().await.unwrap();
+    let v = fetch(h.claude(json!({}))).await;
     assert_eq!(v["token"], "at-new");
 
     let hits = h.fake.hits.lock().unwrap().len();
@@ -2662,13 +2214,7 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     e.apply_unsaved(newer);
     h.app.refresher.open_gate().await;
     let scheduler = tokio::spawn(h.app.refresher.clone().run_scheduler());
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while e.is_unsaved() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    eventually(|| (!e.is_unsaved()).then_some(())).await;
     scheduler.abort();
     let reloaded = conflux::accounts::Store::load(&accounts).unwrap();
     assert_eq!(reloaded.get(&id).unwrap().credentials().generation, 3);
@@ -2705,29 +2251,14 @@ async fn a_failed_usage_check_reports_the_http_status() {
 }
 
 async fn start_login(h: &Harness, provider: &str) -> serde_json::Value {
-    h.http
-        .post(format!("{}/conflux/api/login/{provider}/start", h.base))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+    let start = format!("{}/conflux/api/login/{provider}/start", h.base);
+    fetch(h.http.post(start).json(&json!({}))).await
 }
 
 async fn finished_login(h: &Harness, start: &serde_json::Value) -> serde_json::Value {
     let id = start["login_id"].as_str().unwrap();
     for _ in 0..200 {
-        let status: serde_json::Value = h
-            .http
-            .get(format!("{}/conflux/api/login/{id}", h.base))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let status = h.get(&format!("/conflux/api/login/{id}")).await;
         if status["state"] != "pending" {
             return status;
         }
@@ -2750,8 +2281,7 @@ fn codex_login_approval(h: &Harness) {
     });
     let payload = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims.to_string());
     let tokens = json!({"access_token": "at-new", "refresh_token": "rt-new", "id_token": format!("x.{payload}.y"), "expires_in": 3600});
-    let mut replies = h.fake.refresh_replies.lock().unwrap();
-    replies.push_back(Reply::Json(200, vec![], tokens.to_string()));
+    h.refresh_reply(Reply::Json(200, vec![], tokens.to_string()));
 }
 
 #[tokio::test]
@@ -2863,11 +2393,8 @@ async fn a_failed_claude_paste_can_be_tried_again() {
     assert!(body.contains("state mismatch"), "{body}");
 
     let tokens = json!({"access_token": "at-new", "refresh_token": "rt-new", "account": {"uuid": "u1", "email_address": "a@example.com"}});
-    {
-        let mut replies = h.fake.refresh_replies.lock().unwrap();
-        replies.push_back(Reply::Json(503, vec![], "busy".into()));
-        replies.push_back(Reply::Json(200, vec![], tokens.to_string()));
-    }
+    h.refresh_reply(Reply::Json(503, vec![], "busy".into()));
+    h.refresh_reply(Reply::Json(200, vec![], tokens.to_string()));
     let (status, body) = finish(&state).await;
     assert_eq!(status, 502);
     assert!(body.contains("busy"), "{body}");

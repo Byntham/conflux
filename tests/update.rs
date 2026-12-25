@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use common::{Harness, Reply};
+use common::{Harness, Reply, codex, fetch};
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
 use futures_util::{SinkExt, StreamExt};
@@ -102,16 +102,7 @@ async fn pid_at(url: &str) -> Option<u32> {
 }
 
 fn claude(http: &reqwest::Client, base: &str) -> reqwest::RequestBuilder {
-    http.post(format!("{base}/v1/messages"))
-        .header("user-agent", "claude-cli/2.1.280 (external, cli)")
-        .header("x-app", "cli")
-        .json(&json!({"model": "claude-sonnet-5-5"}))
-}
-
-fn codex(http: &reqwest::Client, base: &str, body: Value) -> reqwest::RequestBuilder {
-    http.post(format!("{base}/v1/responses"))
-        .header("user-agent", "codex_cli_rs/0.200.0")
-        .json(&body)
+    common::claude(http, base, json!({"model": "claude-sonnet-5-5"}))
 }
 
 fn message_hits(h: &Harness, token: &str) -> usize {
@@ -250,15 +241,7 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
     .await;
 
     let old_log: Value = reqwest::get(&request_log).await.unwrap().json().await.unwrap();
-    let asked: Value = http
-        .post(format!("{base}/conflux/api/update"))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let asked = fetch(http.post(format!("{base}/conflux/api/update")).json(&json!({}))).await;
     assert_eq!(asked["started"].as_array().unwrap().len(), 1, "{asked}");
     let new_pid = eventually("the new hub to take over", async || {
         pid_at(&status).await.filter(|pid| *pid != old_pid)
@@ -280,12 +263,8 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
         old_log["cursor"].as_str().unwrap().to_string(),
         format!("{old_epoch}.0"),
     ] {
-        let resumed: Value = reqwest::get(format!("{request_log}?after={cursor}"))
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let new_connection = reqwest::Client::new();
+        let resumed = fetch(new_connection.get(format!("{request_log}?after={cursor}"))).await;
         assert_eq!(
             resumed["full"], true,
             "a page that read the old hub's log gets the new hub's whole log, because the new hub counts changes from zero: {cursor}"
@@ -335,12 +314,7 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
         (&json!(1), &json!(77)),
         "a request that spans the update is counted once: {codex_usage}"
     );
-    let d: Value = reqwest::get(format!("{dashboard}/history"))
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let d = fetch(reqwest::Client::new().get(format!("{dashboard}/history"))).await;
     assert_eq!(
         d["usage_history"][preferred_id][0]["used"]["seven_day"], 40.0,
         "the new hub keeps the usage history the old hub recorded: {}",
@@ -357,15 +331,7 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
     let same_build_backups_collide = cfg!(windows);
     let mut newest = new_pid;
     if !same_build_backups_collide {
-        let asked: Value = http
-            .post(format!("{base}/conflux/api/update"))
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let asked = fetch(http.post(format!("{base}/conflux/api/update")).json(&json!({}))).await;
         assert_eq!(asked["started"].as_array().unwrap().len(), 1, "{asked}");
         newest = eventually("a second update to take over", async || {
             pid_at(&status).await.filter(|pid| *pid != new_pid)
@@ -461,15 +427,7 @@ async fn a_node_updates_on_the_hubs_command_and_its_supervisor_keeps_watch() {
     let dashboard = format!("{base}/conflux/api/dashboard");
     let before: Value = http.get(&dashboard).send().await.unwrap().json().await.unwrap();
     assert_eq!(before["latest_version"], Value::Null, "{before}");
-    let checked: Value = http
-        .post(format!("{base}/conflux/api/update/check"))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let checked = fetch(http.post(format!("{base}/conflux/api/update/check")).json(&json!({}))).await;
     assert_eq!(checked["latest_version"], "999.0.0", "{checked}");
     let after: Value = http.get(&dashboard).send().await.unwrap().json().await.unwrap();
     let listed = after["machines"].as_array().unwrap();
@@ -478,15 +436,8 @@ async fn a_node_updates_on_the_hubs_command_and_its_supervisor_keeps_watch() {
         "{after}"
     );
 
-    let asked: Value = http
-        .post(format!("{base}/conflux/api/update"))
-        .json(&json!({"machines": [name]}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let update = http.post(format!("{base}/conflux/api/update"));
+    let asked = fetch(update.json(&json!({"machines": [name]}))).await;
     assert_eq!(asked["started"], json!([name]), "{asked}");
     let second_pid = eventually("the new node to take over", async || {
         pid_at(&status).await.filter(|pid| *pid != first_pid)
@@ -552,15 +503,8 @@ async fn a_waiting_machine_updates_itself_and_keeps_waiting() {
     })
     .await;
 
-    let asked: Value = reqwest::Client::new()
-        .post(format!("{base}/conflux/api/update"))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let update = reqwest::Client::new().post(format!("{base}/conflux/api/update"));
+    let asked = fetch(update.json(&json!({}))).await;
     assert_eq!(asked["started"].as_array().map(Vec::len), Some(1), "{asked}");
     let second_pid = eventually("the new conflux to take over", async || {
         pid_at(&status).await.filter(|pid| *pid != first_pid)

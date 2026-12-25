@@ -1,13 +1,13 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
 use axum::routing::get;
-use common::Harness;
+use common::{Harness, Socket, Tailnet, codex_socket, eventually, login};
 use conflux::accounts::{Provider, Receipt, RefreshState};
 use conflux::app::App;
 use conflux::config::{Config, Endpoints, Paths, Role};
@@ -16,19 +16,15 @@ use conflux::hubstate::{HubState, HubStateStore};
 use conflux::node::Node;
 use conflux::refresh::RefreshResult;
 use conflux::setup::ClientPaths;
-use conflux::tailnet::Tailscale;
 use conflux::update;
 use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const ID: &str = "22222222-2222-4222-8222-222222222222";
 const NEW_HUB: &str = "[::1]";
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn whois(user: u64) -> Value {
     json!({
@@ -39,7 +35,7 @@ fn whois(user: u64) -> Value {
 
 struct Hub {
     h: Harness,
-    caller: Arc<Mutex<Value>>,
+    tailnet: Tailnet,
 }
 
 impl std::ops::Deref for Hub {
@@ -49,24 +45,30 @@ impl std::ops::Deref for Hub {
     }
 }
 
-fn tailscale(caller: Arc<Mutex<Value>>) -> Tailscale {
-    common::fake_tailscale(Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } }))), caller)
-}
-
-fn hub_run_by(user: u64) -> Tailscale {
-    tailscale(Arc::new(Mutex::new(whois(user))))
-}
-
-async fn hub_on(listener: tokio::net::TcpListener) -> Hub {
-    let caller = Arc::new(Mutex::new(whois(1)));
-    Hub {
-        h: Harness::on_tailnet(listener, tailscale(caller.clone()), "false").await,
-        caller,
+impl Hub {
+    fn calls_from(&self, user: u64) {
+        self.tailnet.calls_from(&self.h, whois(user));
     }
 }
 
 async fn hub() -> Hub {
-    hub_on(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()).await
+    let tailnet = Tailnet::with_caller(whois(1));
+    Hub {
+        h: common::hub_on(&tailnet).await,
+        tailnet,
+    }
+}
+
+fn node_one(hub_port: u16, dir: &tempfile::TempDir, hub_user: u64) -> Arc<Node> {
+    Node::named(
+        Some("node-one".into()),
+        "127.0.0.1".into(),
+        hub_port,
+        0,
+        Paths::under(dir.path()),
+        ClientPaths::under(dir.path()),
+        Tailnet::with_caller(whois(hub_user)).fake(),
+    )
 }
 
 async fn post(h: &Harness, path: &str, body: Value) -> reqwest::Response {
@@ -76,16 +78,6 @@ async fn post(h: &Harness, path: &str, body: Value) -> reqwest::Response {
         .send()
         .await
         .unwrap()
-}
-
-async fn eventually<T>(mut check: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..200 {
-        if let Some(found) = check() {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the expected state never arrived");
 }
 
 async fn fake_node(h: &Harness, report: Value) -> Socket {
@@ -153,19 +145,6 @@ fn paths(h: &Harness) -> Paths {
     Paths::under(h.dir.path())
 }
 
-fn login(name: &str) -> conflux::oauth::LoginTokens {
-    conflux::oauth::LoginTokens {
-        provider: Provider::Claude,
-        identity: name.into(),
-        email: None,
-        plan: None,
-        chatgpt_account_id: None,
-        access_token: "a".into(),
-        refresh_token: "r".into(),
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-    }
-}
-
 async fn serve_new_hub(port: u16) -> Arc<AtomicUsize> {
     let probes = Arc::new(AtomicUsize::new(0));
     let probed = probes.clone();
@@ -209,7 +188,8 @@ async fn a_move_sends_the_accounts_to_the_target_and_stops_service() {
     assert_eq!(h.hits_for("at-a"), 0);
 
     assert_eq!(h.app.refresher.refresh(&e).await, RefreshResult::GateClosed);
-    assert!(h.app.refresher.install_login(login("b")).await.is_err());
+    let refused = h.app.refresher.install_login(login(Provider::Claude, "b")).await;
+    assert!(refused.is_err());
 }
 
 #[tokio::test]
@@ -224,11 +204,9 @@ async fn the_hub_refuses_a_target_that_cannot_take_over_without_touching_state()
 
     assert_eq!(start_move(&h, "nowhere", false).await.status(), StatusCode::NOT_FOUND);
 
-    *h.caller.lock().unwrap() = whois(2);
-    h.app.forget_identities();
+    h.calls_from(2);
     let _guest = fake_node(&h, json!({ "hostname": "theirs", "version": update::CURRENT })).await;
-    *h.caller.lock().unwrap() = whois(1);
-    h.app.forget_identities();
+    h.calls_from(1);
     let message = refused(start_move(&h, "theirs", true).await, StatusCode::FORBIDDEN).await;
     assert!(message.contains("guest"), "{message}");
 
@@ -244,12 +222,7 @@ async fn the_hub_refuses_a_target_that_cannot_take_over_without_touching_state()
     let message = refused(start_move(&h, "laptop", false).await, StatusCode::CONFLICT).await;
     assert!(message.contains("battery"), "{message}");
 
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    let (mut codex, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut codex = codex_socket(h.port, &[]).await.unwrap();
     codex
         .send(Message::Text(
             json!({"type": "response.create", "model": "m"}).to_string().into(),
@@ -290,8 +263,7 @@ async fn the_hub_refuses_a_target_that_cannot_take_over_without_touching_state()
 async fn only_the_owner_can_start_a_move() {
     let h = hub().await;
     let _node = fake_node(&h, report()).await;
-    *h.caller.lock().unwrap() = whois(2);
-    h.app.forget_identities();
+    h.calls_from(2);
     assert_eq!(start_move(&h, "node-one", false).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(h.app.hub_state.get(), HubState::Active);
 }
@@ -374,7 +346,7 @@ async fn abort_returns_to_service() {
         "a late commit must not touch a serving hub"
     );
     assert!(paths(&h).accounts_dir().exists());
-    h.fake.refresh_replies.lock().unwrap().push_back(common::Reply::Json(
+    h.refresh_reply(common::Reply::Json(
         200,
         vec![],
         json!({"access_token": "n", "refresh_token": "m", "expires_in": 100}).to_string(),
@@ -385,35 +357,25 @@ async fn abort_returns_to_service() {
 
 #[tokio::test]
 async fn resume_works_from_moving_only() {
-    let status = Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } })));
-    let caller = Arc::new(Mutex::new(whois(1)));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let h = Harness::on_tailnet(
-        listener,
-        common::fake_tailscale(status.clone(), caller.clone()),
-        "false",
-    )
-    .await;
+    let h = hub().await;
     assert_eq!(
         post(&h, "/conflux/api/hub/resume", json!({})).await.status(),
         StatusCode::CONFLICT
     );
     moving(&h).await;
-    *caller.lock().unwrap() = whois(2);
-    h.app.forget_identities();
+    h.calls_from(2);
     assert_eq!(
         post(&h, "/conflux/api/hub/resume", json!({})).await.status(),
         StatusCode::FORBIDDEN
     );
-    *status.lock().unwrap() = Value::Null;
+    *h.tailnet.status.lock().unwrap() = Value::Null;
     h.app.forget_identities();
     assert_eq!(
         post(&h, "/conflux/api/hub/resume", json!({})).await.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    *status.lock().unwrap() = json!({ "Self": { "UserID": 1 } });
-    *caller.lock().unwrap() = Value::Null;
-    h.app.forget_identities();
+    *h.tailnet.status.lock().unwrap() = json!({ "Self": { "UserID": 1 } });
+    h.tailnet.calls_from(&h, Value::Null);
     assert_eq!(post(&h, "/conflux/api/hub/resume", json!({})).await.status(), 200);
     assert_eq!(h.app.hub_state.get(), HubState::Active);
 }
@@ -533,15 +495,7 @@ async fn a_node_takes_over_the_accounts_and_becomes_the_hub() {
     )
     .unwrap();
     let clients = ClientPaths::under(dir.path());
-    let node = Node::named(
-        Some("node-one".into()),
-        "127.0.0.1".into(),
-        h.port,
-        0,
-        new_paths.clone(),
-        clients.clone(),
-        hub_run_by(1),
-    );
+    let node = node_one(h.port, &dir, 1);
     tokio::spawn(node.clone().run_control());
     eventually(|| h.app.machines.list().into_iter().find(|m| m.online)).await;
     assert_eq!(start_move(&h, "node-one", true).await.status(), 200);
@@ -589,15 +543,7 @@ async fn a_node_refuses_to_become_the_hub_it_cannot_safely_be() {
             conflux::fsutil::ensure_private_dir(&new_paths.accounts_dir()).unwrap();
             std::fs::write(new_paths.accounts_dir().join("mine.json"), "{}").unwrap();
         }
-        let mut node = Node::named(
-            Some("node-one".into()),
-            "127.0.0.1".into(),
-            h.port,
-            0,
-            new_paths.clone(),
-            ClientPaths::under(dir.path()),
-            hub_run_by(hub_user),
-        );
+        let mut node = node_one(h.port, &dir, hub_user);
         Arc::get_mut(&mut node).unwrap().updater = update::Updater::new(&h.app.ep.releases);
         tokio::spawn(node.clone().run_control());
         eventually(|| h.app.machines.list().into_iter().find(|m| m.online)).await;
@@ -640,7 +586,7 @@ async fn restart_while_moving_stays_stopped() {
     let app = app_at(&p, free_port().await);
     assert_eq!(app.hub_state.get(), moving);
     assert!(
-        app.refresher.install_login(login("x")).await.is_err(),
+        app.refresher.install_login(login(Provider::Claude, "x")).await.is_err(),
         "gate stays closed after a restart"
     );
 }
@@ -652,7 +598,7 @@ async fn restart_after_abort_returns_to_active() {
     set_state(&p, HubState::Aborted { id: ID.into() });
     let app = app_at(&p, free_port().await);
     assert_eq!(app.hub_state.get(), HubState::Active);
-    assert!(app.refresher.install_login(login("x")).await.is_ok());
+    assert!(app.refresher.install_login(login(Provider::Claude, "x")).await.is_ok());
 }
 
 #[tokio::test]
@@ -695,15 +641,7 @@ async fn node_with_an_unfinished_move(h: &Harness, bundle: &Bundle) -> (tempfile
     .save(&p)
     .unwrap();
     hubmove::import_bundle(&p, bundle, "127.0.0.1", h.port).unwrap();
-    let node = Node::named(
-        Some("node-one".into()),
-        "127.0.0.1".into(),
-        h.port,
-        0,
-        p.clone(),
-        ClientPaths::under(dir.path()),
-        hub_run_by(1),
-    );
+    let node = node_one(h.port, &dir, 1);
     (dir, p, node)
 }
 
@@ -733,12 +671,7 @@ async fn a_node_restarted_mid_move_commits_again() {
 }
 
 async fn codex_turn(h: &Harness) -> Socket {
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    let (mut codex, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut codex = codex_socket(h.port, &[]).await.unwrap();
     let turn = json!({"type": "response.create", "model": "m"});
     codex.send(Message::Text(turn.to_string().into())).await.unwrap();
     codex
@@ -778,7 +711,7 @@ async fn a_codex_socket_still_connecting_when_a_move_starts_is_closed() {
     let h = hub().await;
     h.add(Provider::Codex, "c").await;
     let slow = common::WsScript::SlowHandshake(Duration::from_secs(2));
-    h.fake.ws_by_token.lock().unwrap().insert("at-c".into(), [slow].into());
+    h.ws_script("at-c", slow);
     let mut codex = codex_turn(&h).await;
     eventually(|| (h.hits_for("at-c") == 1).then_some(())).await;
 
@@ -829,8 +762,7 @@ async fn resume_during_a_refresh(
     let node = fake_node(h, report()).await;
     let tokens = json!({"access_token": "n", "refresh_token": "m", "expires_in": 100});
     let tokens = common::Reply::Json(200, vec![], tokens.to_string());
-    let slow = common::Reply::Delayed(Duration::from_secs(4), Box::new(tokens));
-    h.fake.refresh_replies.lock().unwrap().push_back(slow);
+    h.refresh_reply(common::Reply::Delayed(Duration::from_secs(4), Box::new(tokens)));
     let refresher = h.app.refresher.clone();
     let refresh = tokio::spawn(async move { refresher.refresh(&account).await });
     eventually(|| (!h.fake.hits.lock().unwrap().is_empty()).then_some(())).await;

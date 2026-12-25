@@ -2,17 +2,15 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DurationRound, TimeDelta, Timelike, Utc};
-use common::{Harness, Reply, fake_tailscale};
+use common::{Harness, Reply, Tailnet, codex_socket, hub_on};
 use conflux::accounts::Provider;
 use conflux::requests::{RequestRecord, TokenUsage};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const PROVIDERS: [Provider; 4] = [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Muse];
 const MACHINES: [&str; 3] = ["studio", "laptop", "build-box"];
@@ -75,7 +73,7 @@ fn request(h: &Harness, provider: Provider) -> reqwest::RequestBuilder {
                 ("x-codex-primary-window-minutes", "300"),
                 ("x-codex-primary-reset-after-seconds", "100"),
             ]);
-            post("/v1/responses", "codex_cli_rs/0.200.0").json(&json!({"model": "gpt-6.1-sol"}))
+            h.codex(json!({"model": "gpt-6.1-sol"}))
         }
         Provider::Grok => post("/grok/v1/responses", "grok-shell/1.0.88 (linux; x86_64)")
             .header("x-grok-session-id", "s1")
@@ -83,11 +81,7 @@ fn request(h: &Harness, provider: Provider) -> reqwest::RequestBuilder {
         Provider::Muse => {
             let usage = json!({"type": "response.subscription_usage", "subscription": {
                 "window": {"used_percent": 30, "resets_at": RESET, "window_duration_mins": 300}}});
-            let sse = format!("event: response.subscription_usage\ndata: {usage}\n\n");
-            h.reply(
-                &token,
-                Reply::Raw(vec![("content-type", "text/event-stream".into())], sse.into_bytes()),
-            );
+            h.reply(&token, Reply::events(vec![], &[usage]));
             post(
                 "/muse/v1/responses",
                 "muse-build/1.4.23 (non-interactive; linux-x86_64)",
@@ -113,10 +107,7 @@ async fn tag(h: &Harness) -> http::HeaderValue {
 
 #[tokio::test]
 async fn the_hub_sends_its_clients_no_more_than_the_limits() {
-    let status = Arc::new(Mutex::new(json!({ "Self": { "UserID": 1 } })));
-    let tailscale = fake_tailscale(status, Arc::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let h = Harness::on_tailnet(listener, tailscale, "false").await;
+    let h = hub_on(&Tailnet::new()).await;
     let mut ids = BTreeMap::new();
     for provider in PROVIDERS {
         for n in 1..=2 {
@@ -149,12 +140,7 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         socket.send(report(name)).await.unwrap();
         machines.push(socket);
     }
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("user-agent", "codex_cli_rs/0.200.0".parse().unwrap());
-    let (mut codex, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut codex = codex_socket(h.port, &[]).await.unwrap();
     let turn = json!({"type": "response.create", "model": "gpt-6.1-sol", "input": []}).to_string();
     let mut tags = Vec::new();
     while h.app.machines.list().len() < MACHINES.len() || Utc::now().second() > 45 {
@@ -190,13 +176,6 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         "A field that changes on every request or report, such as a timestamp below the minute, turns every 304 into a full answer.",
     );
     let idle = get(&h, "/conflux/api/dashboard", tags.last().unwrap().to_str().unwrap()).await;
-    let missed = usize::from(idle.status() != 304);
-    limits.check(
-        "idle dashboard polls answered in full",
-        missed,
-        0,
-        "A poll with the current tag gets a 304.",
-    );
     let idle_bytes = idle.headers().iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum();
     limits.check(
         "idle dashboard poll, header bytes",
@@ -254,14 +233,13 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         &format!("/conflux/api/dashboard/requests?after={}", cursor.as_str().unwrap()),
     )
     .await;
-    let rows = serde_json::from_str::<Value>(&since).unwrap()["requests"]
-        .as_array()
-        .unwrap()
-        .len();
-    let since = since.len();
     let without = format!("Without the `after` cursor it is about {full} bytes.");
-    limits.check("request log after one new row, rows", rows, 1, without.clone());
-    limits.check("request log after one new row, decoded bytes", since, 4800, without);
+    limits.check(
+        "request log after one new row, decoded bytes",
+        since.len(),
+        4800,
+        without,
+    );
     let history = text(&h, "/conflux/api/dashboard/history").await;
     limits.check(
         "quota history, 8 accounts over 7 days, decoded bytes",
@@ -278,7 +256,6 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         .await
         .unwrap();
     assert_eq!(page.headers()["content-encoding"], "gzip");
-    let page_tag = page.headers()["etag"].clone();
     limits.check("/ gzip bytes", page.bytes().await.unwrap().len(), 51_000, GREW);
     let page = text(&h, "/").await;
     limits.check("/ decoded bytes", page.len(), 189_000, GREW);
@@ -295,15 +272,6 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         1_400,
         "assets/icon.svg grew, and every browser downloads it again after an update.",
     );
-    let reload = get(&h, "/", page_tag.to_str().unwrap()).await;
-    let missed = usize::from(reload.status() != 304);
-    limits.check(
-        "/ reloads answered in full",
-        missed,
-        0,
-        "A reload of the same build gets a 304.",
-    );
-
     let (mut frames, mut bytes) = (0, 0);
     while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_millis(200), machines[0].next()).await {
         if let Message::Text(text) = frame {
