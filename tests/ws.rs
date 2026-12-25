@@ -597,6 +597,27 @@ async fn a_frame_that_starts_no_response_does_not_hold_a_drain() {
 }
 
 #[tokio::test]
+async fn a_socket_that_never_sent_a_frame_does_not_hold_a_drain() {
+    let h = Harness::new().await;
+    let mut ws = open(&h, &[]).await.unwrap();
+    h.app.lifecycle.begin_drain();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+}
+
+#[tokio::test]
+async fn a_client_that_closes_first_gets_a_close_back() {
+    let h = Harness::new().await;
+    h.add(Provider::Codex, "c").await;
+    let mut ws = open(&h, &[]).await.unwrap();
+    ws.send(create("m")).await.unwrap();
+    while next_json(&mut ws).await.unwrap()["type"] != "response.completed" {}
+    ws.close(None).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+}
+
+#[tokio::test]
 async fn the_row_is_logged_when_the_upstream_starts_answering() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;

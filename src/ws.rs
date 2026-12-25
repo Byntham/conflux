@@ -234,12 +234,23 @@ pub async fn stop_requested(rx: &mut tokio::sync::watch::Receiver<bool>) {
 
 async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstream: String, guest: Option<String>) {
     let mut access_changed = app.guests.watch();
+    let mut shutdown = app.ws_shutdown.subscribe();
+    let mut drain = app.lifecycle.watch_drain();
     let first = loop {
-        match client.recv().await {
+        let msg = tokio::select! {
+            biased;
+            msg = client.recv() => msg,
+            () = stop_requested(&mut shutdown) => None,
+            () = stop_requested(&mut drain) => None,
+        };
+        match msg {
             Some(Ok(ClientMsg::Text(t))) => break t.to_string(),
             Some(Ok(ClientMsg::Binary(b))) => break String::from_utf8_lossy(&b).to_string(),
             Some(Ok(ClientMsg::Ping(_) | ClientMsg::Pong(_))) => continue,
-            _ => return,
+            _ => {
+                let _ = client.close().await;
+                return;
+            }
         }
     };
     if guest.as_deref().is_some_and(|id| !app.guests.is_approved(id)) {
@@ -306,10 +317,8 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 app.usage.observe_headers(&account.id, Provider::Codex, &h);
                 proxy::classify_codex_429(&h, &body, route.model.as_deref(), Utc::now()).cool(&app, &account.id);
                 tried.insert(account.id.clone());
-                last_rejection = serde_json::from_slice::<Value>(&body).ok().and_then(|v| {
-                    let error = proxy::codex_error_object(&v)?;
-                    Some(json!({ "type": "error", "status": 429, "error": error }).to_string())
-                });
+                last_rejection = proxy::codex_error_object(&proxy::rejection_json(&h, &body))
+                    .map(|error| json!({ "type": "error", "status": 429, "error": error }).to_string());
             }
             Err(ConnectError::Rejected { status, body, .. }) => {
                 let text = String::from_utf8_lossy(&body).to_string();
@@ -353,8 +362,6 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         .await;
     }
 
-    let mut shutdown = app.ws_shutdown.subscribe();
-    let mut drain = app.lifecycle.watch_drain();
     let header_session = proxy::codex_session(&headers, &Value::Null);
     loop {
         tokio::select! {
@@ -446,8 +453,8 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
             () = stop_requested(&mut drain), if turns.idle() => break,
         }
     }
-    let _ = client.send(ClientMsg::Close(None)).await;
-    let _ = up_tx.send(UpstreamMsg::Close(None)).await;
+    let _ = client.close().await;
+    let _ = up_tx.close().await;
     if let Some(unfinished) = turn.record.take() {
         app.requests.finish(&unfinished);
     }

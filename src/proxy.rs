@@ -408,6 +408,11 @@ pub fn codex_reset(v: &Value, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         .map(|s| now + chrono::Duration::seconds(s))
 }
 
+pub(crate) fn rejection_json(h: &HeaderMap, body: &[u8]) -> Value {
+    let plain = requests::decompressed(header_str(h, "content-encoding"), body, MAX_DECODED_REJECTION);
+    serde_json::from_slice(&plain).unwrap_or(Value::Null)
+}
+
 pub fn classify_codex_429(h: &HeaderMap, body: &[u8], model: Option<&str>, now: DateTime<Utc>) -> Rejection {
     classify_responses_429(Provider::Codex, h, body, model, now)
 }
@@ -419,8 +424,7 @@ pub fn classify_responses_429(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Rejection {
-    let plain = requests::decompressed(header_str(h, "content-encoding"), body, MAX_DECODED_REJECTION);
-    let v: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+    let v = rejection_json(h, body);
     if is_usage_limit(provider, &v) {
         let until = codex_reset(&v, now)
             .or_else(|| retry_after(h, now))
