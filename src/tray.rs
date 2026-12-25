@@ -41,7 +41,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-use crate::config::{Config, Paths};
+use crate::config::{Config, DEFAULT_PORT, Paths};
 
 const PAGE: &str = include_str!("tray.html");
 const LOGO: &str = include_str!("../assets/icon.svg");
@@ -386,10 +386,7 @@ impl Update {
         let Some(now) = modified(exe) else {
             return false;
         };
-        if self.built.is_none() {
-            self.built = Some(now);
-        }
-        if Some(now) == self.built {
+        if now == *self.built.get_or_insert(now) {
             self.seen = None;
             return false;
         }
@@ -543,18 +540,8 @@ struct Bridge {
 
 impl Bridge {
     fn base(&self) -> Option<String> {
-        let port = Config::load(&self.paths).map(|c| c.port);
-        if self.dev_copy
-            && (!self.paths.config_file().exists() || port.as_ref().is_ok_and(|p| *p == crate::config::DEFAULT_PORT))
-        {
-            return None;
-        }
-        let port = match port {
-            Ok(port) => port,
-            Err(_) if self.dev_copy => return None,
-            Err(_) => crate::config::DEFAULT_PORT,
-        };
-        Some(format!("http://127.0.0.1:{port}/"))
+        let port = Config::load(&self.paths).map_or(DEFAULT_PORT, |c| c.port);
+        (!self.dev_copy || port != DEFAULT_PORT).then(|| format!("http://127.0.0.1:{port}/"))
     }
 
     fn url(&self, path: &str) -> Option<url::Url> {
@@ -566,23 +553,8 @@ impl Bridge {
     async fn answer(&self, request: Request) -> Value {
         match request {
             Request::Local => tokio::task::block_in_place(|| self.local()),
-            Request::Get { path } => match self.url(&path) {
-                Some(url) => self.unless_seen(url).await,
-                None => json!({ "unreachable": true }),
-            },
-            Request::Post { path, body } => match self.url(&path) {
-                Some(url) => {
-                    let sent = self
-                        .http
-                        .post(url)
-                        .timeout(Duration::from_secs(30))
-                        .json(&body)
-                        .send()
-                        .await;
-                    answered(sent).await
-                }
-                None => json!({ "unreachable": true }),
-            },
+            Request::Get { path } => reached(self.get(&path).await),
+            Request::Post { path, body } => reached(self.post(&path, &body).await),
             Request::Routing { .. } if self.dev_copy && !isolated_clients(&self.paths) => json!({
                 "ok": false,
                 "output": "This dev copy would change your real coding tool settings. Start it with `cargo run --example dev -- --app`."
@@ -602,23 +574,20 @@ impl Bridge {
         }
     }
 
-    async fn unless_seen(&self, url: url::Url) -> Value {
+    async fn get(&self, path: &str) -> Option<Value> {
+        let url = self.url(path)?;
         let known = self.seen.lock().unwrap().get(&url).cloned();
         let mut asked = self.http.get(url.clone());
         if let Some((tag, _)) = &known {
             asked = asked.header(reqwest::header::IF_NONE_MATCH, tag);
         }
-        let Ok(response) = asked.send().await else {
-            return json!({ "unreachable": true });
-        };
+        let response = asked.send().await.ok()?;
         if let (reqwest::StatusCode::NOT_MODIFIED, Some((_, body))) = (response.status(), known) {
-            return json!({ "status": 200, "body": body });
+            return Some(json!({ "status": 200, "body": body }));
         }
         let status = response.status();
         let tag = response.headers().get(reqwest::header::ETAG).cloned();
-        let Ok(body) = response.text().await else {
-            return json!({ "unreachable": true });
-        };
+        let body = response.text().await.ok()?;
         if status == reqwest::StatusCode::OK {
             let mut seen = self.seen.lock().unwrap();
             match tag {
@@ -626,7 +595,15 @@ impl Bridge {
                 None => seen.remove(&url),
             };
         }
-        json!({ "status": status.as_u16(), "body": body })
+        Some(json!({ "status": status.as_u16(), "body": body }))
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Option<Value> {
+        let asked = self.http.post(self.url(path)?).timeout(Duration::from_secs(30));
+        let response = asked.json(body).send().await.ok()?;
+        let status = response.status().as_u16();
+        let body = response.text().await.ok()?;
+        Some(json!({ "status": status, "body": body }))
     }
 
     async fn conflux(&self, args: &[&'static str]) -> Value {
@@ -668,15 +645,8 @@ impl Bridge {
     }
 }
 
-async fn answered(sent: reqwest::Result<reqwest::Response>) -> Value {
-    let Ok(response) = sent else {
-        return json!({ "unreachable": true });
-    };
-    let status = response.status().as_u16();
-    match response.text().await {
-        Ok(body) => json!({ "status": status, "body": body }),
-        Err(_) => json!({ "unreachable": true }),
-    }
+fn reached(answer: Option<Value>) -> Value {
+    answer.unwrap_or_else(|| json!({ "unreachable": true }))
 }
 
 fn check_focus_soon(proxy: &EventLoopProxy<Message>, shown: u64) {
@@ -923,10 +893,7 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     let side = size as f32;
     let light = light_taskbar();
     let mut pixmap = Pixmap::new(size, size).expect("icon size is not zero");
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
+    let mut paint = Paint::default();
     let glyph = if light { 0x1c } else { 0xff };
     paint.set_color_rgba8(glyph, glyph, glyph, if dimmed { 140 } else { 255 });
     let growth = if size <= 48 { SMALL_LOGO_DOT_GROWTH } else { 0.0 };
@@ -944,12 +911,10 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
     if let Some(color) = badge.map(|name| badge_color(name, light)) {
         let radius = side * 0.2;
         let (cx, cy) = (side - radius, side - radius);
-        let mut clear = Paint {
-            anti_alias: true,
+        let clear = Paint {
             blend_mode: BlendMode::Clear,
             ..Paint::default()
         };
-        clear.set_color_rgba8(0, 0, 0, 255);
         if let Some(ring) = PathBuilder::from_circle(cx, cy, radius + side * 0.09) {
             pixmap.fill_path(&ring, &clear, FillRule::Winding, Transform::identity(), None);
         }
@@ -958,15 +923,7 @@ fn icon(badge: Option<&str>, dimmed: bool) -> Icon {
             pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
         }
     }
-    let rgba = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect();
-    Icon::from_rgba(rgba, size, size).expect("icon pixels match its size")
+    Icon::from_rgba(pixmap.take_demultiplied(), size, size).expect("icon pixels match its size")
 }
 
 fn badge_color(name: &str, light: bool) -> [u8; 3] {

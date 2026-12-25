@@ -416,8 +416,6 @@ function pools() {
 }
 
 function poolName(provider) {
-  if (provider === "claude") return "Claude";
-  if (provider === "codex") return "Codex";
   return provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
@@ -454,8 +452,6 @@ function poolWindows(pool, now) {
 }
 
 function windowName(w) {
-  if (w.key === "five_hour") return "5 hour";
-  if (w.key === "seven_day") return "7 day";
   if (w.durationSecs == null) return w.key;
   const hours = w.durationSecs / 3600;
   return hours >= 48 ? `${Math.round(hours / 24)} day` : `${Math.round(hours)} hour`;
@@ -591,12 +587,8 @@ async function post(path, body = {}) {
   return fields;
 }
 
-function openDashboard() {
-  call("openDashboard");
-}
-
 const actions = {
-  openDashboard,
+  openDashboard: () => call("openDashboard"),
   toggleRouting: () => {
     const on = !(state.local && state.local.routing);
     perform(on ? "Turning on…" : "Turning off…", () => run("routing", { on }));
@@ -880,9 +872,7 @@ let lastHeight = 0;
 let lastHtml = "";
 let focusTarget = null;
 
-function sameTarget(element) {
-  const action = element.dataset.action;
-  const arg = element.dataset.arg;
+function sameTarget({ action, arg }) {
   return [...document.querySelectorAll("[data-action]")]
     .filter(e => e.dataset.action === action && e.dataset.arg === arg);
 }
@@ -907,14 +897,12 @@ function render() {
     panel.classList.toggle("footed", !!bottom);
     const focused = document.activeElement;
     if (focused && focused.dataset.action) {
-      focusTarget = { action: focused.dataset.action, arg: focused.dataset.arg, index: sameTarget(focused).indexOf(focused) };
+      focusTarget = { ...focused.dataset, index: sameTarget(focused.dataset).indexOf(focused) };
     }
     panel.innerHTML = html;
     reserveFooter(panel);
     if (focusTarget) {
-      const again = [...panel.querySelectorAll("[data-action]")]
-        .filter(e => e.dataset.action === focusTarget.action && e.dataset.arg === focusTarget.arg)[focusTarget.index];
-      if (again) again.focus();
+      sameTarget(focusTarget)[focusTarget.index]?.focus();
       if (!state.busy) focusTarget = null;
     }
   } else {
