@@ -1554,3 +1554,28 @@ async fn off_and_on_hold_for_a_guest_that_waits_for_approval() {
     let routed = Some(format!("http://127.0.0.1:{}", n.port));
     eventually(|| (claude_base_url(&n.clients) == routed).then_some(())).await;
 }
+
+#[tokio::test]
+async fn on_routes_a_node_that_is_no_longer_a_guest() {
+    let hub = Harness::new().await;
+    let n = start_node(hub.port).await;
+    let paths = Paths::under(n.dir.path());
+    Config {
+        role: Role::Node,
+        port: n.port,
+        route_once_approved: true,
+        ..Config::default()
+    }
+    .save(&paths)
+    .unwrap();
+    connect(&hub, &n).await;
+    let ran = tokio::process::Command::new(env!("CARGO_BIN_EXE_conflux"))
+        .arg("on")
+        .envs(common::isolated_env(&n.dir))
+        .output()
+        .await
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(setup::routing(&paths.config_dir), "{ran:?}");
+    assert!(!Config::load(&paths).unwrap().route_once_approved);
+}

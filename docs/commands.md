@@ -26,7 +26,7 @@ claude-1a2b3c4d5e6f  claude  you@example.com                  12%    40%    ok
 codex-6f5e4d3c2b1a   codex   you@example.com                  -      -      cooling account until 2026-01-01T12:00:00Z
 ```
 
-SHORT and LONG are the percentage used in the shortest and longest usage windows, for example 5 hours and 7 days. An account with only one usage window shows it under LONG and `-` under SHORT. A `-` in both columns means conflux has no usage data for that account yet.
+SHORT and LONG are the percentage used in the shortest and longest usage windows, for example 5 hours and 7 days. An account with only one usage window shows it under LONG and `-` under SHORT. A `-` in both columns means conflux has no usage data for that account yet, or only limits for single models.
 
 STATUS is `ok`, or one or more of these:
 

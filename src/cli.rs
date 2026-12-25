@@ -531,19 +531,24 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::On => {
             let node = daemon.own_node(&cfg).await;
             let approved = node["access"]["state"] == "approved";
+            let connected = node["hub_link"]["connected"] == true;
             cfg = Config::load(&paths)?;
-            if !approved && (node["guest"] == true || cfg.route_once_approved) {
+            let was_waiting = cfg.role == Role::Node && cfg.route_once_approved && !connected;
+            if !approved && (node["guest"] == true || was_waiting) {
                 cfg.route_once_approved = true;
                 cfg.save(&paths)?;
                 print_access(&node);
                 println!("The coding tools keep using this machine's own logins until the hub's owner approves it.");
                 return Ok(());
             }
-            if !approved && setup::load_joined(&paths.config_dir)?.is_none() {
+            if !approved && !connected && setup::load_joined(&paths.config_dir)?.is_none() {
                 bail!(
-                    "this machine has not joined a hub. Run `conflux join <hub>`, \
-                     or `conflux join self` to make this machine the hub."
+                    "this machine has not joined a hub, or the hub's owner has not approved it yet. \
+                     Run `conflux join <hub>`, or `conflux join self` to make this machine the hub."
                 );
+            }
+            if std::mem::take(&mut cfg.route_once_approved) {
+                cfg.save(&paths)?;
             }
             setup::apply(&ClientPaths::from_env()?, &paths.config_dir, cfg.port)?;
             daemon.report_to_hub(&cfg).await;
@@ -868,8 +873,9 @@ async fn add_machines(daemon: &Daemon, names: Vec<String>) -> Result<()> {
 
 async fn update(daemon: &Daemon, cfg: &Config, machines: Vec<String>) -> Result<()> {
     let only = (!machines.is_empty()).then_some(machines);
+    let was_guest = daemon.own_node(cfg).await["guest"] == true;
     let asked = daemon.post("/conflux/api/update", json!({ "machines": only })).await?;
-    let guest = daemon.own_node(cfg).await["guest"] == true;
+    let guest = was_guest || daemon.own_node(cfg).await["guest"] == true;
     let version = asked["version"].as_str().context("no version")?.to_string();
     let mut failed = false;
     for s in asked["skipped"].as_array().into_iter().flatten() {
