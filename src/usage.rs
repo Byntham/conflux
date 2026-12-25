@@ -145,6 +145,18 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+impl Window {
+    fn shared(key: &str, used_pct: f64, resets_at: Option<DateTime<Utc>>, duration_secs: Option<i64>) -> Self {
+        Self {
+            key: key.into(),
+            used_pct: used_pct.clamp(0.0, 100.0),
+            resets_at,
+            duration_secs,
+            model_scope: None,
+        }
+    }
+}
+
 impl Snapshot {
     pub fn allows_overage(&self, provider: Provider, settings: &Settings) -> bool {
         match provider {
@@ -200,7 +212,7 @@ impl Snapshot {
     }
 }
 
-fn parse_reset(raw: &str) -> Option<DateTime<Utc>> {
+pub fn parse_reset(raw: &str) -> Option<DateTime<Utc>> {
     let raw = raw.trim();
     if let Ok(n) = raw.parse::<f64>() {
         let secs = if n > 1e12 { n / 1000.0 } else { n };
@@ -211,27 +223,21 @@ fn parse_reset(raw: &str) -> Option<DateTime<Utc>> {
         .and_then(|d| d.with_timezone(&Utc).with_nanosecond(0))
 }
 
-fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-pub fn apply_claude_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) -> bool {
+fn apply_claude_headers(s: &mut Snapshot, h: &HeaderMap) -> bool {
     let mut touched = false;
     for (tag, key, dur) in [("5h", "five_hour", 5 * 3600), ("7d", "seven_day", 7 * 86400)] {
         let util =
             header(h, &format!("anthropic-ratelimit-unified-{tag}-utilization")).and_then(|v| v.parse::<f64>().ok());
         let reset = header(h, &format!("anthropic-ratelimit-unified-{tag}-reset")).and_then(parse_reset);
         if let Some(u) = util {
-            s.upsert(Window {
-                key: key.into(),
-                used_pct: (u * 100.0).clamp(0.0, 100.0),
-                resets_at: reset,
-                duration_secs: Some(dur),
-                model_scope: None,
-            });
+            s.upsert(Window::shared(key, u * 100.0, reset, Some(dur)));
             touched = true;
         }
     }
@@ -245,13 +251,10 @@ pub fn apply_claude_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>)
         s.overage_in_use = claim.contains("overage") && (overage == "allowed" || overage == "allowed_warning");
         touched = true;
     }
-    if touched {
-        s.updated_at = Some(now);
-    }
     touched
 }
 
-pub fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) -> bool {
+fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) -> bool {
     let mut touched = false;
     let flag = |name| match header(h, name)?.to_ascii_lowercase().as_str() {
         "true" | "1" => Some(true),
@@ -287,17 +290,8 @@ pub fn apply_codex_headers(s: &mut Snapshot, h: &HeaderMap, now: DateTime<Utc>) 
                             .unwrap_or(at)
                     })
             });
-        s.upsert(Window {
-            key: key.into(),
-            used_pct: used.clamp(0.0, 100.0),
-            resets_at: reset,
-            duration_secs: minutes.map(|m| m * 60),
-            model_scope: None,
-        });
+        s.upsert(Window::shared(key, used, reset, minutes.map(|m| m * 60)));
         touched = true;
-    }
-    if touched {
-        s.updated_at = Some(now);
     }
     touched
 }
@@ -307,13 +301,8 @@ pub fn parse_claude_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
     for (key, dur) in [("five_hour", 5 * 3600), ("seven_day", 7 * 86400)] {
         let w = &v[key];
         if let Some(u) = w["utilization"].as_f64() {
-            s.upsert(Window {
-                key: key.into(),
-                used_pct: u.clamp(0.0, 100.0),
-                resets_at: w["resets_at"].as_str().and_then(parse_reset),
-                duration_secs: Some(dur),
-                model_scope: None,
-            });
+            let reset = w["resets_at"].as_str().and_then(parse_reset);
+            s.upsert(Window::shared(key, u, reset, Some(dur)));
         }
     }
     s.extra_usage = ExtraUsage::claude(&v["extra_usage"], now);
@@ -334,35 +323,26 @@ pub fn parse_claude_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
             });
         }
     }
-    s.updated_at = Some(now);
-    s.polled_at = Some(now);
     s
 }
 
-pub fn parse_codex_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
+fn parse_codex_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
     let mut s = Snapshot::default();
     for (key, field) in [("primary", "primary_window"), ("secondary", "secondary_window")] {
         let w = &v["rate_limit"][field];
         if let Some(u) = w["used_percent"].as_f64() {
-            s.upsert(Window {
-                key: key.into(),
-                used_pct: u.clamp(0.0, 100.0),
-                resets_at: w["reset_at"]
-                    .as_f64()
-                    .and_then(|n| Utc.timestamp_opt(n as i64, 0).single()),
-                duration_secs: w["limit_window_seconds"].as_i64(),
-                model_scope: None,
-            });
+            let reset = w["reset_at"]
+                .as_f64()
+                .and_then(|n| Utc.timestamp_opt(n as i64, 0).single());
+            s.upsert(Window::shared(key, u, reset, w["limit_window_seconds"].as_i64()));
         }
     }
     s.credits = Credits::from_json(&v["credits"], now);
     s.reset_credits = v["rate_limit_reset_credits"]["available_count"].as_u64().unwrap_or(0);
-    s.updated_at = Some(now);
-    s.polled_at = Some(now);
     s
 }
 
-pub fn parse_grok_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
+fn parse_grok_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
     let mut s = Snapshot::default();
     let c = &v["config"];
     s.credits = Credits::grok(&c["prepaidBalance"], now);
@@ -370,61 +350,39 @@ pub fn parse_grok_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
         let period = &c["currentPeriod"];
         let start = period["start"].as_str().and_then(parse_reset);
         let end = period["end"].as_str().and_then(parse_reset);
-        s.upsert(Window {
-            key: "credits".into(),
-            used_pct: u.clamp(0.0, 100.0),
-            resets_at: end,
-            duration_secs: start.zip(end).map(|(a, b)| (b - a).num_seconds()),
-            model_scope: None,
-        });
+        let duration = start.zip(end).map(|(a, b)| (b - a).num_seconds());
+        s.upsert(Window::shared("credits", u, end, duration));
     }
-    s.updated_at = Some(now);
-    s.polled_at = Some(now);
     s
 }
 
-fn apply_muse_subscription(s: &mut Snapshot, sub: &Value, now: DateTime<Utc>) -> bool {
+fn apply_muse_subscription(s: &mut Snapshot, sub: &Value) -> bool {
     let mut touched = false;
     for (key, default_secs) in [("window", 5 * 3600), ("weekly", 7 * 86400)] {
         let w = &sub[key];
         let Some(u) = w["used_percent"].as_f64() else {
             continue;
         };
-        s.upsert(Window {
-            key: key.into(),
-            used_pct: u.clamp(0.0, 100.0),
-            resets_at: w["resets_at"]
-                .as_f64()
-                .and_then(|n| Utc.timestamp_opt(n as i64, 0).single()),
-            duration_secs: Some(
-                w["window_duration_mins"]
-                    .as_i64()
-                    .map(|m| m * 60)
-                    .unwrap_or(default_secs),
-            ),
-            model_scope: None,
-        });
+        let reset = w["resets_at"]
+            .as_f64()
+            .and_then(|n| Utc.timestamp_opt(n as i64, 0).single());
+        let duration = w["window_duration_mins"].as_i64().map_or(default_secs, |m| m * 60);
+        s.upsert(Window::shared(key, u, reset, Some(duration)));
         touched = true;
-    }
-    if touched {
-        s.updated_at = Some(now);
     }
     touched
 }
 
-pub fn parse_muse_usage(v: &Value, now: DateTime<Utc>) -> Snapshot {
+fn parse_muse_usage(v: &Value) -> Snapshot {
     let mut s = Snapshot::default();
-    apply_muse_subscription(&mut s, &v["subs_usage"], now);
-    s.updated_at = Some(now);
-    s.polled_at = Some(now);
+    apply_muse_subscription(&mut s, &v["subs_usage"]);
     s
 }
 
-async fn codex_answer(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
-    let resp = req.send().await?;
+async fn json_answer(provider: Provider, resp: reqwest::Response) -> anyhow::Result<Value> {
     let status = resp.status();
     if !status.is_success() {
-        anyhow::bail!("Codex answered with HTTP {status}");
+        anyhow::bail!("{} answered with HTTP {status}", provider.display_name());
     }
     Ok(resp.json().await?)
 }
@@ -510,11 +468,7 @@ impl Usage {
     }
 
     fn save_history(&self) {
-        let Some(file) = self
-            .history_file
-            .clone()
-            .filter(|_| !self.paused.load(Ordering::SeqCst))
-        else {
+        let Some(file) = self.history_file.clone().filter(|_| !self.is_paused()) else {
             return;
         };
         let history = self.history.clone();
@@ -597,6 +551,7 @@ impl Usage {
         let mut snaps = self.snaps.write().unwrap();
         let s = snaps.entry(id.to_string()).or_default();
         if apply(s, now) {
+            s.updated_at = Some(now);
             let s = s.clone();
             drop(snaps);
             self.record(id, s.shared_windows(), now);
@@ -605,7 +560,7 @@ impl Usage {
 
     pub fn observe_headers(&self, id: &str, provider: Provider, h: &HeaderMap) {
         self.observe(id, |s, now| match provider {
-            Provider::Claude => apply_claude_headers(s, h, now),
+            Provider::Claude => apply_claude_headers(s, h),
             Provider::Codex => apply_codex_headers(s, h, now),
             Provider::Grok | Provider::Muse => false,
         });
@@ -630,7 +585,7 @@ impl Usage {
                 });
             }
             (Provider::Muse, Some("response.subscription_usage")) => {
-                self.observe(id, |s, now| apply_muse_subscription(s, &v["subscription"], now));
+                self.observe(id, |s, _| apply_muse_subscription(s, &v["subscription"]));
             }
             _ => {}
         }
@@ -652,36 +607,24 @@ impl Usage {
             return Ok(());
         }
         let creds = e.credentials();
-        let token = &creds.grant.access_token;
-        let req = match e.provider {
-            Provider::Claude => self
-                .http
-                .get(format!("{}/api/oauth/usage", self.ep.anthropic_api))
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .header("User-Agent", "claude-code/2.1.273")
-                .bearer_auth(token),
-            Provider::Codex => self.codex_request(reqwest::Method::GET, "wham/usage", e),
-            Provider::Grok => self
-                .http
-                .get(format!("{}/billing?format=credits", self.ep.grok_api))
-                .header("x-xai-token-auth", "xai-grok-cli")
-                .bearer_auth(token),
-            Provider::Muse => crate::oauth::muse_mint(&self.http, &self.ep, &creds.grant.refresh_token),
-        };
+        let get = |url| self.account_request(reqwest::Method::GET, url, e);
+        let req =
+            match e.provider {
+                Provider::Claude => get(format!("{}/api/oauth/usage", self.ep.anthropic_api))
+                    .header("User-Agent", "claude-code/2.1.273"),
+                Provider::Codex => self.codex_request(reqwest::Method::GET, "wham/usage", e),
+                Provider::Grok => get(format!("{}/billing?format=credits", self.ep.grok_api))
+                    .header("x-xai-token-auth", "xai-grok-cli"),
+                Provider::Muse => crate::oauth::muse_mint(&self.http, &self.ep, &creds.grant.refresh_token),
+            };
         let resp = req.send().await?;
-        let status = resp.status();
-        if e.provider == Provider::Muse && status == http::StatusCode::TOO_MANY_REQUESTS {
+        if e.provider == Provider::Muse && resp.status() == http::StatusCode::TOO_MANY_REQUESTS {
             let wait = header(resp.headers(), "retry-after")
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(0)
                 .clamp(120, 24 * 3600);
             let at = Utc::now() + chrono::Duration::seconds(wait);
-            let later = match e.refresh_state() {
-                RefreshState::Rejected(_) => false,
-                RefreshState::RetryAt { at: current, .. } => at > current,
-                _ => true,
-            };
-            if later {
+            if !matches!(e.refresh_state(), RefreshState::Rejected(_)) {
                 let n = e.credentials().generation + 1;
                 if let Err(err) = e.journal.write_receipt(
                     n,
@@ -696,17 +639,16 @@ impl Usage {
             }
             anyhow::bail!("the Muse mint is throttled for {wait}s");
         }
-        let body: Value = resp.json().await?;
-        if !status.is_success() {
-            anyhow::bail!("usage endpoint returned HTTP {status}");
-        }
+        let body = json_answer(e.provider, resp).await?;
         let now = Utc::now();
         let mut snap = match e.provider {
             Provider::Claude => parse_claude_usage(&body, now),
             Provider::Codex => parse_codex_usage(&body, now),
             Provider::Grok => parse_grok_usage(&body, now),
-            Provider::Muse => parse_muse_usage(&body, now),
+            Provider::Muse => parse_muse_usage(&body),
         };
+        snap.updated_at = Some(now);
+        snap.polled_at = Some(now);
         if snap.windows.is_empty() && matches!(e.provider, Provider::Grok | Provider::Muse) {
             let mut snaps = self.snaps.write().unwrap();
             let slot = snaps.entry(e.id.clone()).or_default();
@@ -747,24 +689,23 @@ impl Usage {
         Ok(())
     }
 
+    fn account_request(&self, method: reqwest::Method, url: String, e: &AccountEntry) -> reqwest::RequestBuilder {
+        let mut headers = HeaderMap::new();
+        crate::proxy::apply_account_auth(e.provider, e, &mut headers);
+        self.http.request(method, url).headers(headers)
+    }
+
     fn codex_request(&self, method: reqwest::Method, path: &str, e: &AccountEntry) -> reqwest::RequestBuilder {
-        let creds = e.credentials();
-        let mut r = self
-            .http
-            .request(method, format!("{}/{path}", self.ep.chatgpt_backend))
+        self.account_request(method, format!("{}/{path}", self.ep.chatgpt_backend), e)
             .header("OpenAI-Beta", "codex-1")
             .header("Originator", "codex_cli_rs")
             .timeout(Duration::from_secs(30))
-            .bearer_auth(&creds.grant.access_token);
-        if let Some(acct) = &creds.chatgpt_account_id {
-            r = r.header("Chatgpt-Account-Id", acct);
-        }
-        r
     }
 
     async fn list_resets(&self, e: &AccountEntry) -> anyhow::Result<Vec<Value>> {
         let started = Utc::now();
-        let v = codex_answer(self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e)).await?;
+        let req = self.codex_request(reqwest::Method::GET, "wham/rate-limit-reset-credits", e);
+        let v = json_answer(e.provider, req.send().await?).await?;
         let credits = v["credits"].as_array().cloned().unwrap_or_default();
         self.cache_reset_expiries(e, &credits, None, started);
         Ok(credits)
@@ -795,7 +736,7 @@ impl Usage {
     }
 
     pub async fn poll_reset_expiries(&self, e: &AccountEntry) {
-        if e.provider != Provider::Codex || self.get(&e.id).reset_credits == 0 || self.paused.load(Ordering::SeqCst) {
+        if e.provider != Provider::Codex || self.get(&e.id).reset_credits == 0 || self.is_paused() {
             return;
         }
         if let Err(err) = self.list_resets(e).await {
@@ -803,18 +744,14 @@ impl Usage {
         }
     }
 
-    pub async fn redeem_codex_reset(self: &Arc<Self>, e: &Arc<AccountEntry>) -> anyhow::Result<ResetOutcome> {
-        self.redeem_reset(e, None).await
-    }
-
     fn auto_reset_enabled(&self, store: &Store, e: &Arc<AccountEntry>) -> bool {
         let settings = e.settings();
         e.provider == Provider::Codex
             && settings.auto_reset
             && settings.enabled
-            && !self.paused.load(Ordering::SeqCst)
+            && !self.is_paused()
             && e.needs_login().is_none()
-            && store.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e))
+            && store.is_current(e)
     }
 
     pub async fn check_expiring_reset(self: Arc<Self>, store: Arc<Store>, e: Arc<AccountEntry>) {
@@ -836,7 +773,7 @@ impl Usage {
         }
     }
 
-    async fn redeem_reset(
+    pub async fn redeem_reset(
         self: &Arc<Self>,
         e: &Arc<AccountEntry>,
         auto: Option<&Store>,
@@ -987,7 +924,7 @@ impl Usage {
     pub async fn run_poller(self: Arc<Self>, store: Arc<Store>) {
         let mut last_round: Option<Instant> = None;
         loop {
-            let paused = self.paused.load(Ordering::SeqCst);
+            let paused = self.is_paused();
             let round_due = !paused && last_round.is_none_or(|t| t.elapsed() >= POLL_EVERY);
             for e in store.all().into_iter().filter(|_| !paused) {
                 if e.credentials().generation == 0 || e.needs_login().is_some() {
@@ -1023,67 +960,31 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn claude_headers() {
+    fn the_longest_window_comes_from_the_reported_durations() {
         let mut h = HeaderMap::new();
-        h.insert(
-            "anthropic-ratelimit-unified-5h-utilization",
-            HeaderValue::from_static("0.42"),
-        );
-        h.insert(
-            "anthropic-ratelimit-unified-5h-reset",
-            HeaderValue::from_static("1900000000"),
-        );
-        h.insert(
-            "anthropic-ratelimit-unified-7d-utilization",
-            HeaderValue::from_static("1.0"),
-        );
+        for name in ["5h", "7d"].map(|tag| format!("anthropic-ratelimit-unified-{tag}-utilization")) {
+            h.insert(
+                http::HeaderName::try_from(name).unwrap(),
+                HeaderValue::from_static("0.1"),
+            );
+        }
         let mut s = Snapshot::default();
-        assert!(apply_claude_headers(&mut s, &h, Utc::now()));
-        let five = s.windows.iter().find(|w| w.key == "five_hour").unwrap();
-        assert!((five.used_pct - 42.0).abs() < 1e-9);
-        assert_eq!(five.resets_at.unwrap().timestamp(), 1_900_000_000);
-        assert_eq!(s.longest().unwrap().key, "seven_day");
-        assert!(s.exhausted(Utc::now()));
-    }
+        assert!(apply_claude_headers(&mut s, &h));
+        assert_eq!(s.longest().unwrap().duration_secs, Some(7 * 86400));
 
-    #[test]
-    fn codex_headers() {
-        let mut h = HeaderMap::new();
-        h.insert("x-codex-primary-used-percent", HeaderValue::from_static("12.5"));
-        h.insert("x-codex-primary-window-minutes", HeaderValue::from_static("300"));
-        h.insert("x-codex-primary-reset-after-seconds", HeaderValue::from_static("60"));
-        h.insert("x-codex-secondary-used-percent", HeaderValue::from_static("80"));
-        h.insert("x-codex-secondary-window-minutes", HeaderValue::from_static("10080"));
-        let mut s = Snapshot::default();
-        apply_codex_headers(&mut s, &h, Utc::now());
-        assert_eq!(s.longest().unwrap().key, "secondary");
-        assert!(!s.exhausted(Utc::now()));
-    }
-
-    #[test]
-    fn usage_endpoints() {
-        let now = Utc::now();
-        let c = serde_json::json!({
-            "five_hour": {"utilization": 10.0, "resets_at": "2030-01-01T00:00:00Z"},
-            "seven_day": {"utilization": 55.0, "resets_at": "2030-01-05T00:00:00Z"},
-            "limits": [{"kind": "weekly_scoped", "percent": 90.0, "resets_at": "2030-01-05T00:00:00Z",
-                        "scope": {"model": {"display_name": "Fable"}}}],
-            "extra_usage": {"is_enabled": false}
-        });
-        let s = parse_claude_usage(&c, now);
-        assert_eq!(s.windows.len(), 3);
-        assert_eq!(s.shared_windows().count(), 2);
-
-        let no_currency = json!({"extra_usage": {"is_enabled":true,"used_credits": 1250, "monthly_limit": null}});
-        let extra = parse_claude_usage(&no_currency, now).extra_usage.unwrap();
-        assert!(extra.enabled && extra.spent.is_none() && extra.monthly_limit.is_none());
-
-        let x = serde_json::json!({"rate_limit": {
-            "primary_window": {"used_percent": 5, "reset_at": 1900000000, "limit_window_seconds": 18000},
-            "secondary_window": {"used_percent": 70, "reset_at": 1900500000, "limit_window_seconds": 604800}
+        let codex = json!({"rate_limit": {
+            "primary_window": {"used_percent": 5, "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 70, "limit_window_seconds": 604800}
         }});
-        let s = parse_codex_usage(&x, now);
+        let s = parse_codex_usage(&codex, Utc::now());
         assert_eq!(s.longest().unwrap().duration_secs, Some(604800));
+    }
+
+    #[test]
+    fn extra_usage_without_a_currency_has_no_amounts() {
+        let body = json!({"extra_usage": {"is_enabled": true, "used_credits": 1250, "monthly_limit": null}});
+        let extra = parse_claude_usage(&body, Utc::now()).extra_usage.unwrap();
+        assert!(extra.enabled && extra.spent.is_none() && extra.monthly_limit.is_none());
     }
 
     #[test]

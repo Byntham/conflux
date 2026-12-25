@@ -278,16 +278,13 @@ pub fn download_client() -> reqwest::Client {
 
 pub struct Prices {
     table: RwLock<Arc<Table>>,
-    file: Option<PathBuf>,
+    file: PathBuf,
     url: String,
 }
 
 impl Prices {
-    pub fn new(url: String, file: Option<PathBuf>) -> Self {
-        let table = file
-            .as_deref()
-            .and_then(|f| fsutil::read_json::<Table>(f).ok().flatten())
-            .unwrap_or_default();
+    pub fn new(url: String, file: PathBuf) -> Self {
+        let table: Table = fsutil::read_json(&file).ok().flatten().unwrap_or_default();
         Self {
             table: RwLock::new(Arc::new(table)),
             file,
@@ -325,9 +322,7 @@ impl Prices {
         };
         let table = Arc::new(table);
         *self.table.write().unwrap() = table.clone();
-        if let Some(file) = &self.file
-            && let Err(e) = fsutil::write_json_durable(file, &*table)
-        {
+        if let Err(e) = fsutil::write_json_durable(&self.file, &*table) {
             tracing::warn!("could not save API prices: {e:#}");
         }
         Ok(())

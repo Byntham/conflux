@@ -17,6 +17,10 @@ const MODEL_SCOPE: &str = "model:";
 pub const SHORT_THROTTLE: &str = "short rate limit";
 pub const UNAUTHORIZED: &str = "upstream 401";
 
+fn is_brief(reason: &str) -> bool {
+    matches!(reason, SHORT_THROTTLE | UNAUTHORIZED)
+}
+
 pub fn model_scope(model: &str) -> String {
     format!("{MODEL_SCOPE}{model}")
 }
@@ -63,12 +67,6 @@ impl Cooldown {
 struct BillingBlock {
     reason: String,
     at: DateTime<Utc>,
-}
-
-impl BillingBlock {
-    fn cleared_by(&self, snap: &Snapshot, now: DateTime<Utc>) -> bool {
-        has_room_since(snap, self.at, now)
-    }
 }
 
 fn has_room_since(snap: &Snapshot, since: DateTime<Utc>, now: DateTime<Utc>) -> bool {
@@ -154,7 +152,7 @@ impl Router {
             any_configured = true;
             let snap = self.usage.get(&e.id);
             if let Some(block) = st.billing_blocked.get(&e.id) {
-                if !block.cleared_by(&snap, now) {
+                if !has_room_since(&snap, block.at, now) {
                     continue;
                 }
                 st.billing_blocked.remove(&e.id);
@@ -222,25 +220,14 @@ impl Router {
             .and_then(find)
             .or_else(|| pinned.and_then(|(a, _)| find(a)))
             .unwrap_or_else(|| {
-                let far = DateTime::<Utc>::MAX_UTC;
-                let mut ranked: Vec<_> = eligible
-                    .iter()
-                    .map(|e| {
-                        let s = self.usage.get(&e.id);
-                        let fresh = s.is_fresh(now);
-                        let reset = if fresh {
-                            s.longest()
-                                .and_then(|w| w.resets_at)
-                                .filter(|r| *r > now)
-                                .unwrap_or(far)
-                        } else {
-                            far
-                        };
-                        (!fresh, reset, e.id.clone(), e.clone())
-                    })
-                    .collect();
-                ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-                ranked.remove(0).3
+                let rank = |e: &&Arc<AccountEntry>| {
+                    let s = self.usage.get(&e.id);
+                    let fresh = s.is_fresh(now);
+                    let reset = s.longest().and_then(|w| w.resets_at).filter(|r| fresh && *r > now);
+                    (!fresh, reset.unwrap_or(DateTime::<Utc>::MAX_UTC), e.id.clone())
+                };
+                let first = eligible.iter().min_by_key(rank);
+                first.expect("an account is eligible").clone()
             });
 
         if let Some(k) = pin_key {
@@ -274,6 +261,12 @@ impl Router {
                     at: now,
                 },
             );
+        } else if is_brief(reason)
+            && self
+                .active(&st, account, now)
+                .any(|c| c.scope == scope && c.until > until && !is_brief(&c.reason))
+        {
+            tracing::info!(account, scope, %until, reason, "a longer cooldown already applies");
         } else {
             tracing::info!(account, scope, %until, reason, "cooldown");
             st.cooldowns.entry(account.to_string()).or_default().insert(
@@ -311,26 +304,29 @@ impl Router {
         st.billing_blocked.remove(account);
     }
 
-    pub fn cooldowns(&self, account: &str) -> Vec<Cooldown> {
+    fn active<'a>(
+        &self,
+        st: &'a State,
+        account: &str,
+        now: DateTime<Utc>,
+    ) -> impl Iterator<Item = &'a Cooldown> + use<'a> {
         let snap = self.usage.get(account);
         let overage = self
             .store
             .get(account)
             .is_some_and(|e| snap.allows_overage(e.provider, &e.settings()));
-        let now = Utc::now();
+        let cooldowns = st.cooldowns.get(account).into_iter().flat_map(HashMap::values);
+        cooldowns.filter(move |c| c.until > now && !c.lifted_by(&snap, now, overage))
+    }
+
+    pub fn cooldowns(&self, account: &str) -> Vec<Cooldown> {
         let st = self.state.lock().unwrap();
-        st.cooldowns
-            .get(account)
-            .map(|m| {
-                m.values()
-                    .filter(|c| c.until > now && !c.lifted_by(&snap, now, overage))
-                    .map(|c| Cooldown {
-                        credits_at_limit: None,
-                        ..c.clone()
-                    })
-                    .collect()
+        self.active(&st, account, Utc::now())
+            .map(|c| Cooldown {
+                credits_at_limit: None,
+                ..c.clone()
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     pub fn billing_blocked(&self, account: &str) -> Option<String> {
@@ -338,7 +334,7 @@ impl Router {
         let now = Utc::now();
         let st = self.state.lock().unwrap();
         let block = st.billing_blocked.get(account)?;
-        (!block.cleared_by(&snap, now)).then(|| block.reason.clone())
+        (!has_room_since(&snap, block.at, now)).then(|| block.reason.clone())
     }
 }
 
@@ -392,13 +388,9 @@ mod tests {
                     model_scope: None,
                 },
             ],
-            overage_in_use: false,
-            reset_credits: 0,
-            reset_expiries: vec![],
-            credits: None,
-            extra_usage: None,
             updated_at: Some(now),
             polled_at: Some(now),
+            ..Snapshot::default()
         }
     }
 
@@ -578,44 +570,29 @@ mod tests {
     }
 
     #[test]
-    fn overage_only_when_allowed_and_nothing_else() {
-        let (_d, store, usage, router) = setup(&[("a", Provider::Claude), ("b", Provider::Claude)]);
-        let a = id(Provider::Claude, "a");
-        let b = id(Provider::Claude, "b");
-        let mut s = snap(10, 10.0, 10.0);
-        s.overage_in_use = true;
-        usage.set(&a, s);
-        usage.set(&b, snap(100, 10.0, 10.0));
-        let req = route(Provider::Claude);
-        assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b);
-        let tried: HashSet<_> = [b.clone()].into();
-        assert!(router.pick(&req, &tried).is_err());
-        store
-            .get(&a)
-            .unwrap()
-            .update_settings(|s| s.allow_overage = true)
-            .unwrap();
-        assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b);
-        assert_eq!(router.pick(&req, &tried).unwrap().id, a);
-    }
-
-    #[test]
-    fn allowed_overage_covers_an_exhausted_account_as_a_last_resort() {
-        let (_d, store, usage, router) = setup(&[("a", Provider::Claude), ("b", Provider::Claude)]);
-        let a = id(Provider::Claude, "a");
-        let b = id(Provider::Claude, "b");
-        usage.set(&a, snap(10, 100.0, 50.0));
-        usage.set(&b, snap(100, 10.0, 10.0));
-        let req = route(Provider::Claude);
-        let without_b: HashSet<_> = [b.clone()].into();
-        assert!(router.pick(&req, &without_b).is_err());
-        store
-            .get(&a)
-            .unwrap()
-            .update_settings(|s| s.allow_overage = true)
-            .unwrap();
-        assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b);
-        assert_eq!(router.pick(&req, &without_b).unwrap().id, a);
+    fn allowed_overage_is_a_last_resort() {
+        let in_overage = Snapshot {
+            overage_in_use: true,
+            ..snap(10, 10.0, 10.0)
+        };
+        for (case, past_limit) in [("in overage", in_overage), ("exhausted", snap(10, 100.0, 50.0))] {
+            let (_d, store, usage, router) = setup(&[("a", Provider::Claude), ("b", Provider::Claude)]);
+            let a = id(Provider::Claude, "a");
+            let b = id(Provider::Claude, "b");
+            usage.set(&a, past_limit);
+            usage.set(&b, snap(100, 10.0, 10.0));
+            let req = route(Provider::Claude);
+            let without_b: HashSet<_> = [b.clone()].into();
+            assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b, "{case}");
+            assert!(router.pick(&req, &without_b).is_err(), "{case}");
+            store
+                .get(&a)
+                .unwrap()
+                .update_settings(|s| s.allow_overage = true)
+                .unwrap();
+            assert_eq!(router.pick(&req, &HashSet::new()).unwrap().id, b, "{case}");
+            assert_eq!(router.pick(&req, &without_b).unwrap().id, a, "{case}");
+        }
     }
 
     #[test]
@@ -660,14 +637,17 @@ mod tests {
                 serde_json::json!({"kind": "weekly_scoped", "percent": percent,
                     "scope": {"model": {"display_name": name}}})
             };
-            crate::usage::parse_claude_usage(
-                &serde_json::json!({
-                    "five_hour": {"utilization": 10.0},
-                    "seven_day": {"utilization": 10.0},
-                    "limits": [scoped("Opus", 0.0), scoped("Fable", fable_pct)],
-                }),
-                Utc::now(),
-            )
+            let now = Utc::now();
+            let body = serde_json::json!({
+                "five_hour": {"utilization": 10.0},
+                "seven_day": {"utilization": 10.0},
+                "limits": [scoped("Opus", 0.0), scoped("Fable", fable_pct)],
+            });
+            Snapshot {
+                updated_at: Some(now),
+                polled_at: Some(now),
+                ..crate::usage::parse_claude_usage(&body, now)
+            }
         };
         let mut polled_before_the_cap = with_models(0.0);
         polled_before_the_cap.polled_at = Some(Utc::now() - chrono::Duration::hours(1));
@@ -692,6 +672,44 @@ mod tests {
         usage.set(&b, with_models(0.0));
         assert_eq!(router.pick(&fable_req, &without_a).unwrap().id, b);
         assert!(router.cooldowns(&b).is_empty());
+    }
+
+    #[test]
+    fn a_short_cooldown_does_not_shorten_a_quota_cooldown() {
+        let (_d, _s, usage, router) = setup(&[("a", Provider::Codex)]);
+        let a = id(Provider::Codex, "a");
+        let req = route(Provider::Codex);
+        let now = Utc::now();
+        let days = |n| now + chrono::Duration::days(n);
+        let brief = now + chrono::Duration::seconds(60);
+        usage.set(&a, snap(100, 10.0, 10.0));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        router.cool(&a, ACCOUNT, days(3), "Codex usage limit");
+        for reason in [UNAUTHORIZED, SHORT_THROTTLE] {
+            router.cool(&a, ACCOUNT, brief, reason);
+            assert_eq!(router.cooldowns(&a)[0].until, days(3), "{reason}");
+        }
+        router.cool(&a, ACCOUNT, days(2), "Codex usage limit");
+        assert_eq!(
+            router.cooldowns(&a)[0].until,
+            days(2),
+            "a newer quota reset replaces an older one"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        usage.set(&a, snap(100, 10.0, 10.0));
+        router.cool(&a, ACCOUNT, brief, SHORT_THROTTLE);
+        assert_eq!(
+            router.cooldowns(&a)[0].until,
+            brief,
+            "usage with room already ended the quota cooldown"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        router.cool(&a, ACCOUNT, days(3), "Codex usage limit");
+        router.cool(&a, ACCOUNT, brief, UNAUTHORIZED);
+        assert!(router.pick(&req, &HashSet::new()).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        usage.set(&a, snap(100, 10.0, 10.0));
+        assert!(router.pick(&req, &HashSet::new()).is_ok());
     }
 
     #[test]

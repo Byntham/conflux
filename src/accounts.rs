@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
@@ -137,8 +138,8 @@ impl Journal {
         self.dir.join(format!("receipt-{n}"))
     }
 
-    pub fn has_claim(&self, n: u64) -> bool {
-        self.claim_path(n).exists()
+    pub fn has_claim(&self, n: u64) -> Result<bool> {
+        Ok(self.claim_path(n).try_exists()?)
     }
 
     pub fn write_claim(&self, n: u64) -> Result<()> {
@@ -153,6 +154,11 @@ impl Journal {
     pub fn write_receipt(&self, n: u64, r: &Receipt) -> Result<()> {
         fsutil::ensure_private_dir(&self.dir)?;
         fsutil::write_json_durable(&self.receipt_path(n), r)
+    }
+
+    pub fn withdraw(&self, n: u64) -> Result<()> {
+        fsutil::remove_durable(&self.receipt_path(n))?;
+        fsutil::remove_durable(&self.claim_path(n))
     }
 
     pub fn cleanup(&self, generation: u64) -> Result<()> {
@@ -197,7 +203,8 @@ pub struct AccountEntry {
     creds: RwLock<Credentials>,
     settings: RwLock<Settings>,
     refresh: Mutex<RefreshState>,
-    pub op_lock: tokio::sync::Mutex<()>,
+    unsaved: AtomicBool,
+    pub op_lock: Arc<tokio::sync::Mutex<()>>,
     pub journal: Journal,
     accounts_dir: PathBuf,
 }
@@ -220,23 +227,12 @@ impl AccountEntry {
     }
 
     pub fn needs_login(&self) -> Option<String> {
-        match self.refresh_state() {
-            RefreshState::Rejected(r) => Some(format!("refresh rejected: {r}")),
-            RefreshState::Unknown => {
-                if self.credentials().grant.expires_at <= Utc::now() {
-                    Some("access token expired after a refresh with an unknown outcome".into())
-                } else {
-                    None
-                }
-            }
-            _ => {
-                if self.credentials().grant.expires_at <= Utc::now() {
-                    Some("access token expired".into())
-                } else {
-                    None
-                }
-            }
-        }
+        let expired = match self.refresh_state() {
+            RefreshState::Rejected(r) => return Some(format!("refresh rejected: {r}")),
+            RefreshState::Unknown => "access token expired after a refresh with an unknown outcome",
+            _ => "access token expired",
+        };
+        (self.credentials().grant.expires_at <= Utc::now()).then(|| expired.into())
     }
 
     fn creds_path(&self) -> PathBuf {
@@ -249,9 +245,26 @@ impl AccountEntry {
     pub fn apply_ok(&self, creds: Credentials) -> Result<()> {
         fsutil::write_json_durable(&self.creds_path(), &creds)?;
         let generation = creds.generation;
+        self.apply_unsaved(creds);
+        self.unsaved.store(false, Ordering::SeqCst);
+        self.journal.cleanup(generation)
+    }
+
+    pub fn apply_unsaved(&self, creds: Credentials) {
         *self.creds.write().unwrap() = creds;
+        self.unsaved.store(true, Ordering::SeqCst);
         self.set_refresh_state(RefreshState::Normal);
-        self.journal.cleanup(generation)?;
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst)
+    }
+
+    pub fn save_if_unsaved(&self) -> Result<()> {
+        if self.is_unsaved() {
+            fsutil::write_json_durable(&self.creds_path(), &self.credentials())?;
+            self.unsaved.store(false, Ordering::SeqCst);
+        }
         Ok(())
     }
 
@@ -311,7 +324,8 @@ impl Store {
             creds: RwLock::new(creds),
             settings: RwLock::new(settings),
             refresh: Mutex::new(RefreshState::Normal),
-            op_lock: tokio::sync::Mutex::new(()),
+            unsaved: AtomicBool::new(false),
+            op_lock: Arc::default(),
             accounts_dir: dir.to_path_buf(),
         })
     }
@@ -339,6 +353,10 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Option<Arc<AccountEntry>> {
         self.accounts.read().unwrap().get(id).cloned()
+    }
+
+    pub fn is_current(&self, e: &Arc<AccountEntry>) -> bool {
+        self.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e))
     }
 
     pub fn entry_for_login(&self, provider: Provider, identity: &str) -> Result<Arc<AccountEntry>> {
@@ -375,11 +393,12 @@ impl Store {
     }
 
     pub fn remove(&self, id: &str) -> Result<bool> {
-        let removed = self.accounts.write().unwrap().remove(id);
-        if removed.is_none() {
+        let mut map = self.accounts.write().unwrap();
+        if map.remove(id).is_none() {
             return Ok(false);
         }
         let deleted = self.delete_files(id);
+        drop(map);
         self.accounts_changed();
         deleted.map(|()| true)
     }
@@ -402,13 +421,16 @@ fn recover(e: &AccountEntry) -> Result<()> {
         Some(Receipt::Ok { credentials }) => {
             tracing::info!(account = %e.id, generation = n, "recovering a finished refresh from its receipt");
             e.apply_ok(*credentials)?;
+            if e.credentials().generation == n {
+                return recover(e);
+            }
         }
         Some(Receipt::Retry { next_at, retries }) => {
             e.set_refresh_state(RefreshState::RetryAt { at: next_at, retries });
         }
         Some(Receipt::Rejected { reason }) => e.set_refresh_state(RefreshState::Rejected(reason)),
         Some(Receipt::Unknown) => e.set_refresh_state(RefreshState::Unknown),
-        None if e.journal.has_claim(n) => e.set_refresh_state(RefreshState::Unknown),
+        None if e.journal.has_claim(n)? => e.set_refresh_state(RefreshState::Unknown),
         None => {}
     }
     Ok(())
@@ -463,75 +485,84 @@ pub(crate) mod tests {
         assert_eq!(e.credentials().generation, 2);
         assert_eq!(e.credentials().grant.refresh_token, "rt-2");
         assert_eq!(e.refresh_state(), RefreshState::Normal);
-        assert!(!j.has_claim(2), "journal cleaned up");
+        assert!(!j.has_claim(2).unwrap(), "journal cleaned up");
     }
 
     #[test]
-    fn recovery_bare_claim_is_unknown() {
+    fn a_newer_backoff_survives_a_late_save_and_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let c1 = sample_creds(Provider::Codex, "acct", 3);
-        write_account(dir.path(), &c1);
-        Journal::new(dir.path(), &c1.id).write_claim(4).unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert_eq!(store.get(&c1.id).unwrap().refresh_state(), RefreshState::Unknown);
+        let old = sample_creds(Provider::Muse, "u", 1);
+        write_account(dir.path(), &old);
+        let e = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
+        e.apply_unsaved(sample_creds(Provider::Muse, "u", 2));
+        let at = Utc::now() + chrono::Duration::hours(1);
+        let backoff = RefreshState::RetryAt { at, retries: 0 };
+        e.set_refresh_state(backoff.clone());
+        let credentials = Box::new(e.credentials());
+        e.journal.write_receipt(2, &Receipt::Ok { credentials }).unwrap();
+        let retry = Receipt::Retry {
+            next_at: at,
+            retries: 0,
+        };
+        e.journal.write_receipt(3, &retry).unwrap();
+        let restarted = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
+        assert_eq!(restarted.credentials().generation, 2);
+        assert_eq!(restarted.refresh_state(), backoff);
+
+        write_account(dir.path(), &old);
+        e.save_if_unsaved().unwrap();
+        assert_eq!(e.refresh_state(), backoff);
+        let saved = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
+        assert_eq!(saved.credentials().generation, 2);
     }
 
     #[test]
-    fn recovery_unknown_receipt_is_unknown() {
+    fn a_withdrawn_claim_leaves_the_account_ready() {
         let dir = tempfile::tempdir().unwrap();
-        let c1 = sample_creds(Provider::Claude, "u2", 1);
-        write_account(dir.path(), &c1);
-        let j = Journal::new(dir.path(), &c1.id);
-        j.write_claim(2).unwrap();
-        j.write_receipt(2, &Receipt::Unknown).unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert_eq!(store.get(&c1.id).unwrap().refresh_state(), RefreshState::Unknown);
-    }
-
-    #[test]
-    fn recovery_ignores_stale_generations() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = sample_creds(Provider::Claude, "u3", 5);
+        let c = sample_creds(Provider::Claude, "u", 1);
         write_account(dir.path(), &c);
         let j = Journal::new(dir.path(), &c.id);
-        j.write_claim(5).unwrap();
-        j.write_receipt(5, &Receipt::Rejected { reason: "old".into() }).unwrap();
+        j.write_claim(2).unwrap();
+        j.write_receipt(2, &Receipt::Unknown).unwrap();
+        j.withdraw(2).unwrap();
         let store = Store::load(dir.path()).unwrap();
         assert_eq!(store.get(&c.id).unwrap().refresh_state(), RefreshState::Normal);
     }
 
     #[test]
-    fn recovery_retry_and_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = sample_creds(Provider::Claude, "ra", 1);
-        let b = sample_creds(Provider::Claude, "rb", 1);
-        write_account(dir.path(), &a);
-        write_account(dir.path(), &b);
-        let ja = Journal::new(dir.path(), &a.id);
-        ja.write_claim(2).unwrap();
+    fn recovery_restores_what_the_journal_recorded() {
         let at = Utc::now();
-        ja.write_receipt(
-            2,
-            &Receipt::Retry {
-                next_at: at,
-                retries: 1,
-            },
-        )
-        .unwrap();
-        let jb = Journal::new(dir.path(), &b.id);
-        jb.write_claim(2).unwrap();
-        jb.write_receipt(
-            2,
-            &Receipt::Rejected {
+        let rejected = || {
+            Some(Receipt::Rejected {
                 reason: "invalid_grant".into(),
-            },
-        )
-        .unwrap();
-        let store = Store::load(dir.path()).unwrap();
-        assert!(matches!(
-            store.get(&a.id).unwrap().refresh_state(),
-            RefreshState::RetryAt { retries: 1, .. }
-        ));
-        assert!(store.get(&b.id).unwrap().needs_login().is_some());
+            })
+        };
+        let retry = Some(Receipt::Retry {
+            next_at: at,
+            retries: 1,
+        });
+        for (case, generation, receipt, expected) in [
+            ("a bare claim", 2, None, RefreshState::Unknown),
+            ("an unknown receipt", 2, Some(Receipt::Unknown), RefreshState::Unknown),
+            ("a stale generation", 1, rejected(), RefreshState::Normal),
+            ("a retry", 2, retry, RefreshState::RetryAt { at, retries: 1 }),
+            (
+                "a rejection",
+                2,
+                rejected(),
+                RefreshState::Rejected("invalid_grant".into()),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let c = sample_creds(Provider::Claude, "u", 1);
+            write_account(dir.path(), &c);
+            let j = Journal::new(dir.path(), &c.id);
+            j.write_claim(generation).unwrap();
+            if let Some(receipt) = receipt {
+                j.write_receipt(generation, &receipt).unwrap();
+            }
+            let store = Store::load(dir.path()).unwrap();
+            assert_eq!(store.get(&c.id).unwrap().refresh_state(), expected, "{case}");
+        }
     }
 }

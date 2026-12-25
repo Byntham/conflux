@@ -19,6 +19,7 @@ use crate::app::App;
 use crate::refresh::RefreshResult;
 use crate::requests::{self, BodyScanner, RequestRecord, ResponseTap, TokenUsage};
 use crate::router::{self, NoAccount, RouteRequest};
+use crate::usage::{header as header_str, parse_reset};
 
 pub(crate) const MAX_REQUEST_BODY: usize = 1024 * 1024 * 1024;
 const MAX_REJECTION_BODY: usize = 1024 * 1024;
@@ -196,13 +197,6 @@ pub fn apply_account_auth(provider: Provider, account: &AccountEntry, h: &mut He
     }
 }
 
-fn header_str<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    h.get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
 pub fn claude_session(h: &HeaderMap, body: &Value) -> Option<String> {
     if let Some(s) = header_str(h, "x-claude-code-session-id") {
         return Some(s.to_string());
@@ -311,15 +305,6 @@ pub enum Rejection {
     },
 }
 
-fn parse_epoch_or_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
-    let raw = raw.trim();
-    if let Ok(n) = raw.parse::<f64>() {
-        let secs = if n > 1e12 { n / 1000.0 } else { n };
-        return Utc.timestamp_opt(secs as i64, 0).single();
-    }
-    DateTime::parse_from_rfc3339(raw).ok().map(|d| d.with_timezone(&Utc))
-}
-
 fn retry_after(h: &HeaderMap, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     header_str(h, "retry-after")
         .and_then(|v| v.parse::<i64>().ok())
@@ -334,8 +319,7 @@ fn model_scope_or_account(model: Option<&str>) -> String {
 
 pub fn classify_claude_429(h: &HeaderMap, model: Option<&str>, now: DateTime<Utc>) -> Rejection {
     let status = |tag: &str| header_str(h, &format!("anthropic-ratelimit-unified-{tag}status")).map(str::to_lowercase);
-    let reset =
-        |tag: &str| header_str(h, &format!("anthropic-ratelimit-unified-{tag}reset")).and_then(parse_epoch_or_rfc3339);
+    let reset = |tag: &str| header_str(h, &format!("anthropic-ratelimit-unified-{tag}reset")).and_then(parse_reset);
     let util_full = |tag: &str| {
         header_str(h, &format!("anthropic-ratelimit-unified-{tag}-utilization"))
             .and_then(|v| v.parse::<f64>().ok())

@@ -565,7 +565,7 @@ pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -
     }
     let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
     let (usage, owned) = (app.usage.clone(), e.clone());
-    let redeemed = tokio::spawn(async move { usage.redeem_codex_reset(&owned).await })
+    let redeemed = tokio::spawn(async move { usage.redeem_reset(&owned, None).await })
         .await
         .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
     match redeemed? {

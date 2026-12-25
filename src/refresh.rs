@@ -50,18 +50,25 @@ impl Refresher {
         }
     }
 
-    pub fn store(&self) -> &Arc<Store> {
-        &self.store
-    }
-
-    #[allow(dead_code)]
     pub async fn close_gate(&self) {
-        *self.gate.write().await = false;
+        let mut gate = self.gate.write().await;
+        self.save_unsaved().await;
+        *gate = false;
     }
 
-    #[allow(dead_code)]
     pub async fn open_gate(&self) {
         *self.gate.write().await = true;
+    }
+
+    async fn save_unsaved(&self) {
+        for e in self.store.all().into_iter().filter(|e| e.is_unsaved()) {
+            let _op = e.op_lock.lock().await;
+            if self.store.is_current(&e)
+                && let Err(err) = e.save_if_unsaved()
+            {
+                tracing::error!(account = %e.id, "could not save refreshed tokens; they stay in memory: {err:#}");
+            }
+        }
     }
 
     pub async fn refresh(self: &Arc<Self>, e: &Arc<AccountEntry>) -> RefreshResult {
@@ -87,7 +94,7 @@ impl Refresher {
             return RefreshResult::GateClosed;
         }
         let _op = e.op_lock.lock().await;
-        if !self.store.get(&e.id).is_some_and(|current| Arc::ptr_eq(&current, e)) {
+        if !self.store.is_current(e) {
             return RefreshResult::LocalError("account was removed".into());
         }
         if rejected_generation.is_some_and(|g| g != e.credentials().generation) {
@@ -99,6 +106,9 @@ impl Refresher {
     }
 
     async fn refresh_locked(&self, e: &AccountEntry) -> RefreshResult {
+        if let Err(err) = e.save_if_unsaved() {
+            return RefreshResult::LocalError(err.to_string());
+        }
         let creds = e.credentials();
         if creds.generation == 0 {
             return RefreshResult::LocalError("account has never logged in".into());
@@ -112,9 +122,13 @@ impl Refresher {
 
         let mut retries = 0u32;
         let repeatable = e.provider == Provider::Muse;
+        let claimed = match e.journal.has_claim(n) {
+            Ok(claimed) => claimed,
+            Err(err) => return RefreshResult::LocalError(format!("journal unreadable: {err}")),
+        };
         match e.journal.read_receipt(n) {
             Ok(None) => {
-                if e.journal.has_claim(n) && !repeatable {
+                if claimed && !repeatable {
                     e.set_refresh_state(RefreshState::Unknown);
                     return RefreshResult::Unknown;
                 }
@@ -147,12 +161,11 @@ impl Refresher {
             Err(err) => return RefreshResult::LocalError(format!("journal unreadable: {err}")),
         }
 
-        if !e.journal.has_claim(n)
-            && let Err(err) = e.journal.write_claim(n)
-        {
-            return RefreshResult::LocalError(err.to_string());
-        }
-        if let Err(err) = e.journal.write_receipt(n, &Receipt::Unknown) {
+        let claim = if claimed { Ok(()) } else { e.journal.write_claim(n) };
+        if let Err(err) = claim.and_then(|()| e.journal.write_receipt(n, &Receipt::Unknown)) {
+            if !claimed && let Err(err) = e.journal.withdraw(n) {
+                tracing::error!(account = %e.id, "could not withdraw an unused claim: {err:#}");
+            }
             return RefreshResult::LocalError(err.to_string());
         }
 
@@ -177,18 +190,12 @@ impl Refresher {
                     next.email = ident.email.or(next.email);
                     next.plan = ident.plan_type.or(next.plan);
                 }
-                if let Err(err) = e.journal.write_receipt(
-                    n,
-                    &Receipt::Ok {
-                        credentials: Box::new(next.clone()),
-                    },
-                ) {
-                    tracing::error!(account = %e.id, "could not write ok receipt: {err}");
-                    return RefreshResult::LocalError(err.to_string());
-                }
-                if let Err(err) = e.apply_ok(next) {
-                    tracing::error!(account = %e.id, "could not write account file: {err}");
-                    return RefreshResult::LocalError(err.to_string());
+                let credentials = Box::new(next.clone());
+                let receipt = e.journal.write_receipt(n, &Receipt::Ok { credentials });
+                e.apply_unsaved(next);
+                let saved = e.save_if_unsaved();
+                if let Err(err) = receipt.and(saved).and_then(|()| e.journal.cleanup(n)) {
+                    tracing::error!(account = %e.id, "refreshed tokens are not fully saved: {err:#}");
                 }
                 RefreshResult::Refreshed
             }
@@ -238,8 +245,13 @@ impl Refresher {
         if !*gate {
             bail!("the hub is moving; logins are paused");
         }
-        let e = self.store.entry_for_login(t.provider, &t.identity)?;
-        let _op = e.op_lock.lock().await;
+        let (e, _op) = loop {
+            let e = self.store.entry_for_login(t.provider, &t.identity)?;
+            let op = e.op_lock.clone().lock_owned().await;
+            if self.store.is_current(&e) {
+                break (e, op);
+            }
+        };
         let old = e.credentials();
         let n = old.generation + 1;
         let creds = Credentials {
@@ -267,8 +279,6 @@ impl Refresher {
                 },
             )
             .and_then(|_| e.apply_ok(creds));
-        drop(_op);
-        drop(gate);
         if result.is_err() {
             self.store.forget_if_unsaved(&e.id);
         }
@@ -294,7 +304,12 @@ impl Refresher {
 
     pub async fn run_scheduler(self: Arc<Self>) {
         loop {
-            let open = *self.gate.read().await;
+            let gate = self.gate.read().await;
+            let open = *gate;
+            if open {
+                self.save_unsaved().await;
+            }
+            drop(gate);
             let now = Utc::now();
             for e in self.store.all().into_iter().filter(|_| open) {
                 if Self::due(&e, now) {
