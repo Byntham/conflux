@@ -210,11 +210,7 @@ async fn connect(
     let mut req = url
         .into_client_request()
         .map_err(|e| ConnectError::Failed(e.to_string()))?;
-    for (k, v) in upstream_headers(client_headers, account) {
-        if let Some(k) = k {
-            req.headers_mut().insert(k, v);
-        }
-    }
+    req.headers_mut().extend(upstream_headers(client_headers, account));
     match dial(req).await {
         Ok((ws, resp)) => {
             app.usage.observe_headers(&account.id, Provider::Codex, resp.headers());

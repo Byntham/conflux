@@ -184,7 +184,7 @@ async fn keeps_a_client_websocket_beta() {
 }
 
 #[tokio::test]
-async fn adding_the_websocket_beta_keeps_the_clients_other_betas() {
+async fn every_client_header_line_reaches_codex_with_the_websocket_beta_added() {
     let h = Harness::new().await;
     h.add(Provider::Codex, "c").await;
     let mut req = format!("ws://127.0.0.1:{}/v1/responses", h.port)
@@ -192,6 +192,7 @@ async fn adding_the_websocket_beta_keeps_the_clients_other_betas() {
         .unwrap();
     for beta in ["first=v1", "second=v1"] {
         req.headers_mut().append("openai-beta", beta.parse().unwrap());
+        req.headers_mut().append("x-repeated", beta.parse().unwrap());
     }
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     ws.send(create("m")).await.unwrap();
@@ -201,6 +202,7 @@ async fn adding_the_websocket_beta_keeps_the_clients_other_betas() {
         headers[0]["openai-beta"],
         "first=v1,second=v1,responses_websockets=2026-02-06"
     );
+    assert_eq!(headers[0].get_all("x-repeated").iter().count(), 2);
 }
 
 #[tokio::test]
