@@ -101,17 +101,12 @@ fn peer_name(peer: &Peer, address: IpAddr) -> String {
 }
 
 async fn tailnet_status(app: &App) -> Result<Value, ApiError> {
-    let tailscale = app.tailscale.clone();
-    tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Tailscale is not running on the hub".into(),
-            )
-        })
+    tailnet::read_status(&app.tailscale).await.ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Tailscale is not running on the hub".into(),
+        )
+    })
 }
 
 async fn probe(app: &App, address: IpAddr) -> &'static str {
@@ -405,12 +400,7 @@ impl Waiting {
         let stopped = self.stopped();
         tokio::pin!(stopped);
         loop {
-            let tailscale = self.tailscale.clone();
-            let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-                .await
-                .ok()
-                .flatten();
-            if let Some(status) = status {
+            if let Some(status) = tailnet::read_status(&self.tailscale).await {
                 found = TailnetSelf::from_status(&status);
                 let mut hosts = access::local_hosts(self.port);
                 hosts.extend(found.host_headers(self.port));
@@ -535,23 +525,18 @@ pub fn update_this_machine<H: update::Handoff>(
         .as_ref()
         .is_none_or(|only| only.iter().any(|name| name == hostname))
     {
-        let obstacle = if !update::is_newer(version, update::CURRENT) {
-            Some("already up to date")
+        let mut skip = |reason| skipped.push(json!({ "machine": hostname, "reason": reason }));
+        if !update::is_newer(version, update::CURRENT) {
+            skip("already up to date");
         } else if !updater.claim(version) {
-            Some("already updating")
+            skip("already updating");
         } else {
-            None
-        };
-        match obstacle {
-            Some(reason) => skipped.push(json!({ "machine": hostname, "reason": reason })),
-            None => {
-                started.push(hostname.to_string());
-                tokio::spawn(
-                    updater
-                        .clone()
-                        .run_claimed(version.to_string(), lifecycle.clone(), handoff),
-                );
-            }
+            started.push(hostname.to_string());
+            tokio::spawn(
+                updater
+                    .clone()
+                    .run_claimed(version.to_string(), lifecycle.clone(), handoff),
+            );
         }
     }
     json!({ "version": version, "started": started, "skipped": skipped })
@@ -651,10 +636,7 @@ impl Waiting {
     }
 
     async fn online_peers(&self) -> Option<Vec<Peer>> {
-        let tailscale = self.tailscale.clone();
-        let status = tokio::task::spawn_blocking(move || tailnet::status(&tailscale))
-            .await
-            .ok()??;
+        let status = tailnet::read_status(&self.tailscale).await?;
         Some(tailnet::online_peers(&status))
     }
 

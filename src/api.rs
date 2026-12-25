@@ -85,6 +85,10 @@ fn not_found(what: &str) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, format!("{what} not found"))
 }
 
+fn bad_request(message: &str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, message.into())
+}
+
 #[derive(Serialize)]
 pub struct AccountView {
     pub id: String,
@@ -492,27 +496,19 @@ pub async fn update_account(
 ) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
     if patch.credit_mode.is_some() && !e.provider.has_credit_balance() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "use conflux credits only for Codex and Grok accounts".into(),
-        ));
+        return Err(bad_request("use conflux credits only for Codex and Grok accounts"));
     }
     if patch.allow_overage.is_some() && e.provider != Provider::Claude {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Claude supports overage. Use conflux credits for Codex and Grok".into(),
+        return Err(bad_request(
+            "only Claude supports overage. Use conflux credits for Codex and Grok",
         ));
     }
     if patch.auto_reset.is_some() && e.provider != Provider::Codex {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Codex accounts have banked resets".into(),
-        ));
+        return Err(bad_request("only Codex accounts have banked resets"));
     }
     if patch.keep_rolling.is_some() && !crate::keeprolling::supported(e.provider) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Claude, Codex and Muse accounts have a five-hour window".into(),
+        return Err(bad_request(
+            "only Claude, Codex and Muse accounts have a five-hour window",
         ));
     }
     let settings = e.update_settings(|s| {
@@ -560,10 +556,7 @@ pub async fn poll_usage(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
 pub async fn redeem_reset(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<Json<AccountView>> {
     let e = account(&app, &id)?;
     if e.provider != Provider::Codex {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "only Codex accounts have banked resets".into(),
-        ));
+        return Err(bad_request("only Codex accounts have banked resets"));
     }
     let refused = |why: &str| Err(ApiError(StatusCode::CONFLICT, why.into()));
     let (usage, owned) = (app.usage.clone(), e.clone());

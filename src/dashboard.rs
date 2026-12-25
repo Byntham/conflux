@@ -82,13 +82,10 @@ pub async fn icon() -> Response {
 }
 
 pub fn hub_name(app: &App, request_host: Option<&str>) -> String {
-    let requested = request_host
-        .and_then(|h| h.rsplit_once(':').map(|(name, _)| name).or(Some(h)))
-        .unwrap_or("");
-    if requested.is_empty() || ["127.0.0.1", "localhost", "[::1]"].contains(&requested) {
-        return app.network_name();
+    match request_host.and_then(|h| h.rsplit_once(':')) {
+        None | Some(("127.0.0.1" | "localhost" | "[::1]", _)) => app.network_name(),
+        Some((name, _)) => name.to_string(),
     }
-    requested.to_string()
 }
 
 pub fn install_unless_running(port: u16) -> String {
