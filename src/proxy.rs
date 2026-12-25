@@ -622,7 +622,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             );
         }
         Err(e) => {
-            tracing::warn!("could not read a request body: {e}");
+            tracing::warn!("could not read a request body: {:#}", anyhow::Error::new(e));
             return provider_error(
                 provider,
                 StatusCode::BAD_REQUEST,

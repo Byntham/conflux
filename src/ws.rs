@@ -234,13 +234,11 @@ pub async fn stop_requested(rx: &mut tokio::sync::watch::Receiver<bool>) {
 
 async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstream: String, guest: Option<String>) {
     let mut access_changed = app.guests.watch();
-    let mut shutdown = app.ws_shutdown.subscribe();
     let mut drain = app.lifecycle.watch_drain();
     let first = loop {
         let msg = tokio::select! {
             biased;
             msg = client.recv() => msg,
-            () = stop_requested(&mut shutdown) => None,
             () = stop_requested(&mut drain) => None,
         };
         match msg {
@@ -261,7 +259,10 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
     let warmup = frame.warmup;
     let mut turns = TurnTracker { running: frame.creates };
     let mut route = first_frame_route(&headers, frame);
-    let url = upstream.replacen("http", "ws", 1);
+    let url = match upstream.strip_prefix("http") {
+        Some(rest) => format!("ws{rest}"),
+        None => upstream,
+    };
     let started = Instant::now();
     let mut cooldowns = app.router.watch_cooldowns();
 
@@ -362,6 +363,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
         .await;
     }
 
+    let mut shutdown = app.ws_shutdown.subscribe();
     let header_session = proxy::codex_session(&headers, &Value::Null);
     loop {
         tokio::select! {
