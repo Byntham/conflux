@@ -205,6 +205,7 @@ const state = {
   dashboard: null,
   waiting: null,
   hubs: null,
+  hubFailure: null,
   node: null,
   busy: null,
   failure: null,
@@ -277,7 +278,7 @@ const UNREADABLE = { kind: "problem", message: "This app can't read conflux's st
 async function load() {
   state.now = Date.now();
   state.lastRefresh = state.now;
-  const next = { node: null, dashboard: null, waiting: null, hubs: null, phase: UNREADABLE };
+  const next = { node: null, dashboard: null, waiting: null, hubs: null, hubFailure: null, phase: UNREADABLE };
   try {
     state.local = (await call("local")) || state.local;
     applyAccent();
@@ -304,9 +305,13 @@ async function load() {
       const waiting = status.status === 200 ? parse(status.body) : null;
       if (waiting && Array.isArray(waiting.machines)) next.waiting = waiting;
       next.hubs = state.hubs;
+      next.hubFailure = state.hubFailure;
       if (state.open || !next.hubs) {
         const found = await get("/conflux/api/hubs");
-        next.hubs = found.status === 200 ? ((parse(found.body) || {}).hubs || []) : [];
+        const fields = parse(found.body) || {};
+        const searched = found.status === 200 && Array.isArray(fields.hubs);
+        next.hubs = searched ? fields.hubs : [];
+        next.hubFailure = searched ? null : fields.error || "conflux gave no usable answer";
       }
     } else if (node && node.hub_link && !node.hub_link.connected) {
       next.phase = { kind: "hubUnreachable" };
@@ -394,7 +399,8 @@ const sameState = (a, b) => a.kind === b.kind && a.until === b.until && a.count 
 function quotaFull(account, now) {
   const updated = time(account.usage.updated_at);
   const fresh = updated != null && now - updated < 30 * 60 * 1000;
-  if (account.allow_overage || (!fresh && account.provider !== "codex" && account.provider !== "grok")) return false;
+  if (!fresh && account.provider !== "codex" && account.provider !== "grok") return false;
+  if (account.allow_overage && (account.usage.overage_in_use || account.usage.extra_usage?.enabled !== false)) return false;
   return account.usage.overage_in_use || account.usage.windows.some(w => {
     const resets = time(w.resets_at);
     return w.model_scope == null && w.used_pct >= 100 && (resets == null ? fresh : resets > now);
@@ -658,6 +664,7 @@ const button = (label, action, { accent = false, arg = "" } = {}) =>
   `<button class="${accent ? "accent" : ""}" data-action="${action}" data-arg="${esc(arg)}"${state.busy ? " disabled" : ""}>${esc(label)}</button>`;
 
 function waitingDetail() {
+  if (state.hubFailure) return `Couldn't look for your hub: ${state.hubFailure}.`;
   const hubs = state.hubs;
   if (hubs.length === 0) return "No hub found on your tailnet. On your hub's dashboard, open Machines and click Find machines.";
   if (hubs.length === 1 && hubs[0].guest) {
