@@ -83,7 +83,8 @@ pub async fn icon() -> Response {
 
 pub fn hub_name(app: &App, request_host: Option<&str>) -> String {
     match request_host.and_then(|h| h.rsplit_once(':')) {
-        None | Some(("127.0.0.1" | "localhost" | "[::1]", _)) => app.network_name(),
+        None | Some(("127.0.0.1" | "localhost", _)) => app.network_name(),
+        Some((name, _)) if name.starts_with('[') => app.network_name(),
         Some((name, _)) => name.to_string(),
     }
 }
@@ -158,7 +159,10 @@ pub async fn data(
     let mut state = json!(app.hub_state.get());
     if !owner {
         state = json!({ "state": state["state"] });
+        let now = chrono::Utc::now();
         for account in &mut accounts {
+            let trusted = account.usage.is_fresh(now) || account.credit_mode.is_some();
+            account.serves_past_limit &= trusted && account.usage.exhausted(now);
             account.email = None;
             account.usage.credits = None;
             account.usage.reset_expiries.clear();

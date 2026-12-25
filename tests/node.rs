@@ -1037,6 +1037,74 @@ async fn ask(hub: &Harness, method: Method, path: &str, body: Value) -> (StatusC
 }
 
 #[tokio::test]
+async fn guests_learn_that_an_account_past_its_limit_still_serves() {
+    let tailnet = Tailnet::new();
+    let hub = hub_on(&tailnet).await;
+    let account = hub.add(Provider::Claude, "a").await;
+    let entry = hub.app.store.get(&account).unwrap();
+    entry.update_settings(|s| s.allow_overage = true).unwrap();
+    let approved = conflux::guests::Guest {
+        approved: true,
+        ..Default::default()
+    };
+    hub.app.guests.set("n2", approved).unwrap();
+    tailnet.calls_from(&hub, whois(2, &[]));
+
+    for (used, extra_usage, serves) in [(20, true, false), (100, false, false), (100, true, true)] {
+        let usage = json!({
+            "extra_usage": {"is_enabled": extra_usage},
+            "five_hour": {"utilization": used, "resets_at": "2099-01-01T00:00:00Z"}
+        });
+        hub.reply("at-a", common::Reply::Json(200, vec![], usage.to_string()));
+        hub.app.usage.poll(&entry).await.unwrap();
+        let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+        let seen = &dashboard["accounts"][0];
+        assert_eq!(dashboard["guest"], true);
+        assert_eq!(
+            seen["serves_past_limit"] == true,
+            serves,
+            "{used}% used, extra usage {extra_usage}"
+        );
+        assert_eq!(seen["allow_overage"], false, "the owner's billing choice stays private");
+    }
+
+    let codex = hub.add(Provider::Codex, "c").await;
+    let entry = hub.app.store.get(&codex).unwrap();
+    entry
+        .update_settings(|s| s.credit_mode = conflux::accounts::CreditMode::Pool)
+        .unwrap();
+    let usage = json!({
+        "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 4070908800u64, "limit_window_seconds": 18000}},
+        "credits": {"has_credits": true, "unlimited": false, "balance": "5"}
+    });
+    hub.reply("at-c", common::Reply::Json(200, vec![], usage.to_string()));
+    hub.app.usage.poll(&entry).await.unwrap();
+    hub.app.usage.invalidate(&account);
+    hub.app.usage.invalidate(&codex);
+    for (user, claude_serves) in [(2, Value::Null), (1, json!(true))] {
+        tailnet.calls_from(&hub, whois(user, &[]));
+        let (_, dashboard) = ask(&hub, Method::GET, "/conflux/api/dashboard", Value::Null).await;
+        let serves = |id: &str| {
+            let accounts = dashboard["accounts"].as_array().unwrap();
+            accounts.iter().find(|a| a["id"] == id).unwrap()["serves_past_limit"].clone()
+        };
+        assert_eq!(serves(&account), claude_serves, "the router ignores old Claude limits");
+        assert_eq!(serves(&codex), true, "the router still trusts old Codex limits");
+    }
+}
+
+#[tokio::test]
+async fn install_commands_name_the_hub_when_the_dashboard_is_opened_by_ipv6_address() {
+    let hub = Harness::new().await;
+    let host = format!("[fd7a:115c:a1e0::1]:{}", hub.port);
+    hub.app.allowed_hosts.write().unwrap().push(host.clone());
+    let r = hub.http.get(format!("{}/conflux/api/dashboard", hub.base));
+    let dashboard: Value = r.header("host", host).send().await.unwrap().json().await.unwrap();
+    let command = dashboard["add_machine"]["command"].as_str().unwrap();
+    assert!(command.ends_with(" -- hub-under-test"), "{command}");
+}
+
+#[tokio::test]
 async fn guests_see_the_hub_and_their_own_machines_and_change_nothing() {
     let tailnet = Tailnet::new();
     let hub = hub_on(&tailnet).await;

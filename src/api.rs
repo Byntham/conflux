@@ -97,6 +97,8 @@ pub struct AccountView {
     pub plan: Option<String>,
     pub enabled: bool,
     pub allow_overage: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub serves_past_limit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_mode: Option<CreditMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,13 +130,16 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
     let c = e.credentials();
     let s = e.settings();
     let usage = app.usage.get(&e.id);
+    let allow_overage = usage.allows_overage(e.provider, &s);
     AccountView {
         id: e.id.clone(),
         provider: e.provider.to_string(),
         email: c.email,
         plan: c.plan,
         enabled: s.enabled,
-        allow_overage: usage.allows_overage(e.provider, &s),
+        allow_overage,
+        serves_past_limit: allow_overage
+            && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled)),
         credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
         auto_reset: (e.provider == Provider::Codex).then_some(s.auto_reset),
         keep_rolling: crate::keeprolling::supported(e.provider).then_some(s.keep_rolling),
