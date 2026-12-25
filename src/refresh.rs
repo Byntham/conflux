@@ -190,17 +190,12 @@ impl Refresher {
                     next.email = ident.email.or(next.email);
                     next.plan = ident.plan_type.or(next.plan);
                 }
-                if let Err(err) = e.journal.write_receipt(
-                    n,
-                    &Receipt::Ok {
-                        credentials: Box::new(next.clone()),
-                    },
-                ) {
-                    tracing::error!(account = %e.id, "could not write ok receipt: {err}");
-                }
+                let credentials = Box::new(next.clone());
+                let receipt = e.journal.write_receipt(n, &Receipt::Ok { credentials });
                 e.apply_unsaved(next);
-                if let Err(err) = e.save_if_unsaved() {
-                    tracing::error!(account = %e.id, "could not save refreshed tokens; they stay in memory: {err:#}");
+                let saved = e.save_if_unsaved();
+                if let Err(err) = receipt.and(saved).and_then(|()| e.journal.cleanup(n)) {
+                    tracing::error!(account = %e.id, "refreshed tokens are not fully saved: {err:#}");
                 }
                 RefreshResult::Refreshed
             }

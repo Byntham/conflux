@@ -262,10 +262,8 @@ impl AccountEntry {
 
     pub fn save_if_unsaved(&self) -> Result<()> {
         if self.is_unsaved() {
-            let creds = self.credentials();
-            fsutil::write_json_durable(&self.creds_path(), &creds)?;
+            fsutil::write_json_durable(&self.creds_path(), &self.credentials())?;
             self.unsaved.store(false, Ordering::SeqCst);
-            self.journal.cleanup(creds.generation)?;
         }
         Ok(())
     }
@@ -395,11 +393,12 @@ impl Store {
     }
 
     pub fn remove(&self, id: &str) -> Result<bool> {
-        let removed = self.accounts.write().unwrap().remove(id);
-        if removed.is_none() {
+        let mut map = self.accounts.write().unwrap();
+        if map.remove(id).is_none() {
             return Ok(false);
         }
         let deleted = self.delete_files(id);
+        drop(map);
         self.accounts_changed();
         deleted.map(|()| true)
     }
@@ -422,6 +421,7 @@ fn recover(e: &AccountEntry) -> Result<()> {
         Some(Receipt::Ok { credentials }) => {
             tracing::info!(account = %e.id, generation = n, "recovering a finished refresh from its receipt");
             e.apply_ok(*credentials)?;
+            return recover(e);
         }
         Some(Receipt::Retry { next_at, retries }) => {
             e.set_refresh_state(RefreshState::RetryAt { at: next_at, retries });
@@ -487,21 +487,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_late_save_keeps_a_newer_backoff() {
+    fn a_newer_backoff_survives_a_late_save_and_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let old = sample_creds(Provider::Muse, "u", 1);
         write_account(dir.path(), &old);
         let e = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
         e.apply_unsaved(sample_creds(Provider::Muse, "u", 2));
-        let backoff = RefreshState::RetryAt {
-            at: Utc::now() + chrono::Duration::hours(1),
+        let at = Utc::now() + chrono::Duration::hours(1);
+        let backoff = RefreshState::RetryAt { at, retries: 0 };
+        e.set_refresh_state(backoff.clone());
+        let credentials = Box::new(e.credentials());
+        e.journal.write_receipt(2, &Receipt::Ok { credentials }).unwrap();
+        let retry = Receipt::Retry {
+            next_at: at,
             retries: 0,
         };
-        e.set_refresh_state(backoff.clone());
+        e.journal.write_receipt(3, &retry).unwrap();
+        let restarted = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
+        assert_eq!(restarted.credentials().generation, 2);
+        assert_eq!(restarted.refresh_state(), backoff);
+
+        write_account(dir.path(), &old);
         e.save_if_unsaved().unwrap();
         assert_eq!(e.refresh_state(), backoff);
         let saved = Store::load(dir.path()).unwrap().get(&old.id).unwrap();
         assert_eq!(saved.credentials().generation, 2);
+    }
+
+    #[test]
+    fn a_withdrawn_claim_leaves_the_account_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = sample_creds(Provider::Claude, "u", 1);
+        write_account(dir.path(), &c);
+        let j = Journal::new(dir.path(), &c.id);
+        j.write_claim(2).unwrap();
+        j.write_receipt(2, &Receipt::Unknown).unwrap();
+        j.withdraw(2).unwrap();
+        let store = Store::load(dir.path()).unwrap();
+        assert_eq!(store.get(&c.id).unwrap().refresh_state(), RefreshState::Normal);
     }
 
     #[test]

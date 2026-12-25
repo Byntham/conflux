@@ -2575,9 +2575,13 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
     ));
     let (refresher, account) = (h.app.refresher.clone(), e.clone());
     let refresh = tokio::spawn(async move { refresher.refresh(&account).await });
-    while h.fake.hits.lock().unwrap().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while h.fake.hits.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let unknown = std::fs::read(&receipt).unwrap();
     for path in [&receipt, &account_file] {
         std::fs::remove_file(path).unwrap();
@@ -2610,6 +2614,7 @@ async fn rotated_tokens_survive_a_disk_that_cannot_store_them() {
         "a restart before the save never sends the old token again"
     );
     h.app.refresher.close_gate().await;
+    assert!(receipt.exists(), "the claim stays until the next refresh succeeds");
     let reloaded = conflux::accounts::Store::load(&accounts).unwrap();
     let e = reloaded.get(&id).unwrap();
     assert_eq!(e.credentials().grant.refresh_token, "rt-new");
