@@ -1579,3 +1579,31 @@ async fn on_routes_a_node_that_is_no_longer_a_guest() {
     assert!(setup::routing(&paths.config_dir), "{ran:?}");
     assert!(!Config::load(&paths).unwrap().route_once_approved);
 }
+
+#[tokio::test]
+async fn an_unreadable_request_body_is_not_blamed_on_the_hub() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let hub = Harness::new().await;
+    let n = start_node(hub.port).await;
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", n.port)).await.unwrap();
+    let request = format!(
+        "POST /v1/responses HTTP/1.1\r\nhost: 127.0.0.1:{}\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{{}}\r\nnot-a-size\r\n",
+        n.port
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    assert!(answer.contains("could not read the request body"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_client_that_closes_first_gets_a_close_back_through_the_node() {
+    let hub = Harness::new().await;
+    hub.add(Provider::Codex, "c").await;
+    let n = start_node(hub.port).await;
+    let mut ws = codex_ws(&n).await.unwrap();
+    ws.close(None).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
+}
