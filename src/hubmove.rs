@@ -239,7 +239,7 @@ pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) ->
 }
 
 #[derive(Deserialize)]
-pub struct Commit {
+pub struct Transfer {
     id: String,
 }
 
@@ -254,7 +254,7 @@ fn not_the_target() -> Response {
 pub async fn commit(
     State(app): State<Arc<App>>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
-    Json(req): Json<Commit>,
+    Json(req): Json<Transfer>,
 ) -> Response {
     let state = app.hub_state.get();
     let (HubState::Moving { id, hub, address } | HubState::Retired { id, hub, address }) = state.clone() else {
@@ -267,12 +267,14 @@ pub async fn commit(
         return not_the_target();
     }
     if matches!(state, HubState::Moving { .. }) {
-        match app
-            .hub_state
-            .compare_and_set(&state, HubState::Retired { id, hub, address })
-        {
+        let retired = HubState::Retired {
+            id,
+            hub: hub.clone(),
+            address,
+        };
+        match app.hub_state.compare_and_set(&state, retired) {
             Ok(true) => {
-                tokio::spawn(follow_new_hub(app.clone()));
+                tokio::spawn(follow_new_hub(app.clone(), hub.clone()));
             }
             Ok(false) if matches!(app.hub_state.get(), HubState::Retired { id, .. } if id == req.id) => {}
             Ok(false) => return commit_response(false),
@@ -282,21 +284,14 @@ pub async fn commit(
     if let Err(e) = finish_retirement(&app.paths, &req.id) {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
-    if let Some(hub) = app.redirect_hub() {
-        app.machines.broadcast(&crate::machines::hub_moved(&hub));
-    }
+    app.machines.broadcast(&crate::machines::hub_moved(&hub));
     commit_response(true)
-}
-
-#[derive(Deserialize)]
-pub struct Abort {
-    id: String,
 }
 
 pub async fn abort(
     State(app): State<Arc<App>>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
-    Json(req): Json<Abort>,
+    Json(req): Json<Transfer>,
 ) -> Response {
     if let HubState::Moving { id, address, .. } = app.hub_state.get()
         && id == req.id
@@ -327,27 +322,25 @@ pub fn continue_move(app: &Arc<App>) {
         HubState::Moving { id, .. } => {
             tokio::spawn(resume_after(app.clone(), id, MOVE_TIMEOUT));
         }
-        HubState::Retired { .. } => {
-            tokio::spawn(follow_new_hub(app.clone()));
+        HubState::Retired { hub, .. } => {
+            tokio::spawn(follow_new_hub(app.clone(), hub));
         }
         HubState::Active | HubState::Aborted { .. } => {}
     }
 }
 
-async fn serves_as_hub(app: &App, url: &str) -> bool {
-    let reply = app.control_http.get(url).timeout(Duration::from_secs(10)).send().await;
-    match reply {
-        Ok(r) => r.json::<Value>().await.is_ok_and(|v| v["role"] == "hub"),
-        Err(_) => false,
-    }
+pub async fn serves_as_hub(http: &reqwest::Client, host: &str, port: u16, timeout: Duration) -> bool {
+    let url = format!("http://{host}:{port}/conflux/api/status");
+    let Ok(resp) = http.get(url).timeout(timeout).send().await else {
+        return false;
+    };
+    resp.json::<Value>().await.is_ok_and(|v| v["role"] == "hub")
 }
 
-pub async fn follow_new_hub(app: Arc<App>) {
-    let Some(hub) = app.redirect_hub() else { return };
-    let url = format!("http://{hub}:{}/conflux/api/status", app.cfg.port);
+async fn follow_new_hub(app: Arc<App>, hub: String) {
     let mut wait = RETRY_EVERY;
     loop {
-        if serves_as_hub(&app, &url).await {
+        if serves_as_hub(&app.control_http, &hub, app.cfg.port, Duration::from_secs(10)).await {
             match become_node(&app, &hub).await {
                 Ok(()) => return,
                 Err(e) => tracing::error!("could not turn this machine into a node of {hub}: {e:#}"),
