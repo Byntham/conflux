@@ -1125,7 +1125,7 @@ function backupAlerts(d) {
   if (standsIn(d)) {
     const rows = [b.online
       ? row(`This is the backup of ${name}`, `${name} is online and serves your other machines. Change settings there.`, open)
-      : row(`${name} is offline, so this backup is standing in`, `Your machines go back to ${name} on their own when it returns. If it isn't coming back, make this machine the hub.`, '<button class="btn primary" data-take-over>Make this the hub</button>')];
+      : row(`${name} isn't answering as your hub, so this backup is standing in`, `Your machines go back to ${name} on their own when it returns. If it isn't coming back, make this machine the hub.`, '<button class="btn primary" data-take-over>Make this the hub</button>')];
     const missing = b.missing.map((a) => row(`${breakableEmail(mask(a.email || a.id))} isn't signed in here`, `${providerName(a.provider)} account. ${name} has it, but this backup needs its own login.`, `<button class="btn" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in</button>`));
     return rows.concat(missing);
   }

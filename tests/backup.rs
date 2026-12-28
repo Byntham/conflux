@@ -2,7 +2,7 @@ mod common;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -451,13 +451,56 @@ async fn a_backup_takes_over_from_a_hub_that_started_over_with_its_own_settings(
 }
 
 #[tokio::test]
+async fn a_new_hub_asks_an_old_one_that_started_over_to_step_back() {
+    for (old, asks) in [
+        (json!({"role": "hub", "term": 0}), true),
+        (json!({"role": "hub", "term": 0, "backup_of": "hub-under-test"}), false),
+        (json!({"role": "hub", "term": 1}), false),
+    ] {
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = asked.clone();
+        let control = axum::routing::any(async move |upgrade: axum::extract::ws::WebSocketUpgrade| {
+            upgrade.on_upgrade(async move |mut socket| {
+                while let Some(Ok(frame)) = socket.recv().await {
+                    let report: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                    if report["backup"]["wants_to_lead"] == true && report["backup"]["term"] == 1 {
+                        seen.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            })
+        });
+        let status = old.clone();
+        let status = axum::routing::get(async move || axum::Json(status));
+        let routes = axum::Router::new()
+            .route("/conflux/api/status", status)
+            .route("/conflux/control", control);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+
+        let hub = Harness::behind(port, pair("127.0.0.1", "attic", true)).await;
+        hub.app.promote().unwrap();
+        let old_hub = hub.app.backup.pair().unwrap();
+        hub.app.lead_a_hub_that_started_over(&old_hub).await.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), asks, "{old}");
+    }
+}
+
+#[tokio::test]
 async fn a_hub_that_started_over_steps_back_when_its_old_backup_takes_over() {
+    for already_picked in [None, Some(pair("[::1]", "shed", false))] {
+        steps_back_for_its_old_backup(already_picked).await;
+    }
+}
+
+async fn steps_back_for_its_old_backup(already_picked: Option<Pair>) {
     let backups_address = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = backups_address.local_addr().unwrap().port();
     drop(backups_address);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tailnet = Tailnet::with_caller(whois(1, &[]));
-    let empty = Harness::configured(listener, tailnet.fake(), "false", None, Some(port)).await;
+    let empty = Harness::configured(listener, tailnet.fake(), "false", already_picked.clone(), Some(port)).await;
     let connect = async |name: &str, backup: Option<Value>| {
         let stream = TcpStream::connect(empty.base.trim_start_matches("http://"))
             .await
@@ -478,7 +521,7 @@ async fn a_hub_that_started_over_steps_back_when_its_old_backup_takes_over() {
     tailnet.calls_from(&empty, attic);
     let mut backup = connect("attic", Some(json!({"accounts": [], "term": 3}))).await;
     assert_eq!(frame(&mut backup).await["type"], "stop_backup");
-    assert!(empty.app.backup_view().is_none());
+    assert_eq!(empty.app.backup.pair(), already_picked);
     let asks = json!({"accounts": [], "term": 3, "wants_to_lead": true});
     let report = json!({"hostname": "attic", "version": "0.1.0", "backup": asks});
     backup.send(Message::Text(report.to_string().into())).await.unwrap();

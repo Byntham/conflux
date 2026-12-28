@@ -33,6 +33,8 @@ const HANDOVER_CHECK_EVERY: Duration = Duration::from_millis(250);
 const LAST_SYNC_LIMIT: Duration = Duration::from_secs(5);
 const TERMS_AHEAD_OF_A_TAKE_OVER: u64 = 2;
 
+type HubSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
 const BUSY: &str = "this machine is busy. Try again in a minute.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,8 +151,8 @@ impl App {
     pub fn no_account_message(&self, provider: Provider) -> String {
         if self.is_backup() {
             format!(
-                "conflux: the backup hub has no {provider} login for an account that the hub has too. \
-                 Run `conflux login {provider}` there."
+                "conflux: the backup hub has no {provider} login it can use. The account must be on the hub and \
+                 turned on there. If it is, run `conflux login {provider}` on the backup."
             )
         } else {
             format!("conflux: no {provider} account is logged in on the hub. Run `conflux login {provider}` there.")
@@ -360,14 +362,35 @@ impl App {
         }
     }
 
-    async fn follow_hub(self: &Arc<Self>, pair: &Pair) -> Result<()> {
+    async fn connect_to(&self, pair: &Pair) -> Result<HubSocket> {
         if !self.owns(&pair.peer).await {
             bail!("could not confirm that {} is one of your machines", pair.name);
         }
         let url = format!("ws://{}:{}/conflux/control", pair.peer, node::hub_port(self.cfg.port));
-        let (mut hub, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
+        let (hub, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
             .await
             .context("the hub did not answer")??;
+        Ok(hub)
+    }
+
+    pub async fn lead_a_hub_that_started_over(&self, pair: &Pair) -> Result<()> {
+        let port = node::hub_port(self.cfg.port);
+        let Some(peer) = hubmove::hub_status(&self.control_http, &pair.peer, port, PROBE_TIMEOUT).await else {
+            return Ok(());
+        };
+        if !peer["backup_of"].is_null() || peer["term"].as_u64().unwrap_or_default() >= self.backup.term() {
+            return Ok(());
+        }
+        let mut hub = self.connect_to(pair).await?;
+        hub.send(self.report_as_backup(false)).await?;
+        hub.send(self.report_as_backup(true)).await?;
+        let until_it_steps_back = async { while let Some(Ok(_)) = hub.next().await {} };
+        let _ = tokio::time::timeout(LAST_SYNC_LIMIT, until_it_steps_back).await;
+        Ok(())
+    }
+
+    async fn follow_hub(self: &Arc<Self>, pair: &Pair) -> Result<()> {
+        let mut hub = self.connect_to(pair).await?;
         let mut wants_to_lead = self.backup.wants_to_lead.subscribe();
         hub.send(self.report_as_backup(false)).await?;
         let mut report_due = tokio::time::interval(REPORT_EVERY);
@@ -518,8 +541,15 @@ async fn keep(app: &Arc<App>, pair: Option<&Pair>) {
         if let Err(e) = app.follow_hub(pair).await {
             tracing::warn!(hub = pair.name, "lost the hub: {e:#}");
         }
-    } else if let Err(e) = app.yield_if_replaced().await {
-        tracing::error!("could not step back for the new hub: {e:#}");
+    } else {
+        if let Err(e) = app.yield_if_replaced().await {
+            tracing::error!("could not step back for the new hub: {e:#}");
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
+        if let Err(e) = app.lead_a_hub_that_started_over(pair).await {
+            tracing::warn!(hub = pair.name, "could not ask the old hub to step back: {e:#}");
+        }
+        return;
     }
     tokio::time::sleep(CHECK_EVERY).await;
 }
@@ -627,7 +657,7 @@ pub async fn hand_to_backup(app: &App, machine: &str) -> Option<Result<String, A
 
 pub async fn let_backup_lead(app: Arc<App>, machine: String, address: IpAddr, term: u64) {
     let started_over = app.set_pair(|cfg| {
-        if cfg.pair.is_none() && cfg.term < term {
+        if cfg.term < term && cfg.pair.as_ref().is_none_or(|p| !p.backup && p.name != machine) {
             cfg.pair = Some(Pair {
                 peer: link::url_host(address),
                 name: machine.clone(),

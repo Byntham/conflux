@@ -268,7 +268,7 @@ Run it on the hub. Makes `<machine>` the backup. `<machine>` is the name the das
 
 Run it on the backup when the hub isn't coming back soon. It makes the backup the hub for good, and you can change settings there again. The dashboard's "Make this the hub" button does the same. When the old hub returns, it sees that it was replaced and becomes the backup.
 
-If you had to set up the hub again from scratch, use this too. The backup ignores the empty hub until you make the backup the hub, and then your machines follow it.
+If you had to set up the hub again from scratch, use this too. The backup ignores the empty hub until you make the backup the hub, and then your machines follow it. If the reinstalled hub has a new Tailscale address, run `conflux join <backup> --force` on it and on any machine you joined to it.
 
 ## Moving the hub
 

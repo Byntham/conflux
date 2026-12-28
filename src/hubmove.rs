@@ -188,15 +188,15 @@ pub fn check_target(app: &App, name: &str, force: bool) -> Result<Target, (Statu
             format!("{name} is a guest machine. Only your own machines can become the hub."),
         ));
     }
+    let Some((link, address)) = link else {
+        return refuse(format!("{name} is offline"));
+    };
     if machine.role == "backup" {
         return refuse(format!(
             "{name} is still a backup from before this hub was set up. \
              Click \"Make this the hub\" on its dashboard to get your logins back."
         ));
     }
-    let Some((link, address)) = link else {
-        return refuse(format!("{name} is offline"));
-    };
     if machine.update.as_ref().is_some_and(|s| s.in_progress()) {
         return refuse(format!("{name} is updating. Try again when it finishes."));
     }
