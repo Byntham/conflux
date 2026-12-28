@@ -321,6 +321,8 @@ pub fn become_waiting_unless_linked(paths: &Paths, service_installed: bool) -> R
     Config {
         role: Role::Waiting,
         hub: None,
+        backup: None,
+        pair: None,
         ..cfg
     }
     .save(paths)?;

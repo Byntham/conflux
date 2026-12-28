@@ -1376,12 +1376,13 @@ function routingCell(m, guest) {
 const wantsToJoin = (m) => m.access === "pending";
 
 function guestButtons(m) {
+  if (standsIn(latest)) return '<span class="muted">Decide on the hub</span>';
   const id = esc(m.id);
   return `<span class="guest-actions"><button class="btn small primary" data-guest="${id}" data-decision="approve">Approve</button><button class="btn small" data-guest="${id}" data-decision="deny">Deny</button></span>`;
 }
 
 function machineMenuButton(m) {
-  if (wantsToJoin(m)) return "";
+  if (wantsToJoin(m) || (m.guest && standsIn(latest))) return "";
   if (m.guest) return `<button class="icon-btn" data-menu data-guest-id="${esc(m.id)}" title="More actions" aria-label="More actions for ${esc(m.hostname)}" aria-haspopup="menu">${icon("more")}</button>`;
   if (!m.online) return "";
   return `<button class="icon-btn" data-menu data-machine="${esc(m.hostname)}" title="More actions" aria-label="More actions for ${esc(m.hostname)}" aria-haspopup="menu">${icon("more")}</button>`;

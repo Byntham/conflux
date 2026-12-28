@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
@@ -21,6 +21,7 @@ use crate::tailnet::{Caller, Identity};
 use crate::update::UpdateStatus;
 
 const SILENCE_LIMIT: Duration = Duration::from_secs(75);
+const CORRECT_AGAIN_AFTER: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -377,6 +378,7 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
     let mut told = None;
     let mut told_providers = None;
     let mut told_as_backup = None;
+    let mut corrected: Option<(Value, Instant)> = None;
     if let Some(hub) = app.redirect_hub()
         && node
             .send(Message::Text(hub_moved(&hub).to_string().into()))
@@ -407,11 +409,16 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
                 Some(hub) if hub.backup => None,
                 _ => via_backup.then(backup::promoted),
             };
-            if let Some(correction) = correction
-                && !tell(&mut node, correction).await
-            {
-                break;
-            }
+            corrected = match (correction, corrected) {
+                (None, _) => None,
+                (Some(now), Some((told, at))) if told == now && at.elapsed() < CORRECT_AGAIN_AFTER => Some((told, at)),
+                (Some(now), _) => {
+                    if !tell(&mut node, now.clone()).await {
+                        break;
+                    }
+                    Some((now, Instant::now()))
+                }
+            };
         }
         if let Some(guest) = guest.as_ref().filter(|_| !via_backup) {
             let now = app.guests.access(guest, &ask);
@@ -427,20 +434,23 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
                 told = Some(now);
             }
         }
-        let now = (
-            accounts.borrow_and_update().clone(),
-            pair.as_ref().map(|p| p.peer.clone()),
-        );
+        let own_providers = accounts.borrow_and_update().clone();
+        let now = match &pair {
+            Some(hub) if hub.backup => app.backup.hub_providers().map(|known| (known, None)),
+            _ => Some((own_providers, pair.as_ref().map(|p| p.peer.clone()))),
+        };
         let may_know = app.redirect_hub().is_none()
             && !as_backup
-            && !via_backup
-            && !pair.as_ref().is_some_and(|p| p.backup)
+            && via_backup == pair.as_ref().is_some_and(|p| p.backup)
             && (guest.is_none() || told == Some(Access::Approved));
-        if may_know && told_providers.as_ref() != Some(&now) {
-            if !tell(&mut node, providers(&now.0, now.1.as_deref())).await {
+        if let Some((known, peer)) = &now
+            && may_know
+            && told_providers != now
+        {
+            if !tell(&mut node, providers(known, peer.as_deref())).await {
                 break;
             }
-            told_providers = Some(now);
+            told_providers = now;
         }
         tokio::select! {
             () = &mut drain => break,
@@ -456,6 +466,10 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
             report = next_report(&mut node) => match report {
                 Some(Some(report)) => {
                     ask = report.ask.clone().unwrap_or_default();
+                    let wants_to_lead = report.backup.as_ref().is_some_and(|b| b.wants_to_lead);
+                    if wants_to_lead && guest.is_none() && let Some(name) = app.machines.hostname(&key) {
+                        tokio::spawn(backup::let_backup_lead(app.clone(), name));
+                    }
                     app.machines.report(&key, link, report);
                 }
                 Some(None) => {}

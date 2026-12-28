@@ -28,7 +28,7 @@ use crate::setup::{self, ClientPaths};
 use crate::tailnet::{Caller, TailnetSelf, Tailscale};
 use crate::update::{self, Updater};
 use crate::ws::TurnTracker;
-use crate::{hubmove, link, proxy, tailnet, ws};
+use crate::{guests, hubmove, link, proxy, tailnet, ws};
 
 pub const NODE_HEADER: &str = "x-conflux-node";
 const REPORT_EVERY: Duration = Duration::from_secs(20);
@@ -74,6 +74,7 @@ pub struct Node {
     tailscale: Tailscale,
     guest: AtomicBool,
     access: Mutex<Value>,
+    saving: Mutex<()>,
     pub lifecycle: Arc<Lifecycle>,
     pub updater: Arc<Updater>,
 }
@@ -172,6 +173,7 @@ impl Node {
             tailscale,
             guest: AtomicBool::new(false),
             access: Mutex::default(),
+            saving: Mutex::default(),
             lifecycle: Arc::default(),
             updater: Updater::new(&Endpoints::from_env().releases),
         })
@@ -226,6 +228,7 @@ impl Node {
     }
 
     fn remember(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
+        let _one_at_a_time = self.saving.lock().unwrap();
         let mut cfg = Config::load(&self.paths)?;
         change(&mut cfg);
         cfg.save(&self.paths)?;
@@ -311,6 +314,7 @@ impl Node {
     }
 
     fn route_while_approved(&self, approved: bool) -> Result<()> {
+        let _one_at_a_time = self.saving.lock().unwrap();
         let mut cfg = Config::load(&self.paths)?;
         let change = if approved {
             cfg.route_once_approved
@@ -359,7 +363,9 @@ impl Node {
             }
             (Some("providers"), _, _) if self.is_guest() && self.access.lock().unwrap()["state"] != "approved" => false,
             (Some("providers"), _, _) => {
-                if let Err(e) = self.use_as_backup(command["backup"].as_str()).await {
+                if !self.on_backup()
+                    && let Err(e) = self.use_as_backup(command["backup"].as_str()).await
+                {
                     tracing::warn!("could not save the backup hub: {e:#}");
                 }
                 let providers = command["providers"].as_array().map(|listed| {
@@ -454,6 +460,7 @@ impl Node {
     }
 
     fn save_as_hub(&self, term: u64, pair: Option<Pair>) -> Result<()> {
+        let _one_at_a_time = self.saving.lock().unwrap();
         let mut cfg = Config::load(&self.paths)?;
         if cfg.role == Role::Hub {
             bail!("this machine is already starting as a hub");
@@ -465,6 +472,7 @@ impl Node {
         cfg.pair = pair;
         crate::fsutil::remove_durable(&hubmove::hub_state_file(&self.paths))?;
         crate::fsutil::remove_durable(&self.paths.hub_accounts_file())?;
+        crate::fsutil::remove_durable(&guests::guests_file(&self.paths))?;
         cfg.save(&self.paths)
     }
 
@@ -747,6 +755,8 @@ async fn use_hub(State(node): State<Arc<Node>>, Json(req): Json<HubChoice>) -> R
     if let Err(e) = saved.and_then(|()| node.route_while_approved(true)) {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
+    node.guest.store(false, Ordering::SeqCst);
+    *node.access.lock().unwrap() = Value::Null;
     tracing::info!(hub = hub.name, "using another hub");
     Json(json!({ "hub": hub.name })).into_response()
 }
@@ -763,6 +773,9 @@ async fn replace_hub(State(node): State<Arc<Node>>) -> Response {
     }
     if let Err(e) = node.save_as_hub(0, None) {
         return refuse(StatusCode::CONFLICT, format!("{e:#}"));
+    }
+    if let Err(e) = node.route_while_approved(true) {
+        tracing::warn!("could not route the coding tools: {e:#}");
     }
     tokio::spawn(async move { node.restart_as_hub().await });
     StatusCode::ACCEPTED.into_response()
@@ -794,14 +807,7 @@ async fn report_now(State(node): State<Arc<Node>>) -> StatusCode {
 }
 
 async fn ask_again(State(node): State<Arc<Node>>) -> Response {
-    let asked = Config::load(&node.paths).and_then(|cfg| {
-        Config {
-            ask: Some(uuid::Uuid::new_v4().to_string()),
-            ..cfg
-        }
-        .save(&node.paths)
-    });
-    if let Err(e) = asked {
+    if let Err(e) = node.remember(|cfg| cfg.ask = Some(uuid::Uuid::new_v4().to_string())) {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
     node.report_requested.notify_one();

@@ -255,7 +255,7 @@ To set one up, open Machines on the dashboard, click the ⋯ button on the machi
 - Coding tools on the backup itself always use the backup's own logins, even while the hub is up. On that machine, `http://127.0.0.1:8317` opens the backup's own dashboard, which links to the hub's.
 - The backup leaves automatic resets and keep-rolling to the hub.
 
-The two machines must run the same version when you set this up. Update your other machines and guests too, because older versions don't switch to a backup.
+The two machines must run the same version when you set this up. Update your other machines and guests too, because older versions don't switch to a backup. If a guest is on another tailnet, share the backup with it in Tailscale too, like you did for the hub.
 
 ### `conflux hub backup <machine>`
 

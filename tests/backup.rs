@@ -160,10 +160,17 @@ async fn hub_with_backup() -> (Harness, Harness) {
     (hub, backup)
 }
 
-async fn hub_without_control(port: u16) {
-    let status = axum::routing::get(async || axum::Json(json!({"role": "hub"})));
+async fn share_an_account(hub: &Harness, backup: &Harness) {
+    hub.add(Provider::Claude, "a").await;
+    let id = backup.add(Provider::Claude, "a").await;
+    let store = &backup.app.store;
+    eventually(|| store.in_use(&store.get(&id).unwrap()).then_some(())).await;
+}
+
+async fn only_answers_status(address: &str, port: u16, status: Value) {
+    let status = axum::routing::get(async move || axum::Json(status));
     let routes = axum::Router::new().route("/conflux/api/status", status);
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = TcpListener::bind((address, port)).await.unwrap();
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
 }
 
@@ -293,9 +300,135 @@ async fn a_guest_removed_just_before_a_handover_stays_removed() {
 }
 
 #[tokio::test]
+async fn an_account_turned_off_just_before_a_handover_stays_off() {
+    for from_the_backup in [false, true] {
+        let (hub, backup) = hub_with_backup().await;
+        let id = hub.add(Provider::Claude, "a").await;
+        backup.add(Provider::Claude, "a").await;
+        let settings = || backup.app.store.get(&id).unwrap().settings();
+        view(&backup, |v| v["missing"] == json!([]) && v["online"] == true).await;
+        eventually(|| {
+            backup
+                .app
+                .store
+                .in_use(&backup.app.store.get(&id).unwrap())
+                .then_some(())
+        })
+        .await;
+
+        let path = format!("/conflux/api/accounts/{id}");
+        let (status, _) = ask(&hub, Method::PATCH, &path, json!({"enabled": false})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(settings().enabled, "the change has not reached the backup yet");
+        let (status, body) = if from_the_backup {
+            ask(&backup, Method::POST, "/conflux/api/hub/take-over", json!({})).await
+        } else {
+            let machine = json!({"machine": "hub-under-test"});
+            ask(&hub, Method::POST, "/conflux/api/hub/move", machine).await
+        };
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!backup.app.is_backup());
+        assert!(!settings().enabled);
+        eventually(|| hub.app.is_backup().then_some(())).await;
+    }
+}
+
+#[tokio::test]
+async fn a_backup_uses_no_account_until_the_hub_lists_it() {
+    let (hub, line) = Line::to_a_hub().await;
+    line.down(Wire::Cut).await;
+    let backup = backup_at(line.port).await;
+    let id = backup.add(Provider::Claude, "a").await;
+    let in_use = || backup.app.store.in_use(&backup.app.store.get(&id).unwrap());
+    assert!(!in_use());
+    hub.add(Provider::Claude, "a").await;
+    line.restore().await;
+    eventually(|| in_use().then_some(())).await;
+}
+
+#[tokio::test]
+async fn logging_in_again_on_the_backup_keeps_the_hubs_settings() {
+    let (hub, backup) = hub_with_backup().await;
+    let id = hub.add(Provider::Claude, "a").await;
+    let path = format!("/conflux/api/accounts/{id}");
+    let (status, _) = ask(&hub, Method::PATCH, &path, json!({"enabled": false})).await;
+    assert_eq!(status, StatusCode::OK);
+    backup.add(Provider::Claude, "a").await;
+    let enabled = || backup.app.store.get(&id).unwrap().settings().enabled;
+    eventually(|| (!enabled()).then_some(())).await;
+
+    let (status, _) = ask(&backup, Method::DELETE, &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    backup.add(Provider::Claude, "a").await;
+    assert!(!enabled());
+}
+
+#[tokio::test]
+async fn a_late_sync_does_not_restrict_a_backup_that_took_over() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let backup = backup_at(port).await;
+    let own = backup.add(Provider::Claude, "only-here").await;
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut follower = tokio_tungstenite::accept_async(stream).await.unwrap();
+    follower.next().await.unwrap().unwrap();
+    let shared = json!({"name": "hub-under-test", "term": 0, "guests": {}, "accounts": []});
+    for kind in ["promote", "shared", "shared"] {
+        let command = json!({"type": kind, "shared": shared});
+        follower.feed(Message::Text(command.to_string().into())).await.unwrap();
+    }
+    follower.flush().await.unwrap();
+    while let Some(Ok(_)) = follower.next().await {}
+    assert!(!backup.app.is_backup());
+    assert!(backup.app.store.in_use(&backup.app.store.get(&own).unwrap()));
+}
+
+#[tokio::test]
+async fn a_machine_that_ignores_a_correction_is_not_told_again_at_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backup = Harness::paired(listener, pair("[::1]", "attic", true)).await;
+    let url = format!("ws://127.0.0.1:{}/conflux/control", backup.port);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let report = json!({"hostname": "laptop", "version": "0.1.0"}).to_string();
+    for _ in 0..20 {
+        socket.send(Message::Text(report.clone().into())).await.unwrap();
+    }
+    assert_eq!(
+        frame(&mut socket).await,
+        json!({"type": "hub", "hub": "[::1]", "backup": true})
+    );
+    let again = tokio::time::timeout(Duration::from_secs(1), socket.next()).await;
+    assert!(again.is_err(), "{again:?}");
+}
+
+#[tokio::test]
+async fn a_machine_that_joins_during_an_outage_routes_the_hubs_providers() {
+    let (hub, line) = Line::to_a_hub().await;
+    let backup = backup_at(line.port).await;
+    hub.add(Provider::Claude, "a").await;
+    view(&backup, |v| v["missing"].as_array().is_some_and(|m| m.len() == 1)).await;
+    line.down(Wire::Cut).await;
+
+    let (node, _, dir) = machine_of(line.port, Some("[::1]")).await;
+    let config_dir = Paths::under(dir.path()).config_dir;
+    let routed = || conflux::setup::load_joined(&config_dir).unwrap().map(|j| j.providers);
+    let known = eventually(routed).await;
+    assert_eq!(known.into_iter().collect::<Vec<_>>(), [Provider::Claude]);
+    assert!(node.on_backup());
+    let saved = Config::load(&Paths::under(dir.path())).unwrap();
+    assert_eq!(saved.backup.as_deref(), Some("[::1]"));
+}
+
+#[tokio::test]
 async fn a_backup_stopped_while_away_never_stays_a_second_hub() {
     let (hub, backup) = hub_with_backup().await;
     backup.add(Provider::Claude, "a").await;
+    let friend = json!({"n7": {"approved": true, "hostname": "friend", "login": "friend@example.com", "ask": ""}});
+    backup
+        .app
+        .guests
+        .replace(serde_json::from_value(friend).unwrap())
+        .unwrap();
     backup.app.promote().unwrap();
     let stop = json!({"machine": "hub-under-test"});
     let (status, _) = ask(&hub, Method::DELETE, "/conflux/api/hub/backup", stop).await;
@@ -309,6 +442,7 @@ async fn a_backup_stopped_while_away_never_stays_a_second_hub() {
         .flatten()
         .any(|e| e.file_name().to_string_lossy().starts_with("retired-"));
     assert!(retired, "the logins are kept aside");
+    assert!(!paths.config_dir.join("guests.json").exists());
     assert!(!hub.app.is_backup());
 }
 
@@ -353,11 +487,30 @@ async fn choosing_a_backup_turns_the_machine_into_one() {
 }
 
 #[tokio::test]
+async fn a_machine_that_did_not_confirm_in_time_never_stays_a_second_hub() {
+    let hub = hub_on(&Tailnet::with_caller(whois(1, &[]))).await;
+    let url = format!("ws://127.0.0.1:{}/conflux/control", hub.port);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let report = json!({"hostname": "laptop", "version": conflux::update::CURRENT, "routing": true});
+    socket.send(Message::Text(report.to_string().into())).await.unwrap();
+    eventually(|| hub.app.machines.find("laptop")).await;
+    let before = hub.app.standing()["term"].as_u64().unwrap();
+    let no_answer = async {
+        while frame(&mut socket).await["type"] != "become_backup" {}
+        tokio::time::pause();
+    };
+    let choice = json!({"machine": "laptop", "force": true});
+    let ((status, body), ()) = tokio::join!(ask(&hub, Method::POST, "/conflux/api/hub/backup", choice), no_answer);
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    let after = hub.app.standing()["term"].as_u64().unwrap();
+    assert!(after > before + 1, "a take-over counts one term: {before} -> {after}");
+}
+
+#[tokio::test]
 async fn machines_stay_with_a_backup_that_took_over() {
     let (hub, line) = Line::to_a_hub().await;
     let backup = backup_at(line.port).await;
-    hub.add(Provider::Claude, "a").await;
-    backup.add(Provider::Claude, "a").await;
+    share_an_account(&hub, &backup).await;
     let (node, base, dir) = machine_of(line.port, Some("[::1]")).await;
     eventually(|| hub.app.machines.find("laptop").filter(|(m, _)| m.online)).await;
     line.down(Wire::Cut).await;
@@ -378,14 +531,13 @@ async fn machines_stay_with_a_backup_that_took_over() {
 async fn a_machine_leaves_the_backup_for_a_hub_that_only_answers_requests() {
     let (hub, line) = Line::to_a_hub().await;
     let backup = backup_at(line.port).await;
-    hub.add(Provider::Claude, "a").await;
-    backup.add(Provider::Claude, "a").await;
+    share_an_account(&hub, &backup).await;
     let (node, base, _dir) = machine_of(line.port, Some("[::1]")).await;
     eventually(|| hub.app.machines.find("laptop").filter(|(m, _)| m.online)).await;
     line.down(Wire::Cut).await;
     requests_reach(&backup, &base).await;
 
-    hub_without_control(line.port).await;
+    only_answers_status("127.0.0.1", line.port, json!({"role": "hub"})).await;
     eventually(|| (!node.on_backup()).then_some(())).await;
 }
 
@@ -443,7 +595,7 @@ async fn the_recovery_page_can_pick_another_hub() {
     assert_eq!(saved.hub.as_deref(), Some("[::1]"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_machine_with_no_hub_left_becomes_the_hub_once() {
     let (_hub, line) = Line::to_a_hub().await;
     let (_node, base, dir) = machine_of(line.port, None).await;
@@ -458,9 +610,14 @@ async fn a_machine_with_no_hub_left_becomes_the_hub_once() {
             .unwrap()
             .status()
     };
-    assert_eq!(become_hub().await, StatusCode::ACCEPTED);
-    assert_eq!(become_hub().await, StatusCode::CONFLICT);
-    let cfg = Config::load(&Paths::under(dir.path())).unwrap();
+    let paths = Paths::under(dir.path());
+    let old_approvals = paths.config_dir.join("guests.json");
+    std::fs::write(&old_approvals, "{}").unwrap();
+    let answers = futures_util::future::join_all((0..8).map(|_| become_hub())).await;
+    let accepted = answers.iter().filter(|s| **s == StatusCode::ACCEPTED).count();
+    assert_eq!(accepted, 1, "{answers:?}");
+    assert!(!old_approvals.exists());
+    let cfg = Config::load(&paths).unwrap();
     assert_eq!((cfg.role, cfg.hub, cfg.pair), (Role::Hub, None, None));
 }
 
@@ -488,8 +645,7 @@ async fn a_backup_refuses_changes_until_it_takes_over() {
 async fn a_machine_uses_the_backup_only_while_the_hub_is_down() {
     let (hub, line) = Line::to_a_hub().await;
     let backup = backup_at(line.port).await;
-    hub.add(Provider::Claude, "a").await;
-    backup.add(Provider::Claude, "a").await;
+    share_an_account(&hub, &backup).await;
     let (node, base, _dir) = machine_of(line.port, Some("[::1]")).await;
     eventually(|| hub.app.machines.find("laptop").filter(|(m, _)| m.online)).await;
     requests_reach(&hub, &base).await;
@@ -568,6 +724,18 @@ async fn a_hub_that_was_replaced_becomes_the_backup() {
 }
 
 #[tokio::test]
+async fn a_hub_steps_back_for_a_newer_one_that_is_now_a_backup() {
+    for (backup_of, steps_back) in [("attic", true), ("hub-under-test", false)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old = Harness::paired(listener, pair("[::1]", "garage", false)).await;
+        let status = json!({"role": "hub", "term": 3, "backup_of": backup_of});
+        only_answers_status("::1", old.port, status).await;
+        assert_eq!(old.app.yield_if_replaced().await.unwrap(), steps_back);
+        assert_eq!(old.app.is_backup(), steps_back);
+    }
+}
+
+#[tokio::test]
 async fn the_dashboard_address_always_opens_something() {
     let (_hub, line) = Line::to_a_hub().await;
     let port = line.port;
@@ -619,6 +787,14 @@ async fn a_backup_the_hub_no_longer_wants_is_told_to_stop() {
         socket
     };
     let told = async |socket: &mut Socket| frame(socket).await["type"].as_str().unwrap().to_string();
+
+    let another_backup = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let another_backup = Harness::paired(another_backup, pair("100.64.0.9", "attic", true)).await;
+    let url = format!("ws://127.0.0.1:{}/conflux/control", another_backup.port);
+    let (mut stranded, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let report = json!({"hostname": "stranded", "version": "0.1.0", "backup": {"accounts": []}});
+    stranded.send(Message::Text(report.to_string().into())).await.unwrap();
+    assert_eq!(told(&mut stranded).await, "stop_backup");
 
     let mut spare = connect("spare").await;
     assert_eq!(told(&mut spare).await, "shared");

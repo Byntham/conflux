@@ -536,6 +536,7 @@ pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>)
     let e = account(&app, &id)?;
     let _op = e.op_lock.lock().await;
     app.store.remove(&id)?;
+    app.restore_shared_settings(&id)?;
     app.router.clear(&id);
     Ok(Json(json!({ "removed": id })))
 }

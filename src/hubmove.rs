@@ -38,6 +38,7 @@ pub fn hub_state_file(paths: &Paths) -> PathBuf {
 }
 
 pub fn finish_retirement(paths: &Paths, id: &str) -> Result<()> {
+    fsutil::remove_durable(&guests::guests_file(paths))?;
     let accounts = paths.accounts_dir();
     let retired = retired_dir(paths, id);
     if accounts.exists() && !retired.exists() {

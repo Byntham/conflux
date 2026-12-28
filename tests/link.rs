@@ -377,6 +377,7 @@ fn a_guest_that_waits_for_approval_keeps_its_hub_until_it_leaves() {
             role: Role::Node,
             hub: Some("hub".into()),
             ask: Some("first".into()),
+            backup: Some("spare".into()),
             ..Config::default()
         }
         .save(&paths)
@@ -392,6 +393,7 @@ fn a_guest_that_waits_for_approval_keeps_its_hub_until_it_leaves() {
         let cfg = Config::load(&paths).unwrap();
         assert_eq!(cfg.role, if linked { Role::Node } else { Role::Waiting });
         assert_eq!(cfg.hub.is_some(), linked);
+        assert_eq!(cfg.backup.is_some(), linked);
         assert_eq!(cfg.ask.as_deref(), Some("first"));
     }
 }

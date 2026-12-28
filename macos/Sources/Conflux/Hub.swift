@@ -20,17 +20,17 @@ struct Backup: Decodable {
     var standsIn: Bool { role == "backup" }
 
     var problem: (title: String, detail: String)? {
-        if standsIn {
-            return online ? nil : ("\(name) is offline", "The backup hub is standing in.")
+        if standsIn && !online {
+            return ("\(name) is offline", "The backup hub is standing in.")
         }
         if !online {
             return ("The backup, \(name), is offline", "If the hub goes down now, nothing takes over.")
         }
-        switch missing.count {
-        case 0: return nil
-        case 1: return ("The backup needs a login", "\(name) can't stand in for that account yet.")
-        default: return ("The backup needs \(missing.count) logins", "\(name) can't stand in for those accounts yet.")
-        }
+        if missing.isEmpty { return nil }
+        let logins = missing.count == 1 ? "a login" : "\(missing.count) logins"
+        let accounts = missing.count == 1 ? "that account" : "those accounts"
+        let machine = standsIn ? "It" : name
+        return ("\(standsIn ? "This" : "The") backup needs \(logins)", "\(machine) can't stand in for \(accounts) yet.")
     }
 }
 

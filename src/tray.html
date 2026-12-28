@@ -481,13 +481,12 @@ function countdown(at, now) {
 function backupProblem() {
   const backup = state.dashboard?.backup;
   if (!backup) return null;
-  if (backup.role === "backup") {
-    return backup.online ? null : { title: `${backup.name} is offline`, detail: "The backup hub is standing in." };
-  }
+  const here = backup.role === "backup";
+  if (here && !backup.online) return { title: `${backup.name} is offline`, detail: "The backup hub is standing in." };
   if (!backup.online) return { title: `The backup, ${backup.name}, is offline`, detail: "If the hub goes down now, nothing takes over." };
   const count = backup.missing.length;
   if (!count) return null;
-  return { title: `The backup needs ${count === 1 ? "a login" : `${count} logins`}`, detail: `${backup.name} can't stand in for ${count === 1 ? "that account" : "those accounts"} yet.` };
+  return { title: `${here ? "This" : "The"} backup needs ${count === 1 ? "a login" : `${count} logins`}`, detail: `${here ? "It" : backup.name} can't stand in for ${count === 1 ? "that account" : "those accounts"} yet.` };
 }
 
 const readyCount = () => accounts().filter(a => canServe(accountState(a, state.now))).length;

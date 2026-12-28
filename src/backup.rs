@@ -30,6 +30,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 const START_LIMIT: Duration = Duration::from_secs(30);
 const HANDOVER_LIMIT: Duration = Duration::from_secs(20);
 const HANDOVER_CHECK_EVERY: Duration = Duration::from_millis(250);
+const LAST_SYNC_LIMIT: Duration = Duration::from_secs(5);
 const TERMS_AHEAD_OF_A_TAKE_OVER: u64 = 2;
 
 const BUSY: &str = "this machine is busy. Try again in a minute.";
@@ -37,6 +38,8 @@ const BUSY: &str = "this machine is busy. Try again in a minute.";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackupReport {
     pub accounts: Vec<String>,
+    #[serde(default)]
+    pub wants_to_lead: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -65,6 +68,8 @@ pub struct Backup {
     standing: watch::Sender<Standing>,
     hub_online: AtomicBool,
     hub_accounts: std::sync::Mutex<Option<Vec<SharedAccount>>>,
+    wants_to_lead: watch::Sender<u64>,
+    changing: std::sync::Mutex<()>,
 }
 
 impl Backup {
@@ -80,12 +85,23 @@ impl Backup {
             }),
             hub_online: AtomicBool::new(false),
             hub_accounts: std::sync::Mutex::new(hub_accounts),
+            wants_to_lead: watch::Sender::new(0),
+            changing: std::sync::Mutex::default(),
         })
     }
 
     pub fn permitted_accounts(&self) -> Option<BTreeSet<String>> {
+        self.pair().filter(|p| p.backup).map(|_| self.hub_account_ids())
+    }
+
+    fn hub_account_ids(&self) -> BTreeSet<String> {
         let known = self.hub_accounts.lock().unwrap();
-        known.as_ref().map(|list| list.iter().map(|a| a.id.clone()).collect())
+        known.iter().flatten().map(|a| a.id.clone()).collect()
+    }
+
+    pub fn hub_providers(&self) -> Option<BTreeSet<Provider>> {
+        let known = self.hub_accounts.lock().unwrap();
+        known.as_ref().map(|list| list.iter().map(|a| a.provider).collect())
     }
 
     pub fn pair(&self) -> Option<Pair> {
@@ -140,6 +156,11 @@ impl App {
     }
 
     fn set_pair(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
+        let _one_at_a_time = self.backup.changing.lock().unwrap();
+        self.change_pair(change)
+    }
+
+    fn change_pair(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
         let mut result = Ok(());
         self.backup.standing.send_modify(|standing| {
             result = Config::load(&self.paths).and_then(|mut cfg| {
@@ -152,8 +173,8 @@ impl App {
                 if !backup {
                     fsutil::remove_durable(&self.paths.hub_accounts_file())?;
                     self.backup.hub_accounts.lock().unwrap().take();
-                    self.store.permit_only(None);
                 }
+                self.store.permit_only(backup.then(|| self.backup.hub_account_ids()));
                 *standing = Standing {
                     pair: cfg.pair,
                     term: cfg.term,
@@ -203,8 +224,8 @@ impl App {
 
     pub fn frame_for_backup(&self, hostname: &str, address: IpAddr) -> Option<Value> {
         match self.backup.pair() {
-            Some(pair) if pair.backup => None,
-            Some(pair) if is_peer(&pair, hostname, address) => {
+            Some(pair) if pair.backup && is_peer(&pair, hostname, address) => None,
+            Some(pair) if !pair.backup && is_peer(&pair, hostname, address) => {
                 if pair.name != hostname
                     && let Err(e) = self.rename_peer(hostname)
                 {
@@ -258,8 +279,12 @@ impl App {
     }
 
     fn copy_from_hub(&self, shared: Shared) -> Result<()> {
+        let _one_at_a_time = self.backup.changing.lock().unwrap();
+        if !self.is_backup() {
+            return Ok(());
+        }
         if self.backup.pair().is_some_and(|p| p.name != shared.name) || self.backup.term() < shared.term {
-            self.set_pair(|cfg| {
+            self.change_pair(|cfg| {
                 cfg.term = cfg.term.max(shared.term);
                 if let Some(pair) = &mut cfg.pair {
                     pair.name = shared.name.clone();
@@ -288,7 +313,15 @@ impl App {
         Ok(())
     }
 
-    fn report_as_backup(&self) -> Message {
+    pub fn restore_shared_settings(&self, id: &str) -> Result<()> {
+        let known = self.backup.hub_accounts.lock().unwrap();
+        match known.iter().flatten().find(|a| a.id == id) {
+            Some(account) => self.store.copy_settings(id, &account.settings),
+            None => Ok(()),
+        }
+    }
+
+    fn report_as_backup(&self, wants_to_lead: bool) -> Message {
         let report = json!({
             "hostname": self.machine_name(),
             "use_tailnet_name": self.use_tailnet_name,
@@ -296,7 +329,7 @@ impl App {
             "routing": setup::routing(&self.paths.config_dir),
             "update": self.updater.status(),
             "has_battery": hubmove::is_laptop(),
-            "backup": BackupReport { accounts: self.ready_accounts() },
+            "backup": BackupReport { accounts: self.ready_accounts(), wants_to_lead },
         });
         Message::Text(report.to_string().into())
     }
@@ -321,7 +354,8 @@ impl App {
         let (mut hub, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
             .await
             .context("the hub did not answer")??;
-        hub.send(self.report_as_backup()).await?;
+        let mut wants_to_lead = self.backup.wants_to_lead.subscribe();
+        hub.send(self.report_as_backup(false)).await?;
         self.backup.hub_online.store(true, Ordering::SeqCst);
         let mut report_due = tokio::time::interval(REPORT_EVERY);
         report_due.reset();
@@ -331,14 +365,17 @@ impl App {
         loop {
             tokio::select! {
                 () = &mut quiet => bail!("the hub went quiet"),
-                _ = report_due.tick() => hub.send(self.report_as_backup()).await?,
+                _ = report_due.tick() => hub.send(self.report_as_backup(false)).await?,
+                Ok(()) = wants_to_lead.changed() => hub.send(self.report_as_backup(true)).await?,
                 _ = ping_due.tick() => hub.send(Message::Ping(Vec::new().into())).await?,
                 frame = hub.next() => {
                     quiet.as_mut().reset(tokio::time::Instant::now() + HUB_SILENCE_LIMIT);
                     match frame {
                         Some(Ok(Message::Text(command))) => {
-                            self.obey_hub(serde_json::from_str(command.as_str()).unwrap_or(Value::Null)).await?;
-                            hub.send(self.report_as_backup()).await?;
+                            if self.obey_hub(serde_json::from_str(command.as_str()).unwrap_or(Value::Null)).await? {
+                                return Ok(());
+                            }
+                            hub.send(self.report_as_backup(false)).await?;
                         }
                         Some(Ok(Message::Close(_))) | None => bail!("the hub closed the connection"),
                         Some(Err(e)) => return Err(e.into()),
@@ -349,7 +386,7 @@ impl App {
         }
     }
 
-    async fn obey_hub(self: &Arc<Self>, command: Value) -> Result<()> {
+    async fn obey_hub(self: &Arc<Self>, command: Value) -> Result<bool> {
         match command["type"].as_str() {
             Some("shared") => self.copy_from_hub(serde_json::from_value(command["shared"].clone())?)?,
             Some("routing") => {
@@ -374,11 +411,15 @@ impl App {
                 }
                 self.copy_from_hub(serde_json::from_value(command["shared"].clone())?)?;
                 self.promote()?;
+                return Ok(true);
             }
-            Some("stop_backup") => self.stop_backup().await?,
+            Some("stop_backup") => {
+                self.stop_backup().await?;
+                return Ok(true);
+            }
             _ => {}
         }
-        Ok(())
+        Ok(false)
     }
 
     fn can_change_role(&self) -> bool {
@@ -418,7 +459,8 @@ impl App {
             return Ok(false);
         };
         let theirs = peer["term"].as_u64().unwrap_or_default();
-        if !peer["backup_of"].is_null() || theirs <= self.backup.term() || !self.owns(&pair.peer).await {
+        let backs_this_hub = peer["backup_of"] == self.machine_name();
+        if backs_this_hub || theirs <= self.backup.term() || !self.owns(&pair.peer).await {
             return Ok(false);
         }
         self.set_pair(|cfg| {
@@ -501,7 +543,12 @@ pub async fn choose(State(app): State<Arc<App>>, Json(req): Json<Choice>) -> Res
         return Err(conflict(format!("{} is no longer the backup", req.machine)));
     }
     if !started {
-        app.set_pair(|cfg| cfg.pair = None).map_err(internal)?;
+        app.set_pair(|cfg| {
+            if cfg.pair.take_if(|now| now.peer == pair.peer).is_some() {
+                cfg.term += TERMS_AHEAD_OF_A_TAKE_OVER;
+            }
+        })
+        .map_err(internal)?;
         return Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
             format!("{} did not become the backup. Check its conflux log.", req.machine),
@@ -532,13 +579,29 @@ pub async fn take_over(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiEr
     if !app.can_change_role() {
         return Err(conflict(BUSY));
     }
-    app.promote().map_err(internal)?;
+    if app.backup.hub_online.load(Ordering::SeqCst) {
+        let pair = app.backup.pair();
+        app.backup.wants_to_lead.send_modify(|asked| *asked += 1);
+        let _ = tokio::time::timeout(LAST_SYNC_LIMIT, app.backup.changed(&pair)).await;
+    }
+    if app.is_backup() {
+        if !app.can_change_role() {
+            return Err(conflict(BUSY));
+        }
+        app.promote().map_err(internal)?;
+    }
     Ok(Json(json!({ "hub": app.machine_name() })))
 }
 
 pub async fn hand_to_backup(app: &App, machine: &str) -> Option<Result<String, ApiError>> {
     let pair = app.backup.pair()?;
     Some(hand_over(app, pair, machine).await)
+}
+
+pub async fn let_backup_lead(app: Arc<App>, machine: String) {
+    if let Some(Err(e)) = hand_to_backup(&app, &machine).await {
+        tracing::warn!(machine, "could not hand over to the backup: {}", e.1);
+    }
 }
 
 async fn hand_over(app: &App, pair: Pair, machine: &str) -> Result<String, ApiError> {

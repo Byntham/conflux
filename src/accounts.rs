@@ -394,7 +394,7 @@ impl Store {
     }
 
     pub fn copy_settings(&self, id: &str, settings: &Settings) -> Result<()> {
-        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             bail!("the hub sent an invalid account id: {id}");
         }
         if let Some(e) = self.get(id) {

@@ -733,8 +733,19 @@ fn is_this_machine(hub: &str) -> bool {
         || t.ips.iter().any(|ip| ip.to_string() == hub)
 }
 
-fn pair_after_join(cfg: &Config, becoming_hub: bool) -> Result<Option<Pair>> {
+async fn is_a_backup(host: &str, port: u16) -> bool {
+    hubmove::hub_status(&direct_client(), host, port, Duration::from_secs(5))
+        .await
+        .is_some_and(|status| !status["backup_of"].is_null())
+}
+
+fn pair_after_join(cfg: &Config, becoming_hub: bool, joins_a_backup: bool) -> Result<Option<Pair>> {
     match &cfg.pair {
+        Some(pair) if joins_a_backup && !pair.backup => bail!(
+            "this hub has a backup, and that machine is only standing by. \
+             Run `conflux hub move {}` to make the backup the hub.",
+            pair.name
+        ),
         Some(pair) if becoming_hub && pair.backup => bail!(
             "this machine is the backup of {}. Run `conflux hub take-over` to make it the hub.",
             pair.name
@@ -756,7 +767,8 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     let hub = &address.map_or_else(|| hub.to_string(), |ip| ip.to_string());
     let host = address.map_or_else(|| hub.clone(), link::url_host);
     let becoming_hub = is_this_machine(hub);
-    cfg.pair = pair_after_join(&cfg, becoming_hub)?;
+    let joins_a_backup = cfg.pair.is_some() && !becoming_hub && is_a_backup(&host, cfg.port).await;
+    cfg.pair = pair_after_join(&cfg, becoming_hub, joins_a_backup)?;
     if !becoming_hub && paths.has_accounts() && !force {
         bail!(
             "this machine holds logged-in accounts. Joining another hub would strand them. \
@@ -1296,10 +1308,13 @@ mod tests {
             }),
             ..Config::default()
         };
-        assert!(pair_after_join(&paired(true), true).is_err());
-        assert_eq!(pair_after_join(&paired(false), true).unwrap(), paired(false).pair);
+        assert!(pair_after_join(&paired(true), true, false).is_err());
+        assert_eq!(
+            pair_after_join(&paired(false), true, false).unwrap(),
+            paired(false).pair
+        );
         for backup in [true, false] {
-            assert_eq!(pair_after_join(&paired(backup), false).unwrap(), None);
+            assert_eq!(pair_after_join(&paired(backup), false, false).unwrap(), None);
         }
     }
 }
