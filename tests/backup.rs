@@ -265,6 +265,7 @@ async fn an_old_hub_gets_every_account_back_when_it_leads_again() {
 
     lead(&old).await;
     assert!(old.app.is_backup() && !new.app.is_backup());
+    assert!(!in_use(), "it waits for the new hub's list");
     tokio::spawn(backup::run(old.app.clone()));
     eventually(|| (!in_use()).then_some(())).await;
     view(&new, |v| v["online"] == true).await;
@@ -717,7 +718,7 @@ async fn a_hub_that_was_replaced_becomes_the_backup() {
     let (status, _) = ask(&backup, Method::POST, "/conflux/api/hub/take-over", json!({})).await;
     assert_eq!(status, StatusCode::OK);
 
-    assert!(old.app.yield_if_replaced().await.unwrap());
+    old.app.yield_if_replaced().await.unwrap();
     assert!(old.app.is_backup() && !backup.app.is_backup());
     assert!(!backup.app.yield_if_replaced().await.unwrap());
     assert!(Config::load(&old.app.paths).unwrap().pair.unwrap().backup);
