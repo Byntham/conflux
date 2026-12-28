@@ -514,7 +514,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 bail!("this machine is not a backup. Run this on the backup.");
             }
             daemon.post("/conflux/api/hub/take-over", json!({})).await?;
-            println!("This machine is now the hub. The old hub becomes the backup when it comes back.");
+            println!("This machine is now the hub. The old hub becomes the backup as soon as it is online.");
             Ok(())
         }
         Command::Hub {
@@ -733,10 +733,15 @@ fn is_this_machine(hub: &str) -> bool {
         || t.ips.iter().any(|ip| ip.to_string() == hub)
 }
 
-async fn is_a_backup(host: &str, port: u16) -> bool {
+async fn joins_a_backup(pair: &Pair, hub: &str, host: &str, port: u16) -> bool {
+    let named = host == pair.peer
+        || hub
+            .split('.')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&pair.name));
     hubmove::hub_status(&direct_client(), host, port, Duration::from_secs(5))
         .await
-        .is_some_and(|status| !status["backup_of"].is_null())
+        .map_or(named, |status| !status["backup_of"].is_null())
 }
 
 fn pair_after_join(cfg: &Config, becoming_hub: bool, joins_a_backup: bool) -> Result<Option<Pair>> {
@@ -767,7 +772,10 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     let hub = &address.map_or_else(|| hub.to_string(), |ip| ip.to_string());
     let host = address.map_or_else(|| hub.clone(), link::url_host);
     let becoming_hub = is_this_machine(hub);
-    let joins_a_backup = cfg.pair.is_some() && !becoming_hub && is_a_backup(&host, cfg.port).await;
+    let joins_a_backup = match &cfg.pair {
+        Some(pair) if !becoming_hub => joins_a_backup(pair, hub, &host, node::hub_port(cfg.port)).await,
+        _ => false,
+    };
     cfg.pair = pair_after_join(&cfg, becoming_hub, joins_a_backup)?;
     if !becoming_hub && paths.has_accounts() && !force {
         bail!(
@@ -1313,6 +1321,7 @@ mod tests {
             pair_after_join(&paired(false), true, false).unwrap(),
             paired(false).pair
         );
+        assert!(pair_after_join(&paired(false), false, true).is_err());
         for backup in [true, false] {
             assert_eq!(pair_after_join(&paired(backup), false, false).unwrap(), None);
         }

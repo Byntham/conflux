@@ -144,6 +144,10 @@ impl App {
         self.backup.pair().is_some_and(|p| p.backup)
     }
 
+    pub fn role_name(&self) -> &'static str {
+        if self.is_backup() { "backup hub" } else { "hub" }
+    }
+
     pub fn refuse_on_backup(&self) -> Result<(), ApiError> {
         match self.backup.pair() {
             Some(p) if p.backup => Err(conflict(format!(
@@ -233,7 +237,7 @@ impl App {
                 }
                 Some(json!({ "type": "shared", "shared": self.shared_with_backup() }))
             }
-            _ => Some(json!({ "type": "stop_backup" })),
+            _ => Some(json!({ "type": "stop_backup", "term": self.backup.term() })),
         }
     }
 
@@ -413,6 +417,9 @@ impl App {
                 self.promote()?;
                 return Ok(true);
             }
+            Some("stop_backup") if command["term"].as_u64() < Some(self.backup.term()) => {
+                tracing::warn!("ignored a stop from a hub that has started over; this machine keeps its logins");
+            }
             Some("stop_backup") => {
                 self.stop_backup().await?;
                 return Ok(true);
@@ -528,8 +535,13 @@ pub async fn choose(State(app): State<Arc<App>>, Json(req): Json<Choice>) -> Res
         backup: false,
     };
     let chosen = |app: &App| app.backup.pair().is_some_and(|now| now.peer == pair.peer);
-    app.set_pair(|cfg| cfg.pair = cfg.pair.take().or_else(|| Some(pair.clone())))
-        .map_err(internal)?;
+    app.set_pair(|cfg| {
+        if cfg.pair.is_none() {
+            cfg.pair = Some(pair.clone());
+            cfg.term += 1;
+        }
+    })
+    .map_err(internal)?;
     if !chosen(&app) {
         return Err(conflict("another machine was just made the backup"));
     }

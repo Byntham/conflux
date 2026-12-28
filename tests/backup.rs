@@ -301,6 +301,37 @@ async fn a_guest_removed_just_before_a_handover_stays_removed() {
 }
 
 #[tokio::test]
+async fn an_approved_guest_is_let_in_by_the_backup_during_an_outage() {
+    let (hub, line) = Line::to_a_hub().await;
+    hub.add(Provider::Claude, "a").await;
+    let guests = json!({"n2": {"approved": true, "hostname": "friend", "login": "friend@example.com", "ask": ""}});
+    hub.app.guests.replace(serde_json::from_value(guests).unwrap()).unwrap();
+    let tailnet = Tailnet::with_caller(whois(1, &[]));
+    let listener = TcpListener::bind(("::1", line.port)).await.unwrap();
+    let standby = pair("127.0.0.1", "hub-under-test", true);
+    let backup = Harness::paired_on(listener, tailnet.fake(), standby).await;
+    backup.app.refresh_names(&tailnet.status.lock().unwrap().clone());
+    tokio::spawn(backup::run(backup.app.clone()));
+    eventually(|| backup.app.guests.is_approved("n2").then_some(())).await;
+    view(&backup, |v| v["missing"].as_array().is_some_and(|m| m.len() == 1)).await;
+    line.down(Wire::Cut).await;
+
+    for (user, frames) in [(2, vec!["access", "providers"]), (3, vec![])] {
+        tailnet.calls_from(&backup, whois(user, &[]));
+        let url = format!("ws://[::1]:{}/conflux/control", line.port);
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let report = json!({"hostname": "friend", "version": "0.1.0", "ask": "1", "via_backup": true});
+        socket.send(Message::Text(report.to_string().into())).await.unwrap();
+        for kind in &frames {
+            let told = frame(&mut socket).await;
+            assert_eq!(told["type"], *kind, "{told}");
+        }
+        let more = tokio::time::timeout(Duration::from_millis(500), socket.next()).await;
+        assert!(more.is_err(), "user {user} was also told {more:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_account_turned_off_just_before_a_handover_stays_off() {
     for from_the_backup in [false, true] {
         let (hub, backup) = hub_with_backup().await;
@@ -342,6 +373,11 @@ async fn a_backup_uses_no_account_until_the_hub_lists_it() {
     let id = backup.add(Provider::Claude, "a").await;
     let in_use = || backup.app.store.in_use(&backup.app.store.get(&id).unwrap());
     assert!(!in_use());
+    let refused = claude(&backup.http, &backup.base, json!({"model": "claude-x"}))
+        .send()
+        .await;
+    let refused = refused.unwrap().text().await.unwrap();
+    assert!(refused.contains("on the backup hub"), "{refused}");
     hub.add(Provider::Claude, "a").await;
     line.restore().await;
     eventually(|| in_use().then_some(())).await;
@@ -364,15 +400,42 @@ async fn logging_in_again_on_the_backup_keeps_the_hubs_settings() {
     assert!(!enabled());
 }
 
-#[tokio::test]
-async fn a_late_sync_does_not_restrict_a_backup_that_took_over() {
+async fn backup_of_a_script() -> (Harness, tokio_tungstenite::WebSocketStream<TcpStream>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let backup = backup_at(port).await;
-    let own = backup.add(Provider::Claude, "only-here").await;
+    let backup = backup_at(listener.local_addr().unwrap().port()).await;
     let (stream, _) = listener.accept().await.unwrap();
     let mut follower = tokio_tungstenite::accept_async(stream).await.unwrap();
     follower.next().await.unwrap().unwrap();
+    (backup, follower)
+}
+
+#[tokio::test]
+async fn a_hub_that_started_over_does_not_make_the_backup_drop_its_logins() {
+    let (backup, mut follower) = backup_of_a_script().await;
+    backup.add(Provider::Claude, "a").await;
+    let shared = json!({"name": "hub-under-test", "term": 3, "guests": {}, "accounts": []});
+    let mut told = async |command: Value| {
+        follower.send(Message::Text(command.to_string().into())).await.unwrap();
+        while let Some(Ok(frame)) = follower.next().await {
+            if frame.is_text() {
+                break;
+            }
+        }
+    };
+    told(json!({"type": "shared", "shared": shared})).await;
+    told(json!({"type": "stop_backup", "term": 0})).await;
+    let paths = &backup.app.paths;
+    assert_eq!(Config::load(paths).unwrap().role, Role::Hub);
+    assert!(paths.has_accounts());
+    told(json!({"type": "stop_backup", "term": 3})).await;
+    eventually(|| (Config::load(paths).unwrap().role == Role::Node).then_some(())).await;
+    assert!(!paths.has_accounts());
+}
+
+#[tokio::test]
+async fn a_late_sync_does_not_restrict_a_backup_that_took_over() {
+    let (backup, mut follower) = backup_of_a_script().await;
+    let own = backup.add(Provider::Claude, "only-here").await;
     let shared = json!({"name": "hub-under-test", "term": 0, "guests": {}, "accounts": []});
     for kind in ["promote", "shared", "shared"] {
         let command = json!({"type": kind, "shared": shared});
@@ -504,7 +567,10 @@ async fn a_machine_that_did_not_confirm_in_time_never_stays_a_second_hub() {
     let ((status, body), ()) = tokio::join!(ask(&hub, Method::POST, "/conflux/api/hub/backup", choice), no_answer);
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
     let after = hub.app.standing()["term"].as_u64().unwrap();
-    assert!(after > before + 1, "a take-over counts one term: {before} -> {after}");
+    assert!(
+        after > before + 2,
+        "above the backup's own take-over: {before} -> {after}"
+    );
 }
 
 #[tokio::test]

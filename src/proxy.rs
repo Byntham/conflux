@@ -473,13 +473,15 @@ pub fn all_limited_message(provider: Provider, reset: Option<(DateTime<Utc>, i64
     }
 }
 
-fn no_account_response(provider: Provider, why: NoAccount) -> Response {
+fn no_account_response(role: &str, provider: Provider, why: NoAccount) -> Response {
     match why {
         NoAccount::NoneConfigured => provider_error(
             provider,
             StatusCode::SERVICE_UNAVAILABLE,
             "api_error",
-            &format!("conflux: no {provider} account is logged in on the hub. Run `conflux login {provider}` there."),
+            &format!(
+                "conflux: no {provider} account is logged in on the {role}. Run `conflux login {provider}` there."
+            ),
         ),
         NoAccount::AllLimited(soonest) => {
             let reset = soonest.map(pool_reset);
@@ -658,7 +660,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             Err(why) => {
                 return match last_rejection {
                     Some(r) if !matches!(why, NoAccount::AllLimited(Some(_))) => r,
-                    _ => no_account_response(provider, why),
+                    _ => no_account_response(app.role_name(), provider, why),
                 };
             }
         };

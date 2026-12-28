@@ -141,12 +141,12 @@ pub fn error_frame(status: u16, kind: &str, message: &str, reset: Option<(DateTi
     json!({ "type": "error", "status": status, "error": error }).to_string()
 }
 
-fn no_account_frame(why: NoAccount) -> String {
+fn no_account_frame(role: &str, why: NoAccount) -> String {
     match why {
         NoAccount::NoneConfigured => error_frame(
             503,
             "server_error",
-            "conflux: no codex account is logged in on the hub. Run `conflux login codex` there.",
+            &format!("conflux: no codex account is logged in on the {role}. Run `conflux login codex` there."),
             None,
         ),
         NoAccount::AllLimited(soonest) => {
@@ -275,7 +275,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
             Err(why) => {
                 let frame = match last_rejection {
                     Some(f) if !matches!(why, NoAccount::AllLimited(Some(_))) => f,
-                    _ => no_account_frame(why),
+                    _ => no_account_frame(app.role_name(), why),
                 };
                 return close_with(&mut client, frame).await;
             }
@@ -290,7 +290,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                 if app.usage.get(&account.id).exhausted(Utc::now()) {
                     match app.router.pick_preferring(&route, &tried, Some(&account.id)) {
                         Ok(next) if next.id != account.id => continue,
-                        Err(why) => return close_with(&mut client, no_account_frame(why)).await,
+                        Err(why) => return close_with(&mut client, no_account_frame(app.role_name(), why)).await,
                         _ => {}
                     }
                 }
@@ -408,7 +408,7 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                             Ok(next) if next.id == account.id => {}
                             result => {
                                 if let Err(why) = result {
-                                    let _ = client.send(ClientMsg::Text(no_account_frame(why).into())).await;
+                                    let _ = client.send(ClientMsg::Text(no_account_frame(app.role_name(), why).into())).await;
                                 }
                                 break;
                             }
@@ -437,8 +437,8 @@ async fn relay(app: Arc<App>, mut client: WebSocket, headers: HeaderMap, upstrea
                             "conflux: this codex account ran out of quota. Another account has room, so try again in a minute.",
                             Some(proxy::pool_reset(Utc::now() + chrono::Duration::minutes(1))),
                         )),
-                        (Err(why @ NoAccount::AllLimited(Some(_))), _) => own(no_account_frame(why)),
-                        (Err(_), true) => own(no_account_frame(NoAccount::AllLimited(None))),
+                        (Err(why @ NoAccount::AllLimited(Some(_))), _) => own(no_account_frame(app.role_name(), why)),
+                        (Err(_), true) => own(no_account_frame(app.role_name(), NoAccount::AllLimited(None))),
                         (Err(_), false) => to_client(msg),
                     };
                     if let Some(out) = out {

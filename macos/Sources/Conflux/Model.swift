@@ -327,7 +327,8 @@ final class Model: ObservableObject {
     }
 
     var guestsWaiting: [Machine] {
-        dashboard?.machines.filter { $0.access == "pending" } ?? []
+        guard let dashboard, dashboard.backup?.standsIn != true else { return [] }
+        return dashboard.machines.filter { $0.access == "pending" }
     }
 
     var isDown: Bool {

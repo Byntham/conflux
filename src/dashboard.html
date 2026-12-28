@@ -2725,18 +2725,18 @@ function confirmStopBackup(name) {
   });
 }
 
-function missingLogins(name) {
+function missingLogins(name, where = "there") {
   const { missing } = latest.backup;
   if (!missing.length) return "";
   const accounts = missing.map((a) => `${masked(a.email || a.id)} (${esc(providerName(a.provider))})`).join(", ");
-  return `<p>${name} isn't signed in to ${accounts}. Requests stop using ${missing.length === 1 ? "that account" : "those accounts"} until you log in there.</p>`;
+  return `<p>${name} isn't signed in to ${accounts}. Requests stop using ${missing.length === 1 ? "that account" : "those accounts"} until you log in ${where}.</p>`;
 }
 
 function confirmTakeOver() {
   closeMenu();
   const old = esc(latest.backup.name);
   const handover = latest.backup.online ? `${old} becomes the backup.` : `When ${old} comes back, it becomes the backup.`;
-  confirmDialog(`<h2>Make this machine the hub?</h2><p>Your machines stay here for good, and you can change settings here again. ${handover}</p>${missingLogins("This machine")}`, "Make this the hub", async () => {
+  confirmDialog(`<h2>Make this machine the hub?</h2><p>Your machines stay here for good, and you can change settings here again. ${handover}</p>${missingLogins("This machine", "here")}`, "Make this the hub", async () => {
     await api("POST", "/conflux/api/hub/take-over", {});
     return "This machine is now the hub";
   });

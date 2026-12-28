@@ -420,9 +420,9 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
                 }
             };
         }
-        if let Some(guest) = guest.as_ref().filter(|_| !via_backup) {
+        if let Some(guest) = &guest {
             let now = app.guests.access(guest, &ask);
-            if told != Some(now) {
+            if told != Some(now) && (!via_backup || now == Access::Approved) {
                 let owner = app.tailnet.read().unwrap().owner.clone();
                 let frame = access(now, owner.as_deref());
                 if !tell(&mut node, frame).await {
