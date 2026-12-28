@@ -1,11 +1,10 @@
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use axum::Json;
 use axum::routing::{get, post};
-use common::Harness;
+use common::{Harness, LIMIT};
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
 use conflux::setup::{self, ClientPaths};
@@ -31,7 +30,7 @@ async fn run(dir: &tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> (b
         .envs(env.iter().copied())
         .kill_on_drop(true)
         .output();
-    let out = tokio::time::timeout(Duration::from_secs(20), ran)
+    let out = tokio::time::timeout(LIMIT, ran)
         .await
         .expect("the command never finished")
         .unwrap();

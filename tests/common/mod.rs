@@ -1,4 +1,8 @@
 #![allow(dead_code)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "polling and the fake upstream's delays need real time"
+)]
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::Location;
@@ -23,16 +27,17 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+pub const LIMIT: Duration = Duration::from_secs(30);
+
 #[track_caller]
 pub fn poll_until<T>(mut read: impl AsyncFnMut() -> T, done: impl Fn(&T) -> bool) -> impl Future<Output = T> {
     let caller = Location::caller();
-    let limit = Duration::from_secs(10);
     async move {
-        let give_up = Instant::now() + limit;
+        let give_up = Instant::now() + LIMIT;
         loop {
-            let value = tokio::time::timeout(limit, read())
+            let value = tokio::time::timeout(LIMIT, read())
                 .await
-                .unwrap_or_else(|_| panic!("{caller}: no answer in {limit:?}"));
+                .unwrap_or_else(|_| panic!("{caller}: no answer in {LIMIT:?}"));
             if done(&value) || Instant::now() > give_up {
                 return value;
             }

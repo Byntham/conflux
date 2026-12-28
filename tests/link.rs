@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Harness, Tailnet, eventually, fake_tailscale, hub_on, whois};
+use common::{Harness, LIMIT, Tailnet, eventually, fake_tailscale, hub_on, whois};
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
 use conflux::link::{self, Waiting};
@@ -42,7 +42,7 @@ async fn waiting_machine(listener: tokio::net::TcpListener) -> Machine {
 }
 
 async fn connects_as_a_node(hub: &Harness, machine: &mut Machine, name: &str) {
-    tokio::time::timeout(Duration::from_secs(5), &mut machine.running)
+    tokio::time::timeout(LIMIT, &mut machine.running)
         .await
         .unwrap()
         .unwrap();
@@ -193,6 +193,10 @@ async fn the_hub_installs_conflux_over_ssh_and_links_the_machine_once_it_starts(
     assert_eq!(install_on(&hub, "192.0.2.2").await.0, 404);
 
     let installing = post_in_background(&hub, "install", "::1");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "nothing must answer the install before the machine joins"
+    )]
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!installing.is_finished());
     assert_eq!(install_on(&hub, "::1").await.0, 409);
@@ -317,10 +321,7 @@ async fn a_waiting_machine_finds_its_hub_and_links_itself_to_it() {
     assert_eq!(Config::load(&machine.paths).unwrap().role, Role::Waiting);
 
     assert_eq!(ask_to_join(&machine, "127.0.0.1").await, 200);
-    tokio::time::timeout(Duration::from_secs(5), machine.running)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(LIMIT, machine.running).await.unwrap().unwrap();
     let cfg = Config::load(&machine.paths).unwrap();
     assert_eq!(cfg.role, Role::Node);
     assert_eq!(cfg.hub.as_deref(), Some("127.0.0.1"));

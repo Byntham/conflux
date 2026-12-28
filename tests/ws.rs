@@ -1,9 +1,7 @@
 mod common;
 
-use std::time::Duration;
-
 use chrono::Utc;
-use common::{Harness, Reply, WsScript};
+use common::{Harness, LIMIT, Reply, WsScript, eventually};
 use conflux::accounts::Provider;
 use conflux::requests::Speed;
 use futures_util::{SinkExt, StreamExt};
@@ -18,7 +16,10 @@ async fn open(h: &Harness, extra: &[(&str, &str)]) -> Result<Client, tokio_tungs
 
 async fn next_json(ws: &mut Client) -> Option<Value> {
     loop {
-        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.ok()?? {
+        match tokio::time::timeout(LIMIT, ws.next())
+            .await
+            .expect("a frame or a close")?
+        {
             Ok(Message::Text(t)) => return serde_json::from_str(t.as_str()).ok(),
             Ok(Message::Close(_)) | Err(_) => return None,
             Ok(_) => continue,
@@ -196,7 +197,7 @@ async fn open_socket_stops_before_spending_unapproved_or_depleted_credits() {
         if mode == "pool" {
             h.add(Provider::Codex, "d").await;
             ws.send(create("gpt-6.1-sol")).await.unwrap();
-            let frame = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap();
+            let frame = tokio::time::timeout(LIMIT, ws.next()).await.unwrap();
             assert!(matches!(frame, Some(Ok(Message::Close(_)))));
         } else {
             let next = if mode == "off" {
@@ -351,7 +352,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     let r = h.codex(json!({})).header("content-encoding", "zstd").body("compressed");
     let r = r.send().await.unwrap();
     assert_eq!(r.status(), 429);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    eventually(|| h.app.router.cooldowns(&id).is_empty().then_some(())).await;
     finish_turn(&mut idle).await;
 
     let mut ws = open(&h, &[]).await.unwrap();
@@ -370,7 +371,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
         "socket closes after the quota error"
     );
     assert_eq!(h.app.router.cooldowns(&id).len(), 1);
-    let closed = tokio::time::timeout(Duration::from_secs(5), idle.next()).await;
+    let closed = tokio::time::timeout(LIMIT, idle.next()).await;
     assert!(
         matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)),
         "an idle socket on the same account closes too"
@@ -384,7 +385,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
     assert_eq!(next_json(&mut ws).await.unwrap()["status"], 500);
     ws.send(create("m")).await.unwrap();
-    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    let closed = tokio::time::timeout(LIMIT, ws.next()).await;
     assert!(
         matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)),
         "another account has room, so the socket closes and Codex retries: {closed:?}"
@@ -444,7 +445,7 @@ async fn quota_error_mid_socket_moves_codex_on_or_says_when_to_resume() {
             assert_eq!(err["error"]["type"], "usage_limit_reached", "{err}");
             let expected = if room { 50..=61 } else { 290..=301 };
             assert!(expected.contains(&resets_in), "room {room}: {err}");
-            let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+            let closed = tokio::time::timeout(LIMIT, ws.next()).await;
             assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))) | None)), "{closed:?}");
         }
     }
@@ -512,7 +513,7 @@ async fn a_frame_that_starts_no_response_does_not_hold_a_drain() {
         ws.send(processed()).await.unwrap();
         next_json(&mut ws).await.unwrap();
         h.app.lifecycle.begin_drain();
-        let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        let closed = tokio::time::timeout(LIMIT, ws.next()).await;
         assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
     }
 }
@@ -522,7 +523,7 @@ async fn a_socket_that_never_sent_a_frame_does_not_hold_a_drain() {
     let h = Harness::new().await;
     let mut ws = open(&h, &[]).await.unwrap();
     h.app.lifecycle.begin_drain();
-    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    let closed = tokio::time::timeout(LIMIT, ws.next()).await;
     assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
 }
 
@@ -534,7 +535,7 @@ async fn a_client_that_closes_first_gets_a_close_back() {
     ws.send(create("m")).await.unwrap();
     while next_json(&mut ws).await.unwrap()["type"] != "response.completed" {}
     ws.close(None).await.unwrap();
-    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    let closed = tokio::time::timeout(LIMIT, ws.next()).await;
     assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
 }
 
@@ -613,13 +614,9 @@ async fn the_row_is_logged_when_the_upstream_starts_answering() {
     ws.send(create("m")).await.unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "response.created");
     assert!(next_json(&mut ws).await.is_none(), "the upstream hangs up mid-turn");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    eventually(|| h.app.requests.recent().iter().all(|r| !r.streaming).then_some(())).await;
     let rows = h.ledger();
     assert_eq!(rows.len(), 3, "a turn cut off before it ends records nothing");
-    assert!(
-        h.app.requests.recent().iter().all(|r| !r.streaming),
-        "a cut turn stops showing as streaming"
-    );
 }
 
 #[tokio::test]

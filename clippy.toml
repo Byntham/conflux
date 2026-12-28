@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "tokio::time::sleep", reason = "wait for the event with common::eventually" },
+    { path = "std::thread::sleep", reason = "wait for the event with common::eventually" },
+]

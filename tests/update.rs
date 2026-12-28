@@ -73,6 +73,7 @@ fn start(command: &str, home: &tempfile::TempDir, fake: &str, exe_dir: &str) -> 
     let child = (0..100)
         .find_map(|_| match conflux.spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                #[expect(clippy::disallowed_methods, reason = "nothing says when the copied file is free")]
                 std::thread::sleep(Duration::from_millis(50));
                 None
             }
@@ -86,14 +87,10 @@ fn start(command: &str, home: &tempfile::TempDir, fake: &str, exe_dir: &str) -> 
     }
 }
 
-async fn eventually<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
-    for _ in 0..600 {
-        if let Some(found) = check().await {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out waiting for {what}");
+async fn eventually<T>(what: &str, check: impl AsyncFnMut() -> Option<T>) -> T {
+    common::poll_until(check, Option::is_some)
+        .await
+        .unwrap_or_else(|| panic!("timed out waiting for {what}"))
 }
 
 async fn pid_at(url: &str) -> Option<u32> {
@@ -307,6 +304,7 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
         (v["total"]["requests"].as_u64()? > 0).then_some(())
     })
     .await;
+    #[expect(clippy::disallowed_methods, reason = "a second count would arrive late")]
     tokio::time::sleep(Duration::from_millis(500)).await;
     let codex_usage: Value = reqwest::get(&usage_url).await.unwrap().json().await.unwrap();
     assert_eq!(
@@ -348,6 +346,10 @@ async fn a_hub_update_keeps_a_running_stream_and_its_routing_state() {
             .map(|r| r["id"].clone())
     })
     .await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the middle hub must not exit while the stream is open"
+    )]
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     drop(stream);

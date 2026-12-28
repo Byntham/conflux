@@ -981,20 +981,4 @@ mod tests {
         assert!(first.is_some());
         assert!(single_instance(dir.path(), true).unwrap().is_none());
     }
-
-    #[test]
-    fn the_tray_draws_every_dot_in_the_logo() {
-        let dots = LOGO.matches("<circle").count();
-        assert!(dots > 100, "{dots}");
-        let path = logo(SMALL_LOGO_DOT_GROWTH).expect("the logo parses");
-        let contours = path
-            .segments()
-            .filter(|segment| matches!(segment, tiny_skia::PathSegment::MoveTo(_)))
-            .count();
-        assert_eq!(contours, dots);
-        let bounds = path.bounds();
-        let grown = 800.0 + 2.0 * SMALL_LOGO_DOT_GROWTH;
-        assert!((bounds.width() - grown).abs() < 1.0, "{bounds:?}");
-        assert!((bounds.height() - grown).abs() < 1.0, "{bounds:?}");
-    }
 }

@@ -3,7 +3,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Harness, Reply, Socket, Tailnet, ask, codex_socket, eventually, fetch, hub_on, poll_until, whois};
+use common::{Harness, LIMIT, Reply, Socket, Tailnet, ask, codex_socket, eventually, fetch, hub_on, poll_until, whois};
 use conflux::accounts::Provider;
 use conflux::config::{Config, Paths, Role};
 use conflux::hubstate::HubState;
@@ -326,7 +326,7 @@ async fn open_control(hub: &Harness, report: Value) -> Result<Socket, tokio_tung
 
 async fn next_command(socket: &mut Socket) -> Value {
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        let frame = tokio::time::timeout(LIMIT, socket.next())
             .await
             .unwrap()
             .unwrap()
@@ -719,7 +719,7 @@ async fn a_draining_node_closes_the_socket_only_after_the_turn_ends() {
     .await
     .unwrap();
     let mut next_type = async || {
-        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+        let frame = tokio::time::timeout(LIMIT, ws.next()).await.unwrap();
         match frame {
             Some(Ok(Message::Text(t))) => serde_json::from_str::<Value>(t.as_str()).unwrap()["type"]
                 .as_str()
@@ -749,7 +749,7 @@ async fn a_draining_node_ignores_frames_that_start_no_response() {
         .unwrap();
     assert_eq!(next_command(&mut ws).await["type"], "seen");
     n.node.lifecycle.begin_drain();
-    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    let closed = tokio::time::timeout(LIMIT, ws.next()).await;
     assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
 }
 
@@ -1101,7 +1101,7 @@ async fn node_access(n: &NodeHarness, state: &str) {
 }
 
 async fn assert_closes(socket: &mut Socket, which: &str) {
-    let next = tokio::time::timeout(Duration::from_secs(5), socket.next()).await;
+    let next = tokio::time::timeout(LIMIT, socket.next()).await;
     assert!(
         matches!(next, Ok(None | Some(Ok(Message::Close(_)) | Err(_)))),
         "{which}: {next:?}"
@@ -1336,6 +1336,6 @@ async fn a_client_that_closes_first_gets_a_close_back_through_the_node() {
     let n = start_node(hub.port).await;
     let mut ws = codex_ws(&n).await.unwrap();
     ws.close(None).await.unwrap();
-    let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    let closed = tokio::time::timeout(LIMIT, ws.next()).await;
     assert!(matches!(closed, Ok(Some(Ok(Message::Close(_))))), "{closed:?}");
 }

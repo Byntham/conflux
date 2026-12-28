@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods)]
+
 pub mod access;
 pub mod accounts;
 pub mod analytics;

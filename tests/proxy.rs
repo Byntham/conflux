@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::Utc;
-use common::{Harness, Reply, ask, eventually, fetch, poll_until};
+use common::{Harness, LIMIT, Reply, ask, eventually, fetch, poll_until};
 use conflux::accounts::{Provider, RefreshState};
 use conflux::config::Paths;
 use conflux::refresh::RefreshResult;
@@ -1991,7 +1991,7 @@ async fn a_disconnecting_client_cannot_cancel_a_refresh() {
     let e = h.app.store.get(&id).unwrap();
     let (refresher, account) = (h.app.refresher.clone(), e.clone());
     let caller = tokio::spawn(async move { refresher.refresh(&account).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    eventually(|| (!h.fake.hits.lock().unwrap().is_empty()).then_some(())).await;
     caller.abort();
     let token = async || e.credentials().grant.refresh_token.clone();
     assert_eq!(poll_until(token, |token| token == "rt-new").await, "rt-new");
@@ -2256,15 +2256,8 @@ async fn start_login(h: &Harness, provider: &str) -> serde_json::Value {
 }
 
 async fn finished_login(h: &Harness, start: &serde_json::Value) -> serde_json::Value {
-    let id = start["login_id"].as_str().unwrap();
-    for _ in 0..200 {
-        let status = h.get(&format!("/conflux/api/login/{id}")).await;
-        if status["state"] != "pending" {
-            return status;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the login is still pending");
+    let path = format!("/conflux/api/login/{}", start["login_id"].as_str().unwrap());
+    poll_until(async || h.get(&path).await, |status| status["state"] != "pending").await
 }
 
 fn codex_login_code(h: &Harness) {
@@ -2416,7 +2409,7 @@ async fn a_muse_login_only_waits_when_it_will_try_the_key_again() {
         let started = std::time::Instant::now();
         let http = conflux::oauth::control_client();
         let minted = conflux::oauth::muse_tokens(&http, &h.app.ep, &approval);
-        let err = tokio::time::timeout(Duration::from_secs(20), minted)
+        let err = tokio::time::timeout(LIMIT, minted)
             .await
             .expect("the login waited although it had already failed")
             .unwrap_err();
