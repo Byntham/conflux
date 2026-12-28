@@ -2,7 +2,6 @@ mod common;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use common::{Harness, LIMIT, Tailnet, eventually, fake_tailscale, hub_on, whois};
 use conflux::accounts::Provider;
@@ -197,7 +196,7 @@ async fn the_hub_installs_conflux_over_ssh_and_links_the_machine_once_it_starts(
         clippy::disallowed_methods,
         reason = "nothing must answer the install before the machine joins"
     )]
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!installing.is_finished());
     assert_eq!(install_on(&hub, "::1").await.0, 409);
     let mut machine = waiting_machine(tokio::net::TcpListener::bind(("::1", hub.port)).await.unwrap()).await;
