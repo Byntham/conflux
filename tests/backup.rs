@@ -488,6 +488,16 @@ async fn a_new_hub_asks_an_old_one_that_started_over_to_step_back() {
 }
 
 #[tokio::test]
+async fn a_hub_keeps_the_saved_address_of_the_backup_that_asks_to_lead() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let saved = pair("[::1]", "garage", false);
+    let hub = Harness::paired(listener, saved.clone()).await;
+    let elsewhere = "127.0.0.1".parse().unwrap();
+    backup::let_backup_lead(hub.app.clone(), "garage".into(), elsewhere, 5).await;
+    assert_eq!(hub.app.backup.pair(), Some(saved));
+}
+
+#[tokio::test]
 async fn a_hub_that_started_over_steps_back_when_its_old_backup_takes_over() {
     for already_picked in [None, Some(pair("[::1]", "shed", false))] {
         steps_back_for_its_old_backup(already_picked).await;
