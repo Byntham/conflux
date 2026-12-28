@@ -466,9 +466,11 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
             report = next_report(&mut node) => match report {
                 Some(Some(report)) => {
                     ask = report.ask.clone().unwrap_or_default();
-                    let wants_to_lead = report.backup.as_ref().is_some_and(|b| b.wants_to_lead);
-                    if wants_to_lead && guest.is_none() && let Some(name) = app.machines.hostname(&key) {
-                        tokio::spawn(backup::let_backup_lead(app.clone(), name));
+                    if let Some(backup) = report.backup.as_ref().filter(|b| b.wants_to_lead)
+                        && guest.is_none()
+                        && let Some(name) = app.machines.hostname(&key)
+                    {
+                        tokio::spawn(backup::let_backup_lead(app.clone(), name, address, backup.term));
                     }
                     app.machines.report(&key, link, report);
                 }

@@ -39,6 +39,8 @@ const BUSY: &str = "this machine is busy. Try again in a minute.";
 pub struct BackupReport {
     pub accounts: Vec<String>,
     #[serde(default)]
+    pub term: u64,
+    #[serde(default)]
     pub wants_to_lead: bool,
 }
 
@@ -144,8 +146,15 @@ impl App {
         self.backup.pair().is_some_and(|p| p.backup)
     }
 
-    pub fn role_name(&self) -> &'static str {
-        if self.is_backup() { "backup hub" } else { "hub" }
+    pub fn no_account_message(&self, provider: Provider) -> String {
+        if self.is_backup() {
+            format!(
+                "conflux: the backup hub has no {provider} login for an account that the hub has too. \
+                 Run `conflux login {provider}` there."
+            )
+        } else {
+            format!("conflux: no {provider} account is logged in on the hub. Run `conflux login {provider}` there.")
+        }
     }
 
     pub fn refuse_on_backup(&self) -> Result<(), ApiError> {
@@ -284,9 +293,10 @@ impl App {
 
     fn copy_from_hub(&self, shared: Shared) -> Result<()> {
         let _one_at_a_time = self.backup.changing.lock().unwrap();
-        if !self.is_backup() {
+        if !self.is_backup() || shared.term < self.backup.term() {
             return Ok(());
         }
+        self.backup.hub_online.store(true, Ordering::SeqCst);
         if self.backup.pair().is_some_and(|p| p.name != shared.name) || self.backup.term() < shared.term {
             self.change_pair(|cfg| {
                 cfg.term = cfg.term.max(shared.term);
@@ -333,7 +343,7 @@ impl App {
             "routing": setup::routing(&self.paths.config_dir),
             "update": self.updater.status(),
             "has_battery": hubmove::is_laptop(),
-            "backup": BackupReport { accounts: self.ready_accounts(), wants_to_lead },
+            "backup": BackupReport { accounts: self.ready_accounts(), term: self.backup.term(), wants_to_lead },
         });
         Message::Text(report.to_string().into())
     }
@@ -360,7 +370,6 @@ impl App {
             .context("the hub did not answer")??;
         let mut wants_to_lead = self.backup.wants_to_lead.subscribe();
         hub.send(self.report_as_backup(false)).await?;
-        self.backup.hub_online.store(true, Ordering::SeqCst);
         let mut report_due = tokio::time::interval(REPORT_EVERY);
         report_due.reset();
         let mut ping_due = tokio::time::interval(PING_EVERY);
@@ -470,12 +479,18 @@ impl App {
         if backs_this_hub || theirs <= self.backup.term() || !self.owns(&pair.peer).await {
             return Ok(false);
         }
+        let mut replaced = false;
         self.set_pair(|cfg| {
-            cfg.term = theirs;
-            if let Some(pair) = &mut cfg.pair {
-                pair.backup = true;
+            let same = |now: &&mut Pair| now.peer == pair.peer && !now.backup && theirs > cfg.term;
+            if let Some(now) = cfg.pair.as_mut().filter(same) {
+                now.backup = true;
+                cfg.term = theirs;
+                replaced = true;
             }
         })?;
+        if !replaced {
+            return Ok(false);
+        }
         tracing::info!(
             hub = pair.name,
             "another machine took over as the hub; this one is now its backup"
@@ -591,7 +606,7 @@ pub async fn take_over(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiEr
     if !app.can_change_role() {
         return Err(conflict(BUSY));
     }
-    if app.backup.hub_online.load(Ordering::SeqCst) {
+    if app.backup.wants_to_lead.receiver_count() > 0 {
         let pair = app.backup.pair();
         app.backup.wants_to_lead.send_modify(|asked| *asked += 1);
         let _ = tokio::time::timeout(LAST_SYNC_LIMIT, app.backup.changed(&pair)).await;
@@ -610,7 +625,19 @@ pub async fn hand_to_backup(app: &App, machine: &str) -> Option<Result<String, A
     Some(hand_over(app, pair, machine).await)
 }
 
-pub async fn let_backup_lead(app: Arc<App>, machine: String) {
+pub async fn let_backup_lead(app: Arc<App>, machine: String, address: IpAddr, term: u64) {
+    let started_over = app.set_pair(|cfg| {
+        if cfg.pair.is_none() && cfg.term < term {
+            cfg.pair = Some(Pair {
+                peer: link::url_host(address),
+                name: machine.clone(),
+                backup: false,
+            });
+        }
+    });
+    if let Err(e) = started_over {
+        tracing::warn!(machine, "could not save the backup: {e:#}");
+    }
     if let Some(Err(e)) = hand_to_backup(&app, &machine).await {
         tracing::warn!(machine, "could not hand over to the backup: {}", e.1);
     }

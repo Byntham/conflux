@@ -268,6 +268,8 @@ Run it on the hub. Makes `<machine>` the backup. `<machine>` is the name the das
 
 Run it on the backup when the hub isn't coming back soon. It makes the backup the hub for good, and you can change settings there again. The dashboard's "Make this the hub" button does the same. When the old hub returns, it sees that it was replaced and becomes the backup.
 
+If you had to set up the hub again from scratch, use this too. The backup ignores the empty hub until you make the backup the hub, and then your machines follow it.
+
 ## Moving the hub
 
 If the machine is the backup, it already has its own logins. Moving the hub to it swaps the two: the backup becomes the hub, and the old hub becomes the backup. While you have a backup, you can't move the hub to another machine. The rest of this section covers a move without a backup.

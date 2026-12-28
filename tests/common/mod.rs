@@ -505,7 +505,7 @@ impl Harness {
         Self::configured(listener, tailscale, "false", Some(pair), Some(front)).await
     }
 
-    async fn configured(
+    pub async fn configured(
         listener: tokio::net::TcpListener,
         tailscale: Tailscale,
         ssh: &str,

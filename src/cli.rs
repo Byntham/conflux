@@ -773,7 +773,7 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     let host = address.map_or_else(|| hub.clone(), link::url_host);
     let becoming_hub = is_this_machine(hub);
     let joins_a_backup = match &cfg.pair {
-        Some(pair) if !becoming_hub => joins_a_backup(pair, hub, &host, node::hub_port(cfg.port)).await,
+        Some(pair) if !becoming_hub && !pair.backup => joins_a_backup(pair, hub, &host, node::hub_port(cfg.port)).await,
         _ => false,
     };
     cfg.pair = pair_after_join(&cfg, becoming_hub, joins_a_backup)?;

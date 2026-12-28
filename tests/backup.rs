@@ -377,7 +377,7 @@ async fn a_backup_uses_no_account_until_the_hub_lists_it() {
         .send()
         .await;
     let refused = refused.unwrap().text().await.unwrap();
-    assert!(refused.contains("on the backup hub"), "{refused}");
+    assert!(refused.contains("the backup hub has no claude login"), "{refused}");
     hub.add(Provider::Claude, "a").await;
     line.restore().await;
     eventually(|| in_use().then_some(())).await;
@@ -430,6 +430,85 @@ async fn a_hub_that_started_over_does_not_make_the_backup_drop_its_logins() {
     told(json!({"type": "stop_backup", "term": 3})).await;
     eventually(|| (Config::load(paths).unwrap().role == Role::Node).then_some(())).await;
     assert!(!paths.has_accounts());
+}
+
+#[tokio::test]
+async fn a_backup_takes_over_from_a_hub_that_started_over_with_its_own_settings() {
+    let (backup, mut follower) = backup_of_a_script().await;
+    let id = backup.add(Provider::Claude, "a").await;
+    let account = json!({"id": id, "provider": "claude", "email": null, "settings": {"keep_rolling": true}});
+    let shared = json!({"name": "hub-under-test", "term": 3, "guests": {}, "accounts": [account]});
+    let empty = json!({"name": "hub-under-test", "term": 0, "guests": {}, "accounts": []});
+    for command in [
+        json!({"type": "shared", "shared": shared}),
+        json!({"type": "promote", "shared": empty}),
+    ] {
+        follower.send(Message::Text(command.to_string().into())).await.unwrap();
+    }
+    eventually(|| (!backup.app.is_backup()).then_some(())).await;
+    let entry = backup.app.store.get(&id).unwrap();
+    assert!(backup.app.store.in_use(&entry) && entry.settings().keep_rolling);
+}
+
+#[tokio::test]
+async fn a_hub_that_started_over_steps_back_when_its_old_backup_takes_over() {
+    let backups_address = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = backups_address.local_addr().unwrap().port();
+    drop(backups_address);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tailnet = Tailnet::with_caller(whois(1, &[]));
+    let empty = Harness::configured(listener, tailnet.fake(), "false", None, Some(port)).await;
+    let connect = async |name: &str, backup: Option<Value>| {
+        let stream = TcpStream::connect(empty.base.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        let url = format!("ws://127.0.0.1:{port}/conflux/control");
+        let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
+        let (mut socket, _) = tokio_tungstenite::client_async(url, stream).await.unwrap();
+        let report = json!({"hostname": name, "version": "0.1.0", "backup": backup});
+        socket.send(Message::Text(report.to_string().into())).await.unwrap();
+        socket
+    };
+    let mut laptop = connect("laptop", None).await;
+    assert_eq!(frame(&mut laptop).await["type"], "providers");
+    only_answers_status("127.0.0.1", port, json!({"role": "hub", "term": 4})).await;
+
+    let mut attic = whois(1, &[]);
+    attic["Node"]["StableID"] = json!("n9");
+    tailnet.calls_from(&empty, attic);
+    let mut backup = connect("attic", Some(json!({"accounts": [], "term": 3}))).await;
+    assert_eq!(frame(&mut backup).await["type"], "stop_backup");
+    assert!(empty.app.backup_view().is_none());
+    let asks = json!({"accounts": [], "term": 3, "wants_to_lead": true});
+    let report = json!({"hostname": "attic", "version": "0.1.0", "backup": asks});
+    backup.send(Message::Text(report.to_string().into())).await.unwrap();
+    while frame(&mut backup).await["type"] != "promote" {}
+    eventually(|| empty.app.is_backup().then_some(())).await;
+    let mut told = frame(&mut laptop).await;
+    if told["type"] == "providers" {
+        told = frame(&mut laptop).await;
+    }
+    assert_eq!(told, json!({"type": "hub", "hub": "127.0.0.1", "backup": true}));
+}
+
+#[tokio::test]
+async fn a_guest_the_hub_removed_forgets_the_backup() {
+    let tailnet = Tailnet::with_caller(whois(2, &[]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = Harness::paired_on(listener, tailnet.fake(), pair("[::1]", "attic", false)).await;
+    let set = |approved| {
+        let list =
+            json!({"n2": {"approved": approved, "hostname": "friend", "login": "friend@example.com", "ask": ""}});
+        hub.app.guests.replace(serde_json::from_value(list).unwrap()).unwrap();
+    };
+    set(true);
+    let (_node, base, dir) = machine_on(tailnet.fake(), hub.port, Some("[::1]")).await;
+    let access = async || fetch(hub.http.get(format!("{base}/conflux/node"))).await["access"]["state"].clone();
+    assert_eq!(poll_until(access, |state| *state == "approved").await, "approved");
+    let backup = || Config::load(&Paths::under(dir.path())).unwrap().backup;
+    assert_eq!(backup().as_deref(), Some("[::1]"));
+    set(false);
+    eventually(|| backup().is_none().then_some(())).await;
 }
 
 #[tokio::test]

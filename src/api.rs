@@ -184,7 +184,7 @@ pub async fn status(
     let waiting: Vec<_> = app
         .fleet()
         .into_iter()
-        .filter(|m| m.access == Some(Access::Pending))
+        .filter(|m| m.access == Some(Access::Pending) && !app.is_backup())
         .map(|m| json!({ "id": m.id, "hostname": m.hostname, "user": m.user }))
         .collect();
     let mut status = app.standing();

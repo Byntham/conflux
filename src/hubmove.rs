@@ -189,7 +189,10 @@ pub fn check_target(app: &App, name: &str, force: bool) -> Result<Target, (Statu
         ));
     }
     if machine.role == "backup" {
-        return refuse(format!("{name} is already a backup hub"));
+        return refuse(format!(
+            "{name} is still a backup from before this hub was set up. \
+             Click \"Make this the hub\" on its dashboard to get your logins back."
+        ));
     }
     let Some((link, address)) = link else {
         return refuse(format!("{name} is offline"));

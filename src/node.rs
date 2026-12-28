@@ -385,6 +385,12 @@ impl Node {
                 if let Err(e) = self.route_while_approved(command["state"] == "approved") {
                     tracing::warn!("could not change routing after the hub's decision: {e:#}");
                 }
+                if command["state"] != "approved"
+                    && self.backup().is_some()
+                    && let Err(e) = self.remember(|cfg| cfg.backup = None)
+                {
+                    tracing::warn!("could not forget the backup hub: {e:#}");
+                }
                 *self.access.lock().unwrap() = command;
                 false
             }
