@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -279,6 +279,7 @@ impl AccountEntry {
 pub struct Store {
     dir: PathBuf,
     accounts: RwLock<BTreeMap<String, Arc<AccountEntry>>>,
+    permitted: RwLock<Option<BTreeSet<String>>>,
     providers: tokio::sync::watch::Sender<BTreeSet<Provider>>,
 }
 
@@ -307,6 +308,7 @@ impl Store {
         }
         Ok(Self {
             dir: accounts_dir.to_path_buf(),
+            permitted: RwLock::default(),
             providers: tokio::sync::watch::Sender::new(saved_providers(&map)),
             accounts: RwLock::new(map),
         })
@@ -382,7 +384,19 @@ impl Store {
         Ok(map.entry(id).or_insert(e).clone())
     }
 
+    pub fn permit_only(&self, ids: Option<BTreeSet<String>>) {
+        *self.permitted.write().unwrap() = ids;
+    }
+
+    pub fn in_use(&self, e: &AccountEntry) -> bool {
+        let permitted = self.permitted.read().unwrap();
+        e.settings().enabled && permitted.as_ref().is_none_or(|ids| ids.contains(&e.id))
+    }
+
     pub fn copy_settings(&self, id: &str, settings: &Settings) -> Result<()> {
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            bail!("the hub sent an invalid account id: {id}");
+        }
         if let Some(e) = self.get(id) {
             if e.settings() != *settings {
                 e.update_settings(|s| *s = settings.clone())?;

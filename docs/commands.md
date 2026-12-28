@@ -249,18 +249,19 @@ A backup is another of your machines that stands in when the hub is down. It hol
 To set one up, open Machines on the dashboard, click the ⋯ button on the machine's row and pick Make backup. Then open the backup's dashboard and log in to each account once. The hub's dashboard lists the accounts the backup is still missing.
 
 - When the hub stops answering, your machines switch to the backup within about 20 seconds. Requests that were waiting on the hub fail with an error that the coding tools retry. When the hub returns, new requests go back to it.
-- `http://127.0.0.1:8317` on any of your machines opens the hub's dashboard, or the backup's while the hub is down. If neither answers, it opens a page that lists other hubs you can use and lets you make that machine the hub. On a phone, bookmark the backup's address too.
-- The hub copies account settings and guest approvals to the backup. You can't change them on the backup, and an account you remove from the hub stops being used on the backup.
+- `http://127.0.0.1:8317` on any of your other machines opens the hub's dashboard, or the backup's while the hub is down. If neither answers, it opens a page that lists other hubs you can use and lets you make that machine the hub. On a phone, bookmark the backup's address too.
+- The hub copies account settings and guest approvals to the backup. You can't change them on the backup, and the backup doesn't use an account that the hub doesn't have.
 - Usage history stays on the machine that served the requests. T3 Code keeps using the hub's key, so it shows no limits while the hub is down.
+- Coding tools on the backup itself always use the backup's own logins, even while the hub is up. On that machine, `http://127.0.0.1:8317` opens the backup's own dashboard, which links to the hub's.
 - The backup leaves automatic resets and keep-rolling to the hub.
 
-The two machines must run the same version when you set this up. Guests switch to the backup too.
+The two machines must run the same version when you set this up. Update your other machines and guests too, because older versions don't switch to a backup.
 
 ### `conflux hub backup <machine>`
 
 Run it on the hub. Makes `<machine>` the backup. `<machine>` is the name the dashboard shows. A hub has one backup at a time.
 
-- `--stop` stops using the machine as the backup. It becomes a node again, and its logins move to a `retired-*` folder under its data directory.
+- `--stop` stops using the machine as the backup. It becomes a node again, and its logins move to a `retired-*` folder under its data directory. If it's offline, it stops when it next reaches the hub.
 - `--force` lets a machine with a battery be the backup. It can't stand in while it's asleep or away.
 
 ### `conflux hub take-over`

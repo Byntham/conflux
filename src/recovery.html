@@ -62,6 +62,10 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let busy = false;
+let startedAt = 0;
+const START_LIMIT = 30000;
+const starting = () => Date.now() - startedAt < START_LIMIT;
+const lock = (locked) => document.querySelectorAll("button").forEach((b) => { b.disabled = locked; });
 
 async function send(path, body) {
   const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -72,16 +76,17 @@ async function send(path, body) {
 async function act(path, body, waiting) {
   busy = true;
   $("failure").hidden = true;
-  document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  lock(true);
   try {
     await send(path, body);
     $("detail").textContent = waiting;
+    startedAt = Date.now();
   } catch (e) {
     $("failure").textContent = e.message;
     $("failure").hidden = false;
+    lock(false);
   }
   busy = false;
-  document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
 }
 
 function show(state) {
@@ -117,10 +122,13 @@ async function check() {
   if (busy) return;
   try {
     const page = await fetch("/", { redirect: "manual", cache: "no-store" });
-    const back = page.type === "opaqueredirect" || !(await page.text()).includes("/conflux/node/become-hub");
+    const back = page.type === "opaqueredirect" || (page.ok && !(await page.text()).includes("/conflux/node/become-hub"));
     if (back) return location.reload();
+    if (starting()) return;
+    lock(false);
     const res = await fetch("/conflux/node/recovery", { cache: "no-store" });
-    if (res.ok && !busy) show(await res.json());
+    const state = await res.json();
+    if (res.ok && !busy && !starting()) show(state);
   } catch {}
 }
 

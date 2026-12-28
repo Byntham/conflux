@@ -136,7 +136,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         provider: e.provider.to_string(),
         email: c.email,
         plan: c.plan,
-        enabled: s.enabled,
+        enabled: app.store.in_use(e),
         allow_overage,
         serves_past_limit: allow_overage
             && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled)),
@@ -164,11 +164,15 @@ pub async fn status(
 ) -> Json<Value> {
     if !app.identify(from.ip()).await.is_owner() {
         let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-        return Json(json!({
+        let mut status = json!({
             "role": app.cfg.role,
             "version": update::CURRENT,
             "hub": dashboard::hub_name(&app, host),
-        }));
+        });
+        if app.is_backup() {
+            status["backup_of"] = app.standing()["backup_of"].take();
+        }
+        return Json(status);
     }
     let accounts: Vec<_> = app
         .store

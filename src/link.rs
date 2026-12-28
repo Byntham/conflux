@@ -589,9 +589,13 @@ pub(crate) async fn hubs_on_tailnet(http: &reqwest::Client, tailscale: &Tailscal
     });
     let found = futures_util::future::join_all(probes).await;
     let (backups, mut hubs): (Vec<_>, Vec<_>) = found.into_iter().flatten().partition(|(backup, _)| *backup);
-    if !hubs.iter().any(|(_, hub)| !hub.guest) {
-        hubs.extend(backups);
-    }
+    let needed = |spare: &FoundHub| {
+        !hubs
+            .iter()
+            .any(|(_, hub)| hub.guest == spare.guest && hub.owner == spare.owner)
+    };
+    let backups: Vec<_> = backups.into_iter().filter(|(_, spare)| needed(spare)).collect();
+    hubs.extend(backups);
     let mut hubs: Vec<FoundHub> = hubs.into_iter().map(|(_, hub)| hub).collect();
     hubs.sort_by(|a, b| (a.guest, &a.name).cmp(&(b.guest, &b.name)));
     Some(hubs)

@@ -8,7 +8,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use crate::accounts::{CreditMode, Provider};
-use crate::config::{Config, Endpoints, Paths, Role};
+use crate::config::{Config, Endpoints, Pair, Paths, Role};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, TailnetSelf};
 use crate::usage::Snapshot;
@@ -202,7 +202,7 @@ pub enum Command {
     },
     #[command(about = "Print the URL and key that T3 Code needs to show your pooled usage")]
     T3Key,
-    #[command(about = "Move the hub to another machine")]
+    #[command(about = "Move the hub, or set up a backup for it")]
     Hub {
         #[command(subcommand)]
         action: HubAction,
@@ -733,6 +733,17 @@ fn is_this_machine(hub: &str) -> bool {
         || t.ips.iter().any(|ip| ip.to_string() == hub)
 }
 
+fn pair_after_join(cfg: &Config, becoming_hub: bool) -> Result<Option<Pair>> {
+    match &cfg.pair {
+        Some(pair) if becoming_hub && pair.backup => bail!(
+            "this machine is the backup of {}. Run `conflux hub take-over` to make it the hub.",
+            pair.name
+        ),
+        Some(pair) if becoming_hub => Ok(Some(pair.clone())),
+        _ => Ok(None),
+    }
+}
+
 async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force: bool) -> Result<()> {
     let state_file = hubmove::hub_state_file(&paths);
     match crate::hubstate::HubStateStore::load(&state_file)?.get() {
@@ -745,6 +756,7 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     let hub = &address.map_or_else(|| hub.to_string(), |ip| ip.to_string());
     let host = address.map_or_else(|| hub.clone(), link::url_host);
     let becoming_hub = is_this_machine(hub);
+    cfg.pair = pair_after_join(&cfg, becoming_hub)?;
     if !becoming_hub && paths.has_accounts() && !force {
         bail!(
             "this machine holds logged-in accounts. Joining another hub would strand them. \
@@ -757,7 +769,6 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     cfg.ask = (!becoming_hub).then(|| uuid::Uuid::new_v4().to_string());
     cfg.route_once_approved = guest;
     cfg.backup = None;
-    cfg.pair = None;
     cfg.save(&paths)?;
 
     if !becoming_hub {
@@ -1269,4 +1280,26 @@ fn print_status(v: &Value) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_itself_never_breaks_a_backup_pair() {
+        let paired = |backup| Config {
+            pair: Some(Pair {
+                peer: "100.64.0.9".into(),
+                name: "attic".into(),
+                backup,
+            }),
+            ..Config::default()
+        };
+        assert!(pair_after_join(&paired(true), true).is_err());
+        assert_eq!(pair_after_join(&paired(false), true).unwrap(), paired(false).pair);
+        for backup in [true, false] {
+            assert_eq!(pair_after_join(&paired(backup), false).unwrap(), None);
+        }
+    }
 }

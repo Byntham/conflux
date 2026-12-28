@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -49,12 +49,16 @@ pub struct HubLink {
     pub last_error: Option<String>,
 }
 
+struct Route {
+    hub: String,
+    backup: Option<String>,
+    on_backup: bool,
+}
+
 pub struct Node {
     pub port: u16,
     hub_port: u16,
-    hub: RwLock<String>,
-    backup: RwLock<Option<String>>,
-    on_backup: watch::Sender<bool>,
+    route: watch::Sender<Route>,
     hub_suspected: Notify,
     last_heard: Mutex<Instant>,
     pub failover_after: Duration,
@@ -148,9 +152,11 @@ impl Node {
         Arc::new(Self {
             port,
             hub_port,
-            hub: RwLock::new(hub),
-            backup: RwLock::new(backup),
-            on_backup: watch::Sender::new(false),
+            route: watch::Sender::new(Route {
+                hub,
+                backup,
+                on_backup: false,
+            }),
             hub_suspected: Notify::new(),
             last_heard: Mutex::new(Instant::now()),
             failover_after: FAILOVER_AFTER,
@@ -172,19 +178,33 @@ impl Node {
     }
 
     pub fn hub(&self) -> String {
-        self.hub.read().unwrap().clone()
+        self.route.borrow().hub.clone()
     }
 
     pub fn backup(&self) -> Option<String> {
-        self.backup.read().unwrap().clone()
+        self.route.borrow().backup.clone()
     }
 
     pub fn on_backup(&self) -> bool {
-        *self.on_backup.borrow()
+        self.route.borrow().on_backup
+    }
+
+    fn switch(&self, on_backup: bool) -> bool {
+        self.route.send_if_modified(|route| {
+            let changed = route.on_backup != on_backup;
+            route.on_backup = on_backup;
+            changed
+        })
     }
 
     fn serving(&self) -> String {
-        self.backup().filter(|_| self.on_backup()).unwrap_or_else(|| self.hub())
+        let route = self.route.borrow();
+        let backup = route.backup.as_ref().filter(|_| route.on_backup);
+        backup.unwrap_or(&route.hub).clone()
+    }
+
+    async fn hub_is_no_longer(&self, hub: &str) {
+        let _ = self.route.subscribe().wait_for(|route| route.hub != hub).await;
     }
 
     fn base_at(&self, scheme: &str, host: &str) -> String {
@@ -196,10 +216,10 @@ impl Node {
     }
 
     fn hub_given_up(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
-        let mut on_backup = self.on_backup.subscribe();
-        let from_hub = !*on_backup.borrow();
+        let mut route = self.route.subscribe();
+        let from_hub = !route.borrow().on_backup;
         async move {
-            if !from_hub || on_backup.wait_for(|on| *on).await.is_err() {
+            if !from_hub || route.wait_for(|route| route.on_backup).await.is_err() {
                 std::future::pending::<()>().await;
             }
         }
@@ -209,10 +229,12 @@ impl Node {
         let mut cfg = Config::load(&self.paths)?;
         change(&mut cfg);
         cfg.save(&self.paths)?;
-        *self.backup.write().unwrap() = cfg.backup;
-        if let Some(hub) = cfg.hub {
-            *self.hub.write().unwrap() = hub;
-        }
+        self.route.send_modify(|route| {
+            let hub = cfg.hub.unwrap_or_else(|| route.hub.clone());
+            route.on_backup &= hub == route.hub && cfg.backup == route.backup;
+            route.hub = hub;
+            route.backup = cfg.backup;
+        });
         Ok(())
     }
 
@@ -307,7 +329,7 @@ impl Node {
         self.guest.load(Ordering::SeqCst)
     }
 
-    async fn obey(self: &Arc<Self>, command: &str) -> bool {
+    async fn obey(self: &Arc<Self>, command: &str, from: IpAddr) -> bool {
         let command: Value = serde_json::from_str(command).unwrap_or(Value::Null);
         if self.is_guest() && matches!(command["type"].as_str(), Some("routing" | "update")) {
             tracing::warn!(
@@ -367,7 +389,7 @@ impl Node {
                     false
                 }
             },
-            (Some("become_backup"), _, _) => self.become_backup(&command).await,
+            (Some("become_backup"), _, _) => self.become_backup(&command, from).await,
             (Some("hub"), Some(hub), _) => match self.follow_redirect(hub, command["backup"] == true).await {
                 Ok(moved) => moved,
                 Err(e) => {
@@ -406,46 +428,48 @@ impl Node {
             cfg.hub = Some(hub.clone());
             cfg.backup = None;
         })?;
-        self.on_backup.send_replace(false);
         tracing::info!(hub, "the backup is now the hub");
         Ok(())
     }
 
-    async fn become_backup(self: &Arc<Self>, command: &Value) -> bool {
+    async fn become_backup(self: &Arc<Self>, command: &Value, hub: IpAddr) -> bool {
         let updating = self.updater.status().is_some_and(|s| s.in_progress());
         if self.is_guest() || updating || self.lifecycle.is_draining() {
             tracing::warn!("refused to become the backup hub: this machine is a guest or is updating");
             return false;
         }
-        let hub = self.hub();
+        let peer = link::url_host(hub);
         let pair = Pair {
-            name: command["name"].as_str().unwrap_or(&hub).to_string(),
-            peer: hub,
+            name: command["name"].as_str().unwrap_or(&peer).to_string(),
+            peer,
             backup: true,
         };
         let term = command["term"].as_u64().unwrap_or_default();
-        self.change_role(|cfg| {
-            cfg.term = term;
-            cfg.pair = Some(pair);
-        })
-        .await
-    }
-
-    async fn change_role(self: &Arc<Self>, change: impl FnOnce(&mut Config)) -> bool {
-        let saved = Config::load(&self.paths).and_then(|mut cfg| {
-            cfg.role = Role::Hub;
-            cfg.hub = None;
-            cfg.backup = None;
-            change(&mut cfg);
-            crate::fsutil::remove_durable(&hubmove::hub_state_file(&self.paths))?;
-            cfg.save(&self.paths)
-        });
-        if let Err(e) = saved {
-            tracing::error!("could not turn this machine into a hub: {e:#}");
+        if let Err(e) = self.save_as_hub(term, Some(pair)) {
+            tracing::error!("could not turn this machine into the backup hub: {e:#}");
             return false;
         }
-        hubmove::hand_off_and_drain(&self.lifecycle, self.updater.exe(), &**self).await;
+        self.restart_as_hub().await;
         true
+    }
+
+    fn save_as_hub(&self, term: u64, pair: Option<Pair>) -> Result<()> {
+        let mut cfg = Config::load(&self.paths)?;
+        if cfg.role == Role::Hub {
+            bail!("this machine is already starting as a hub");
+        }
+        cfg.role = Role::Hub;
+        cfg.hub = None;
+        cfg.backup = None;
+        cfg.term = term;
+        cfg.pair = pair;
+        crate::fsutil::remove_durable(&hubmove::hub_state_file(&self.paths))?;
+        crate::fsutil::remove_durable(&self.paths.hub_accounts_file())?;
+        cfg.save(&self.paths)
+    }
+
+    async fn restart_as_hub(self: &Arc<Self>) {
+        hubmove::hand_off_and_drain(&self.lifecycle, self.updater.exe(), &**self).await;
     }
 
     async fn become_hub(self: &Arc<Self>, command: Value) -> bool {
@@ -533,9 +557,10 @@ impl Node {
             checks.spawn(self.updater.clone().run_checks());
         } else if !guest {
             checks.shutdown().await;
+            *self.access.lock().unwrap() = Value::Null;
         }
         hub.send(self.report(via_backup)).await?;
-        if !via_backup && self.on_backup.send_replace(false) {
+        if !via_backup && self.switch(false) {
             tracing::info!(hub = host, "the hub is back; leaving the backup");
         }
         *self.hub_link.lock().unwrap() = HubLink {
@@ -563,12 +588,14 @@ impl Node {
                         bail!("the hub stopped answering");
                     }
                 }
-                frame = hub.next() => match frame.inspect(|_| {
-                    quiet.as_mut().reset(tokio::time::Instant::now() + HUB_SILENCE_LIMIT);
-                    *self.last_heard.lock().unwrap() = Instant::now();
+                frame = hub.next() => match frame.inspect(|frame| {
+                    if frame.as_ref().is_ok_and(|frame| !frame.is_close()) {
+                        quiet.as_mut().reset(tokio::time::Instant::now() + HUB_SILENCE_LIMIT);
+                        *self.last_heard.lock().unwrap() = Instant::now();
+                    }
                 }) {
                     Some(Ok(Message::Text(command))) => {
-                        if self.obey(command.as_str()).await {
+                        if self.obey(command.as_str(), address).await {
                             return Ok(());
                         }
                         hub.send(self.report(via_backup)).await?;
@@ -585,16 +612,25 @@ impl Node {
         let mut checks = tokio::task::JoinSet::new();
         let mut wait = RECONNECT_MIN;
         while !self.lifecycle.is_draining() {
-            let ended = self.control_session(&self.hub(), false, &mut checks).await;
+            let hub = self.hub();
+            let ended = tokio::select! {
+                ended = self.control_session(&hub, false, &mut checks) => ended,
+                () = self.hub_is_no_longer(&hub) => Ok(()),
+            };
             if self.session_ended(ended) {
                 wait = RECONNECT_MIN;
             }
             let down_for = self.last_heard.lock().unwrap().elapsed();
-            if (self.on_backup() || down_for >= self.failover_after) && self.backup_must_serve().await {
-                self.use_backup(&mut checks).await;
+            if (self.on_backup() || down_for >= self.failover_after) && self.fail_over(&hub, &mut checks).await {
                 wait = RECONNECT_MIN;
             }
-            tokio::time::sleep(wait).await;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.hub_is_no_longer(&hub) => {
+                    tokio::time::sleep(RECONNECT_MIN).await;
+                    wait = RECONNECT_MIN;
+                }
+            }
             let longest = match self.backup() {
                 Some(_) => PROBE_HUB_EVERY,
                 None => RECONNECT_MAX,
@@ -615,21 +651,22 @@ impl Node {
         hubmove::serves_as_hub(&self.http, &self.hub(), self.hub_port, PROBE_TIMEOUT).await
     }
 
-    async fn backup_must_serve(&self) -> bool {
+    async fn fail_over(self: &Arc<Self>, hub: &str, checks: &mut tokio::task::JoinSet<()>) -> bool {
         let Some(backup) = self.backup() else {
             return false;
         };
-        let (hub, backup) = tokio::join!(
+        let (hub_answers, backup_answers) = tokio::join!(
             self.hub_answers(),
             hubmove::serves_as_hub(&self.http, &backup, self.hub_port, PROBE_TIMEOUT)
         );
-        !hub && backup
-    }
-
-    async fn use_backup(self: &Arc<Self>, checks: &mut tokio::task::JoinSet<()>) {
-        let Some(backup) = self.backup() else { return };
-        if !self.on_backup.send_replace(true) {
-            tracing::warn!(hub = self.hub(), backup, "the hub does not answer; using the backup");
+        if hub_answers {
+            self.switch(false);
+        }
+        if hub_answers || !backup_answers || self.hub() != hub || self.backup().as_ref() != Some(&backup) {
+            return false;
+        }
+        if self.switch(true) {
+            tracing::warn!(hub, backup, "the hub does not answer; using the backup");
         }
         let hub_is_back = async {
             while !self.hub_answers().await {
@@ -639,8 +676,10 @@ impl Node {
         let ended = tokio::select! {
             ended = self.control_session(&backup, true, checks) => ended,
             () = hub_is_back => Ok(()),
+            () = self.hub_is_no_longer(hub) => Ok(()),
         };
         self.session_ended(ended);
+        true
     }
 }
 
@@ -661,21 +700,12 @@ async fn guard(State(node): State<Arc<Node>>, req: Request, next: Next) -> Respo
 
 async fn dashboard_or_recovery(State(node): State<Arc<Node>>, uri: http::Uri) -> Response {
     let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
-    let answers = async |host: String| {
-        let status = format!("{}/conflux/api/status", node.base_at("http", &host));
-        let answered = node.http.get(status).timeout(PAGE_PROBE_TIMEOUT).send().await.is_ok();
-        answered.then_some(host)
-    };
-    let (hub, backup) = tokio::join!(answers(node.hub()), async {
-        match node.backup() {
-            Some(backup) => answers(backup).await,
-            None => None,
+    for host in std::iter::once(node.hub()).chain(node.backup()) {
+        if hubmove::serves_as_hub(&node.http, &host, node.hub_port, PAGE_PROBE_TIMEOUT).await {
+            return Redirect::temporary(&format!("{}/{query}", node.base_at("http", &host))).into_response();
         }
-    });
-    match hub.or(backup) {
-        Some(host) => Redirect::temporary(&format!("{}/{query}", node.base_at("http", &host))).into_response(),
-        None => ([(http::header::CACHE_CONTROL, "no-store")], Html(RECOVERY_PAGE)).into_response(),
     }
+    ([(http::header::CACHE_CONTROL, "no-store")], Html(RECOVERY_PAGE)).into_response()
 }
 
 async fn recovery_options(State(node): State<Arc<Node>>) -> Json<Value> {
@@ -698,7 +728,7 @@ async fn recovery_options(State(node): State<Arc<Node>>) -> Json<Value> {
 
 #[derive(serde::Deserialize)]
 struct HubChoice {
-    address: std::net::IpAddr,
+    address: IpAddr,
 }
 
 async fn use_hub(State(node): State<Arc<Node>>, Json(req): Json<HubChoice>) -> Response {
@@ -714,10 +744,9 @@ async fn use_hub(State(node): State<Arc<Node>>, Json(req): Json<HubChoice>) -> R
         cfg.hub = Some(link::url_host(hub.address));
         cfg.backup = None;
     });
-    if let Err(e) = saved {
+    if let Err(e) = saved.and_then(|()| node.route_while_approved(true)) {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
-    node.on_backup.send_replace(false);
     tracing::info!(hub = hub.name, "using another hub");
     Json(json!({ "hub": hub.name })).into_response()
 }
@@ -732,7 +761,10 @@ async fn replace_hub(State(node): State<Arc<Node>>) -> Response {
     if node.lifecycle.is_draining() || node.updater.status().is_some_and(|s| s.in_progress()) {
         return refuse(StatusCode::CONFLICT, "this machine is updating. Try again in a minute.");
     }
-    tokio::spawn(async move { node.change_role(|cfg| cfg.pair = None).await });
+    if let Err(e) = node.save_as_hub(0, None) {
+        return refuse(StatusCode::CONFLICT, format!("{e:#}"));
+    }
+    tokio::spawn(async move { node.restart_as_hub().await });
     StatusCode::ACCEPTED.into_response()
 }
 
@@ -823,6 +855,7 @@ async fn forward(State(node): State<Arc<Node>>, req: Request) -> Response {
     }
     let mut headers = forwarded_headers(&path, &parts.headers, &[]);
     headers.insert(NODE_HEADER, node.node_header());
+    let mut given_up = Box::pin(node.hub_given_up());
     let url = format!("{}{path_and_query}", node.hub_base("http"));
     let sending = node
         .http
@@ -830,13 +863,9 @@ async fn forward(State(node): State<Arc<Node>>, req: Request) -> Response {
         .headers(headers)
         .body(reqwest::Body::wrap_stream(body.into_data_stream()))
         .send();
-    let mut given_up = Box::pin(node.hub_given_up());
     let sent = tokio::select! {
         sent = sending => sent,
-        () = &mut given_up => {
-            let message = "conflux: the hub stopped answering, so conflux switched to the backup. Try again.";
-            return failure(&path, &parts.headers, StatusCode::SERVICE_UNAVAILABLE, "api_error", message);
-        }
+        () = &mut given_up => return switched_to_backup(&path, &parts.headers),
     };
     let resp = match sent {
         Ok(r) => r,
@@ -871,11 +900,17 @@ async fn forward(State(node): State<Arc<Node>>, req: Request) -> Response {
     (status, headers, Body::from_stream(body)).into_response()
 }
 
+fn switched_to_backup(path: &str, headers: &HeaderMap) -> Response {
+    let message = "conflux: the hub stopped answering, so conflux switched to the backup. Try again.";
+    failure(path, headers, StatusCode::SERVICE_UNAVAILABLE, "api_error", message)
+}
+
 async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_query: String) -> Response {
     let upgrade = match ws::client_upgrade(&mut parts).await {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
+    let mut given_up = Box::pin(node.hub_given_up());
     let url = format!("{}{path_and_query}", node.hub_base("ws"));
     let mut req = match url.into_client_request() {
         Ok(r) => r,
@@ -889,8 +924,11 @@ async fn forward_ws(node: Arc<Node>, mut parts: http::request::Parts, path_and_q
     req.headers_mut().insert(NODE_HEADER, node.node_header());
     let in_flight = node.lifecycle.in_flight();
     let drain = node.lifecycle.watch_drain();
-    let given_up = Box::pin(node.hub_given_up());
-    match ws::dial(req).await {
+    let dialled = tokio::select! {
+        dialled = ws::dial(req) => dialled,
+        () = &mut given_up => return switched_to_backup(parts.uri.path(), &parts.headers),
+    };
+    match dialled {
         Ok((upstream, _)) => upgrade.on_upgrade(move |client| pipe(client, upstream, drain, given_up, in_flight)),
         Err(tungstenite::Error::Http(resp)) => {
             let body = Body::from(resp.body().clone().unwrap_or_default());

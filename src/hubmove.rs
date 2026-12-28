@@ -215,7 +215,7 @@ pub fn check_target(app: &App, name: &str, force: bool) -> Result<Target, (Statu
 }
 
 pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) -> Response {
-    match backup::hand_to_backup(&app, &req.machine) {
+    match backup::hand_to_backup(&app, &req.machine).await {
         Some(Ok(hub)) => return Json(json!({ "status": "promoted", "hub": hub })).into_response(),
         Some(Err(e)) => return e.into_response(),
         None => {}

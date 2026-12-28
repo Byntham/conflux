@@ -108,7 +108,7 @@ pub async fn auth_files(State(app): State<Arc<App>>) -> Json<Value> {
                 "auth_index": e.id,
                 "provider": provider,
                 "email": c.email,
-                "disabled": !e.settings().enabled,
+                "disabled": !app.store.in_use(e),
             });
             if e.provider == Provider::Codex {
                 file["id_token"] = json!({

@@ -1,11 +1,12 @@
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use axum::Json;
 use axum::extract::State;
-use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -16,18 +17,22 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::accounts::{Provider, Settings};
 use crate::api::ApiError;
 use crate::app::App;
-use crate::config::{Config, Pair};
+use crate::config::{Config, Pair, Paths};
 use crate::guests::GuestList;
 use crate::hubstate::HubState;
-use crate::machines;
 use crate::node::{HUB_SILENCE_LIMIT, PING_EVERY};
-use crate::{hubmove, link, node, setup, update};
+use crate::{fsutil, hubmove, link, node, setup, update};
 
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 const START_LIMIT: Duration = Duration::from_secs(30);
+const HANDOVER_LIMIT: Duration = Duration::from_secs(20);
+const HANDOVER_CHECK_EVERY: Duration = Duration::from_millis(250);
+const TERMS_AHEAD_OF_A_TAKE_OVER: u64 = 2;
+
+const BUSY: &str = "this machine is busy. Try again in a minute.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackupReport {
@@ -58,29 +63,29 @@ struct Standing {
 
 pub struct Backup {
     standing: watch::Sender<Standing>,
-    hub_seen: std::sync::Mutex<HubSeen>,
-    hub_accounts: std::sync::Mutex<Vec<SharedAccount>>,
-}
-
-#[derive(Clone, Copy)]
-struct HubSeen {
-    online: bool,
-    since: DateTime<Utc>,
+    hub_online: AtomicBool,
+    hub_accounts: std::sync::Mutex<Option<Vec<SharedAccount>>>,
 }
 
 impl Backup {
-    pub fn new(cfg: &Config) -> Self {
-        Self {
+    pub fn new(cfg: &Config, paths: &Paths) -> Result<Self> {
+        let hub_accounts = match &cfg.pair {
+            Some(pair) if pair.backup => fsutil::read_json(&paths.hub_accounts_file())?,
+            _ => None,
+        };
+        Ok(Self {
             standing: watch::Sender::new(Standing {
                 pair: cfg.pair.clone(),
                 term: cfg.term,
             }),
-            hub_seen: std::sync::Mutex::new(HubSeen {
-                online: false,
-                since: Utc::now(),
-            }),
-            hub_accounts: std::sync::Mutex::default(),
-        }
+            hub_online: AtomicBool::new(false),
+            hub_accounts: std::sync::Mutex::new(hub_accounts),
+        })
+    }
+
+    pub fn permitted_accounts(&self) -> Option<BTreeSet<String>> {
+        let known = self.hub_accounts.lock().unwrap();
+        known.as_ref().map(|list| list.iter().map(|a| a.id.clone()).collect())
     }
 
     pub fn pair(&self) -> Option<Pair> {
@@ -95,16 +100,6 @@ impl Backup {
         let role = |pair: &Option<Pair>| pair.as_ref().map(|p| (p.peer.clone(), p.backup));
         let known = role(known);
         let _ = self.standing.subscribe().wait_for(|now| role(&now.pair) != known).await;
-    }
-
-    fn see_hub(&self, online: bool) {
-        let mut seen = self.hub_seen.lock().unwrap();
-        if seen.online != online {
-            *seen = HubSeen {
-                online,
-                since: Utc::now(),
-            };
-        }
     }
 }
 
@@ -152,8 +147,13 @@ impl App {
                 cfg.term = standing.term;
                 change(&mut cfg);
                 cfg.save(&self.paths)?;
-                self.usage
-                    .leave_resets_to_hub(cfg.pair.as_ref().is_some_and(|p| p.backup));
+                let backup = cfg.pair.as_ref().is_some_and(|p| p.backup);
+                self.usage.leave_resets_to_hub(backup);
+                if !backup {
+                    fsutil::remove_durable(&self.paths.hub_accounts_file())?;
+                    self.backup.hub_accounts.lock().unwrap().take();
+                    self.store.permit_only(None);
+                }
                 *standing = Standing {
                     pair: cfg.pair,
                     term: cfg.term,
@@ -205,10 +205,23 @@ impl App {
         match self.backup.pair() {
             Some(pair) if pair.backup => None,
             Some(pair) if is_peer(&pair, hostname, address) => {
+                if pair.name != hostname
+                    && let Err(e) = self.rename_peer(hostname)
+                {
+                    tracing::warn!("could not save the backup's new name: {e:#}");
+                }
                 Some(json!({ "type": "shared", "shared": self.shared_with_backup() }))
             }
             _ => Some(json!({ "type": "stop_backup" })),
         }
+    }
+
+    fn rename_peer(&self, name: &str) -> Result<()> {
+        self.set_pair(|cfg| {
+            if let Some(pair) = &mut cfg.pair {
+                pair.name = name.to_string();
+            }
+        })
     }
 
     pub fn backup_view(&self) -> Option<Value> {
@@ -225,12 +238,10 @@ impl App {
             "url": format!("http://{}:{}/", pair.peer, node::hub_port(self.cfg.port)),
         });
         if pair.backup {
-            let seen = *self.backup.hub_seen.lock().unwrap();
+            let wanted = self.backup.hub_accounts.lock().unwrap().clone().unwrap_or_default();
             view["role"] = json!("backup");
-            view["online"] = json!(seen.online);
-            view["since"] = json!(seen.since);
-            let here: Vec<_> = self.shared_with_backup().accounts.into_iter().map(|a| a.id).collect();
-            view["missing"] = json!(missing(self.backup.hub_accounts.lock().unwrap().clone(), &here));
+            view["online"] = json!(self.backup.hub_online.load(Ordering::SeqCst));
+            view["missing"] = json!(missing(wanted, &self.ready_accounts()));
         } else {
             let report = self
                 .machines
@@ -259,20 +270,28 @@ impl App {
         for account in &shared.accounts {
             self.store.copy_settings(&account.id, &account.settings)?;
         }
-        for e in self.store.all() {
-            if e.settings().enabled && !shared.accounts.iter().any(|a| a.id == e.id) {
-                tracing::warn!(account = %e.id, "the hub does not have this account; the backup stops using it");
-                e.update_settings(|s| s.enabled = false)?;
-            }
+        let mut known = self.backup.hub_accounts.lock().unwrap();
+        let removed = known
+            .iter()
+            .flatten()
+            .filter(|old| !shared.accounts.iter().any(|a| a.id == old.id));
+        for e in removed.filter_map(|old| self.store.get(&old.id)) {
+            tracing::warn!(account = %e.id, "the hub removed this account; the backup stops using it");
+            e.update_settings(|s| s.enabled = false)?;
         }
-        *self.backup.hub_accounts.lock().unwrap() = shared.accounts;
+        if known.as_ref() != Some(&shared.accounts) {
+            fsutil::write_json_durable(&self.paths.hub_accounts_file(), &shared.accounts)?;
+            *known = Some(shared.accounts);
+        }
+        drop(known);
+        self.store.permit_only(self.backup.permitted_accounts());
         Ok(())
     }
 
     fn report_as_backup(&self) -> Message {
         let report = json!({
             "hostname": self.machine_name(),
-            "use_tailnet_name": true,
+            "use_tailnet_name": self.use_tailnet_name,
             "version": update::CURRENT,
             "routing": setup::routing(&self.paths.config_dir),
             "update": self.updater.status(),
@@ -303,7 +322,7 @@ impl App {
             .await
             .context("the hub did not answer")??;
         hub.send(self.report_as_backup()).await?;
-        self.backup.see_hub(true);
+        self.backup.hub_online.store(true, Ordering::SeqCst);
         let mut report_due = tokio::time::interval(REPORT_EVERY);
         report_due.reset();
         let mut ping_due = tokio::time::interval(PING_EVERY);
@@ -334,8 +353,10 @@ impl App {
         match command["type"].as_str() {
             Some("shared") => self.copy_from_hub(serde_json::from_value(command["shared"].clone())?)?,
             Some("routing") => {
-                if let Some(on) = command["on"].as_bool() {
-                    setup::set_routing(&self.clients, &self.paths.config_dir, self.cfg.port, on)?;
+                if let Some(on) = command["on"].as_bool()
+                    && let Err(e) = setup::set_routing(&self.clients, &self.paths.config_dir, self.cfg.port, on)
+                {
+                    tracing::warn!("could not change routing: {e:#}");
                 }
             }
             Some("update") => {
@@ -347,11 +368,21 @@ impl App {
                     );
                 }
             }
-            Some("promote") => self.promote()?,
+            Some("promote") => {
+                if !self.can_change_role() {
+                    bail!("this machine is busy, so it did not take over");
+                }
+                self.copy_from_hub(serde_json::from_value(command["shared"].clone())?)?;
+                self.promote()?;
+            }
             Some("stop_backup") => self.stop_backup().await?,
             _ => {}
         }
         Ok(())
+    }
+
+    fn can_change_role(&self) -> bool {
+        self.hub_state.get() == HubState::Active && !self.lifecycle.is_draining()
     }
 
     pub fn promote(&self) -> Result<()> {
@@ -369,6 +400,9 @@ impl App {
         let Some(pair) = self.backup.pair().filter(|p| p.backup) else {
             return Ok(());
         };
+        if !self.can_change_role() {
+            bail!("this machine is busy, so it is still a backup");
+        }
         self.refresher.close_gate().await;
         self.usage.set_paused(true);
         hubmove::finish_retirement(&self.paths, &uuid::Uuid::new_v4().to_string())?;
@@ -408,7 +442,7 @@ pub async fn run(app: Arc<App>) {
             () = keep(&app, pair.as_ref()) => {}
             () = app.backup.changed(&pair) => {}
         }
-        app.backup.see_hub(false);
+        app.backup.hub_online.store(false, Ordering::SeqCst);
     }
 }
 
@@ -451,13 +485,21 @@ pub async fn choose(State(app): State<Arc<App>>, Json(req): Json<Choice>) -> Res
         name: machine.hostname.clone(),
         backup: false,
     };
-    app.set_pair(|cfg| cfg.pair = Some(pair)).map_err(internal)?;
+    let chosen = |app: &App| app.backup.pair().is_some_and(|now| now.peer == pair.peer);
+    app.set_pair(|cfg| cfg.pair = cfg.pair.take().or_else(|| Some(pair.clone())))
+        .map_err(internal)?;
+    if !chosen(&app) {
+        return Err(conflict("another machine was just made the backup"));
+    }
     let command = json!({ "type": "become_backup", "name": app.machine_name(), "term": app.backup.term() });
     let started = app.machines.send_to_link(target.link, command)
         && app
             .machines
             .wait_for(machine.key(), START_LIMIT, |m| m.online && m.role == "backup")
             .await;
+    if !chosen(&app) {
+        return Err(conflict(format!("{} is no longer the backup", req.machine)));
+    }
     if !started {
         app.set_pair(|cfg| cfg.pair = None).map_err(internal)?;
         return Err(ApiError(
@@ -475,7 +517,11 @@ pub async fn stop(State(app): State<Arc<App>>, Json(req): Json<Choice>) -> Resul
     if app.backup.pair().is_none_or(|p| p.name != req.machine) {
         return Err(conflict(format!("{} is not the backup", req.machine)));
     }
-    app.set_pair(|cfg| cfg.pair = None).map_err(internal)?;
+    app.set_pair(|cfg| {
+        cfg.pair = None;
+        cfg.term += TERMS_AHEAD_OF_A_TAKE_OVER;
+    })
+    .map_err(internal)?;
     Ok(Json(json!({ "stopped": req.machine })))
 }
 
@@ -483,31 +529,48 @@ pub async fn take_over(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiEr
     if !app.is_backup() {
         return Err(conflict("this machine is not a backup"));
     }
-    if app.hub_state.get() != HubState::Active || app.lifecycle.is_draining() {
-        return Err(conflict("this machine is busy. Try again in a minute."));
+    if !app.can_change_role() {
+        return Err(conflict(BUSY));
     }
     app.promote().map_err(internal)?;
     Ok(Json(json!({ "hub": app.machine_name() })))
 }
 
-pub fn hand_to_backup(app: &App, machine: &str) -> Option<Result<String, ApiError>> {
+pub async fn hand_to_backup(app: &App, machine: &str) -> Option<Result<String, ApiError>> {
     let pair = app.backup.pair()?;
-    if pair.backup {
-        return Some(app.refuse_on_backup().map(|()| String::new()));
-    }
+    Some(hand_over(app, pair, machine).await)
+}
+
+async fn hand_over(app: &App, pair: Pair, machine: &str) -> Result<String, ApiError> {
+    app.refuse_on_backup()?;
     if pair.name != machine {
-        return Some(Err(conflict(format!(
+        return Err(conflict(format!(
             "{} is the backup. Make it the hub, or stop using it as the backup first.",
             pair.name
-        ))));
+        )));
     }
-    let online = app
+    if !app.can_change_role() {
+        return Err(conflict(BUSY));
+    }
+    let command = json!({ "type": "promote", "shared": app.shared_with_backup() });
+    let sent = app
         .machines
         .find(machine)
-        .is_some_and(|(m, _)| app.machines.send(m.key(), machines::promote()));
-    Some(if online {
+        .is_some_and(|(m, _)| app.machines.send(m.key(), command));
+    if !sent {
+        return Err(conflict(format!("{machine} is offline")));
+    }
+    let taken_over = async {
+        while !app.yield_if_replaced().await? && !app.is_backup() {
+            tokio::time::sleep(HANDOVER_CHECK_EVERY).await;
+        }
         Ok(pair.peer)
-    } else {
-        Err(conflict(format!("{machine} is offline")))
-    })
+    };
+    match tokio::time::timeout(HANDOVER_LIMIT, taken_over).await {
+        Ok(done) => done.map_err(internal),
+        Err(_) => Err(ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!("{machine} did not confirm that it took over. Check its dashboard before you try again."),
+        )),
+    }
 }

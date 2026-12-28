@@ -55,7 +55,7 @@ pub struct App {
     pub guests: Guests,
     pub tailnet: RwLock<TailnetSelf>,
     pub hostname: String,
-    use_tailnet_name: bool,
+    pub(crate) use_tailnet_name: bool,
     pub paths: Paths,
     pub hub_state: HubStateStore,
     pub backup: Backup,
@@ -131,13 +131,15 @@ impl App {
         ));
         usage.set_paused(moving);
         usage.leave_resets_to_hub(cfg.pair.as_ref().is_some_and(|p| p.backup));
+        let backup = Backup::new(&cfg, paths)?;
+        store.permit_only(backup.permitted_accounts());
         let router = Router::new(store.clone(), usage.clone());
         let prices = Arc::new(Prices::new(ep.prices.clone(), paths.prices_file()));
         let updater = Updater::new(&ep.releases);
         let hostname = std::env::var("CONFLUX_HOSTNAME").ok();
         Ok(Arc::new(Self {
             allowed_hosts: RwLock::new(access::local_hosts(cfg.port)),
-            backup: Backup::new(&cfg),
+            backup,
             cfg,
             ep,
             store,

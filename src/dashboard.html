@@ -1124,7 +1124,7 @@ function backupAlerts(d) {
   const open = `<a class="btn" href="${esc(b.url)}">Open ${name}</a>`;
   if (standsIn(d)) {
     const rows = [b.online
-      ? row(`This is the backup of ${name}`, `${name} is online and serves your machines. Change settings there.`, open)
+      ? row(`This is the backup of ${name}`, `${name} is online and serves your other machines. Change settings there.`, open)
       : row(`${name} is offline, so this backup is standing in`, `Your machines go back to ${name} on their own when it returns. If it isn't coming back, make this machine the hub.`, '<button class="btn primary" data-take-over>Make this the hub</button>')];
     const missing = b.missing.map((a) => row(`${breakableEmail(mask(a.email || a.id))} isn't signed in here`, `${providerName(a.provider)} account. ${name} has it, but this backup needs its own login.`, `<button class="btn" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in</button>`));
     return rows.concat(missing);
@@ -2682,7 +2682,10 @@ function accountMenu(a) {
   const credits = a.credit_mode
     ? item("credits", "Use credits", creditModes[a.credit_mode])
     : "";
-  return `${usage}${reset}${autoReset}${roll}${credits}${overage}${flip("toggle", a.enabled, a.enabled ? "Disable account" : "Enable account")}<hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" ${named} data-kind="${esc(accountKind(a))}">Remove account</button>`;
+  const settings = standsIn(latest)
+    ? `<div class="menu-note">Change its settings on ${masked(latest.backup.name)}.</div>`
+    : `${autoReset}${roll}${credits}${overage}${flip("toggle", a.enabled, a.enabled ? "Disable account" : "Enable account")}`;
+  return `${usage}${reset}${settings}<hr><button role="menuitem" class="danger" data-act="remove" data-id="${id}" ${named} data-kind="${esc(accountKind(a))}">Remove account</button>`;
 }
 
 function machineMenu(m) {
@@ -2707,7 +2710,7 @@ function confirmMakeBackup(name) {
   const m = latest.machines.find((x) => x.hostname === name && !x.guest);
   if (!m) return;
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. While it's asleep or away, it can't stand in.</p>` : "";
-  confirmDialog(`<h2>Make ${esc(name)} the backup?</h2><p>When this hub is down, your machines use ${esc(name)} until the hub returns. Settings and guest approvals copy over on their own. Usage history stays here.</p><p>Logins don't copy. After this, log in to each account once on ${esc(name)}'s dashboard.</p>${battery}`, m.has_battery ? "Make backup anyway" : "Make backup", async () => {
+  confirmDialog(`<h2>Make ${esc(name)} the backup?</h2><p>When this hub is down, your machines use ${esc(name)} until the hub returns. Settings and guest approvals copy over on their own. Usage history stays here.</p><p>Logins don't copy. After this, log in to each account once on ${esc(name)}'s dashboard. Coding tools on ${esc(name)} itself use those logins from then on, even while this hub is up.</p>${battery}`, m.has_battery ? "Make backup anyway" : "Make backup", async () => {
     await api("POST", "/conflux/api/hub/backup", { machine: name, force: m.has_battery });
     return `${name} is now the backup`;
   });
@@ -2731,7 +2734,8 @@ function missingLogins(name) {
 function confirmTakeOver() {
   closeMenu();
   const old = esc(latest.backup.name);
-  confirmDialog(`<h2>Make this machine the hub?</h2><p>Your machines stay here for good, and you can change settings here again. When ${old} comes back, it becomes the backup.</p>${missingLogins("This machine")}`, "Make this the hub", async () => {
+  const handover = latest.backup.online ? `${old} becomes the backup.` : `When ${old} comes back, it becomes the backup.`;
+  confirmDialog(`<h2>Make this machine the hub?</h2><p>Your machines stay here for good, and you can change settings here again. ${handover}</p>${missingLogins("This machine")}`, "Make this the hub", async () => {
     await api("POST", "/conflux/api/hub/take-over", {});
     return "This machine is now the hub";
   });

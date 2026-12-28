@@ -96,6 +96,10 @@ impl Entry {
         self.node.clone().unwrap_or_else(|| self.report.hostname.clone())
     }
 
+    fn is_backup(&self) -> bool {
+        !self.guest && self.report.backup.is_some()
+    }
+
     fn sync_hostname(&mut self) -> bool {
         if self.report.use_tailnet_name
             && let Some(name) = self.tailnet_name.as_deref().and_then(|dns| dns.split('.').next())
@@ -115,7 +119,7 @@ impl Entry {
         Machine {
             hostname: self.report.hostname.clone(),
             version: self.report.version.clone(),
-            role: if self.report.backup.is_some() { "backup" } else { "node" }.into(),
+            role: if self.is_backup() { "backup" } else { "node" }.into(),
             last_seen: self.link.is_none().then_some(self.last_seen),
             online: self.link.is_some(),
             routing: self.report.routing,
@@ -243,10 +247,14 @@ impl Machines {
             .map(|e| (e.machine(), e.link.as_ref().map(|l| (l.id, l.address))))
     }
 
+    fn hostname(&self, key: &str) -> Option<String> {
+        self.map.lock().unwrap().get(key).map(|e| e.report.hostname.clone())
+    }
+
     pub fn backup_report(&self, chosen: impl Fn(&str, IpAddr) -> bool) -> Option<BackupReport> {
         let map = self.map.lock().unwrap();
         map.values()
-            .filter(|e| !e.guest)
+            .filter(|e| e.is_backup())
             .filter(|e| e.link.as_ref().is_some_and(|l| chosen(&e.report.hostname, l.address)))
             .find_map(|e| e.report.backup.clone())
     }
@@ -323,10 +331,6 @@ pub fn set_routing(on: bool) -> Value {
     json!({ "type": "routing", "on": on })
 }
 
-pub fn promote() -> Value {
-    json!({ "type": "promote" })
-}
-
 pub async fn control(
     State(app): State<Arc<App>>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
@@ -366,7 +370,6 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
     let mut ask = first.ask.clone().unwrap_or_default();
     let via_backup = first.via_backup;
     let as_backup = first.backup.is_some();
-    let hostname = first.hostname.clone();
     let (key, link, mut commands) = app.machines.connect(first, address, peer.as_ref());
     let guest = peer.filter(|p| !p.owner).map(|p| p.node);
     let mut access_changed = app.guests.watch();
@@ -388,6 +391,7 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
     loop {
         let pair = app.backup.pair();
         if guest.is_none() && as_backup {
+            let hostname = app.machines.hostname(&key).unwrap_or_default();
             let now = app.frame_for_backup(&hostname, address);
             if told_as_backup != now
                 && let Some(frame) = &now
@@ -448,7 +452,7 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
             }
             _ = accounts.changed() => {}
             () = app.backup.changed(&pair) => {}
-            _ = access_changed.changed(), if guest.is_some() => {}
+            _ = access_changed.changed(), if guest.is_some() || as_backup => {}
             report = next_report(&mut node) => match report {
                 Some(Some(report)) => {
                     ask = report.ask.clone().unwrap_or_default();

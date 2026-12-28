@@ -146,7 +146,7 @@ impl Router {
                 continue;
             }
             let settings = e.settings();
-            if e.credentials().generation == 0 || !settings.enabled || e.needs_login().is_some() {
+            if e.credentials().generation == 0 || !self.store.in_use(&e) || e.needs_login().is_some() {
                 continue;
             }
             any_configured = true;

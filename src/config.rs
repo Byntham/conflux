@@ -67,6 +67,9 @@ impl Paths {
     pub fn lock_file(&self) -> PathBuf {
         self.data_dir.join("hub.lock")
     }
+    pub fn hub_accounts_file(&self) -> PathBuf {
+        self.config_dir.join("hub-accounts.json")
+    }
     pub fn management_key_file(&self) -> PathBuf {
         self.config_dir.join("management-key")
     }
