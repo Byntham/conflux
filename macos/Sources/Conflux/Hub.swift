@@ -4,6 +4,34 @@ struct Dashboard: Decodable {
     let latestVersion: String?
     let accounts: [Account]
     let machines: [Machine]
+    let backup: Backup?
+}
+
+struct Backup: Decodable {
+    struct Missing: Decodable {
+        let id: String
+    }
+
+    let name: String
+    let role: String
+    let online: Bool
+    let missing: [Missing]
+
+    var standsIn: Bool { role == "backup" }
+
+    var problem: (title: String, detail: String)? {
+        if standsIn {
+            return online ? nil : ("\(name) is offline", "The backup hub is standing in.")
+        }
+        if !online {
+            return ("The backup, \(name), is offline", "If the hub goes down now, nothing takes over.")
+        }
+        switch missing.count {
+        case 0: return nil
+        case 1: return ("The backup needs a login", "\(name) can't stand in for that account yet.")
+        default: return ("The backup needs \(missing.count) logins", "\(name) can't stand in for those accounts yet.")
+        }
+    }
 }
 
 struct LocalUpdates: Decodable {

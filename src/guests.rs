@@ -72,9 +72,22 @@ impl Guests {
     }
 
     pub fn set(&self, id: &str, guest: Guest) -> Result<()> {
+        self.change(|list| {
+            list.insert(id.to_string(), guest);
+        })
+    }
+
+    pub fn replace(&self, next: GuestList) -> Result<()> {
+        self.change(|list| *list = next)
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut GuestList)) -> Result<()> {
         let mut list = self.list.lock().unwrap();
         let mut next = list.clone();
-        next.insert(id.to_string(), guest);
+        edit(&mut next);
+        if *list == next {
+            return Ok(());
+        }
         if let Some(dir) = self.path.parent() {
             fsutil::ensure_private_dir(dir)?;
         }

@@ -15,6 +15,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::accounts::Provider;
 use crate::app::App;
+use crate::backup::{self, BackupReport};
 use crate::guests::Access;
 use crate::tailnet::{Caller, Identity};
 use crate::update::UpdateStatus;
@@ -35,6 +36,10 @@ pub struct Report {
     pub has_battery: bool,
     #[serde(default)]
     pub ask: Option<String>,
+    #[serde(default)]
+    pub via_backup: bool,
+    #[serde(default)]
+    pub backup: Option<BackupReport>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,7 +115,7 @@ impl Entry {
         Machine {
             hostname: self.report.hostname.clone(),
             version: self.report.version.clone(),
-            role: "node".into(),
+            role: if self.report.backup.is_some() { "backup" } else { "node" }.into(),
             last_seen: self.link.is_none().then_some(self.last_seen),
             online: self.link.is_some(),
             routing: self.report.routing,
@@ -238,6 +243,14 @@ impl Machines {
             .map(|e| (e.machine(), e.link.as_ref().map(|l| (l.id, l.address))))
     }
 
+    pub fn backup_report(&self, chosen: impl Fn(&str, IpAddr) -> bool) -> Option<BackupReport> {
+        let map = self.map.lock().unwrap();
+        map.values()
+            .filter(|e| !e.guest)
+            .filter(|e| e.link.as_ref().is_some_and(|l| chosen(&e.report.hostname, l.address)))
+            .find_map(|e| e.report.backup.clone())
+    }
+
     pub fn send_to_link(&self, link: u64, command: Value) -> bool {
         let map = self.map.lock().unwrap();
         map.values()
@@ -298,12 +311,20 @@ pub fn access(state: Access, owner: Option<&str>) -> Value {
     json!({ "type": "access", "state": state, "owner": owner })
 }
 
-pub fn providers(providers: &BTreeSet<Provider>) -> Value {
-    json!({ "type": "providers", "providers": providers })
+pub fn providers(providers: &BTreeSet<Provider>, backup: Option<&str>) -> Value {
+    let mut frame = json!({ "type": "providers", "providers": providers });
+    if let Some(backup) = backup {
+        frame["backup"] = json!(backup);
+    }
+    frame
 }
 
 pub fn set_routing(on: bool) -> Value {
     json!({ "type": "routing", "on": on })
+}
+
+pub fn promote() -> Value {
+    json!({ "type": "promote" })
 }
 
 pub async fn control(
@@ -326,6 +347,10 @@ pub async fn control(
     upgrade.on_upgrade(move |socket| serve_control(app, socket, from.ip(), peer))
 }
 
+async fn tell(node: &mut WebSocket, frame: Value) -> bool {
+    node.send(Message::Text(frame.to_string().into())).await.is_ok()
+}
+
 async fn next_report(node: &mut WebSocket) -> Option<Option<Report>> {
     match tokio::time::timeout(SILENCE_LIMIT, node.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => Some(serde_json::from_str(text.as_str()).ok()),
@@ -339,12 +364,16 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
         return;
     };
     let mut ask = first.ask.clone().unwrap_or_default();
+    let via_backup = first.via_backup;
+    let as_backup = first.backup.is_some();
+    let hostname = first.hostname.clone();
     let (key, link, mut commands) = app.machines.connect(first, address, peer.as_ref());
     let guest = peer.filter(|p| !p.owner).map(|p| p.node);
     let mut access_changed = app.guests.watch();
     let mut accounts = app.store.providers();
     let mut told = None;
     let mut told_providers = None;
+    let mut told_as_backup = None;
     if let Some(hub) = app.redirect_hub()
         && node
             .send(Message::Text(hub_moved(&hub).to_string().into()))
@@ -357,12 +386,35 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
     let drain = app.lifecycle.drain_started();
     tokio::pin!(drain);
     loop {
-        if let Some(guest) = &guest {
+        let pair = app.backup.pair();
+        if guest.is_none() && as_backup {
+            let now = app.frame_for_backup(&hostname, address);
+            if told_as_backup != now
+                && let Some(frame) = &now
+                && !tell(&mut node, frame.clone()).await
+            {
+                break;
+            }
+            told_as_backup = now;
+        }
+        if !as_backup {
+            let correction = match &pair {
+                Some(hub) if hub.backup && !via_backup => Some(backup::replaced_by(&hub.peer)),
+                Some(hub) if hub.backup => None,
+                _ => via_backup.then(backup::promoted),
+            };
+            if let Some(correction) = correction
+                && !tell(&mut node, correction).await
+            {
+                break;
+            }
+        }
+        if let Some(guest) = guest.as_ref().filter(|_| !via_backup) {
             let now = app.guests.access(guest, &ask);
             if told != Some(now) {
                 let owner = app.tailnet.read().unwrap().owner.clone();
                 let frame = access(now, owner.as_deref());
-                if node.send(Message::Text(frame.to_string().into())).await.is_err() {
+                if !tell(&mut node, frame).await {
                     break;
                 }
                 if told == Some(Access::Approved) && now == Access::Denied {
@@ -371,14 +423,17 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
                 told = Some(now);
             }
         }
-        let now = accounts.borrow_and_update().clone();
-        let may_know = app.redirect_hub().is_none() && (guest.is_none() || told == Some(Access::Approved));
+        let now = (
+            accounts.borrow_and_update().clone(),
+            pair.as_ref().map(|p| p.peer.clone()),
+        );
+        let may_know = app.redirect_hub().is_none()
+            && !as_backup
+            && !via_backup
+            && !pair.as_ref().is_some_and(|p| p.backup)
+            && (guest.is_none() || told == Some(Access::Approved));
         if may_know && told_providers.as_ref() != Some(&now) {
-            if node
-                .send(Message::Text(providers(&now).to_string().into()))
-                .await
-                .is_err()
-            {
+            if !tell(&mut node, providers(&now.0, now.1.as_deref())).await {
                 break;
             }
             told_providers = Some(now);
@@ -387,11 +442,12 @@ async fn serve_control(app: Arc<App>, mut node: WebSocket, address: IpAddr, peer
             () = &mut drain => break,
             command = commands.recv() => {
                 let Some(command) = command else { break };
-                if node.send(Message::Text(command.to_string().into())).await.is_err() {
+                if !tell(&mut node, command).await {
                     break;
                 }
             }
             _ = accounts.changed() => {}
+            () = app.backup.changed(&pair) => {}
             _ = access_changed.changed(), if guest.is_some() => {}
             report = next_report(&mut node) => match report {
                 Some(Some(report)) => {

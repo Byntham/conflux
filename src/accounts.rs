@@ -382,6 +382,20 @@ impl Store {
         Ok(map.entry(id).or_insert(e).clone())
     }
 
+    pub fn copy_settings(&self, id: &str, settings: &Settings) -> Result<()> {
+        if let Some(e) = self.get(id) {
+            if e.settings() != *settings {
+                e.update_settings(|s| *s = settings.clone())?;
+            }
+            return Ok(());
+        }
+        let file = self.dir.join(format!("{id}.settings.json"));
+        if fsutil::read_json::<Settings>(&file)?.as_ref() != Some(settings) {
+            fsutil::write_json_durable(&file, settings)?;
+        }
+        Ok(())
+    }
+
     pub fn forget_if_unsaved(&self, id: &str) {
         let mut map = self.accounts.write().unwrap();
         if map.get(id).is_some_and(|e| e.credentials().generation == 0) {

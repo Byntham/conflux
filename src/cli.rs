@@ -268,6 +268,27 @@ pub enum HubAction {
         force: bool,
     },
     #[command(
+        about = "Choose a machine that stands in when the hub is down. Run it on the hub",
+        long_about = "Choose a machine that stands in when the hub is down. Run it on the hub.\n\n\
+                      Your machines switch to the backup when the hub stops answering, and switch back \
+                      when it returns. Account settings and guest approvals copy over. Logins do not, \
+                      so log in to each account once on the backup."
+    )]
+    Backup {
+        #[arg(help = "The machine to use, as the dashboard names it")]
+        machine: String,
+        #[arg(long, help = "Allow a machine with a battery, such as a laptop")]
+        force: bool,
+        #[arg(long, conflicts_with = "force", help = "Stop using the machine as the backup")]
+        stop: bool,
+    },
+    #[command(
+        about = "Make this backup the hub for good. Run it on the backup",
+        long_about = "Make this backup the hub for good. Run it on the backup.\n\n\
+                      Your machines stay here. When the old hub comes back, it becomes the backup."
+    )]
+    TakeOver,
+    #[command(
         about = "Cancel a hub move that has not finished",
         long_about = "Cancel a hub move that has not finished, and put this hub back in service. Run it on the hub."
     )]
@@ -453,11 +474,47 @@ pub async fn run(cli: Cli) -> Result<()> {
             let v = daemon
                 .post("/conflux/api/hub/move", json!({ "machine": machine, "force": force }))
                 .await?;
+            if v["status"] == "promoted" {
+                println!("{machine} is now the hub. This machine becomes its backup.");
+                return Ok(());
+            }
             println!(
                 "Moving the hub to {}. Other machines follow within a minute.",
                 v["hub"].as_str().unwrap_or(&machine)
             );
             println!("To cancel before it finishes, run `conflux hub resume`.");
+            Ok(())
+        }
+        Command::Hub {
+            action: HubAction::Backup {
+                machine, stop: true, ..
+            },
+        } => {
+            let body = json!({ "machine": machine });
+            daemon
+                .call(reqwest::Method::DELETE, "/conflux/api/hub/backup", Some(body))
+                .await?;
+            println!("{machine} is no longer the backup.");
+            Ok(())
+        }
+        Command::Hub {
+            action: HubAction::Backup { machine, force, .. },
+        } => {
+            let v = daemon
+                .post("/conflux/api/hub/backup", json!({ "machine": machine, "force": force }))
+                .await?;
+            println!("{machine} is now the backup. Log in to each account once on its dashboard:");
+            println!("{}", v["url"].as_str().unwrap_or_default());
+            Ok(())
+        }
+        Command::Hub {
+            action: HubAction::TakeOver,
+        } => {
+            if cfg.role != Role::Hub {
+                bail!("this machine is not a backup. Run this on the backup.");
+            }
+            daemon.post("/conflux/api/hub/take-over", json!({})).await?;
+            println!("This machine is now the hub. The old hub becomes the backup when it comes back.");
             Ok(())
         }
         Command::Hub {
@@ -590,8 +647,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             LoginProvider::Muse => login_device(&daemon, "muse", "Meta").await,
         },
         Command::Status => {
-            print_access(&daemon.own_node(&cfg).await);
-            print_status(&daemon.get("/conflux/api/status").await?)
+            let node = daemon.own_node(&cfg).await;
+            print_access(&node);
+            let status = daemon.get("/conflux/api/status").await?;
+            if node["on_backup"] == true {
+                println!("The hub is down. This machine is using the backup hub.\n");
+            } else if let Some(hub) = status["backup_of"].as_str().filter(|_| cfg.role == Role::Hub) {
+                println!("This machine is the backup of {hub}.\n");
+            }
+            print_status(&status)
         }
         Command::Guest { action, machine } => {
             let path = format!("/conflux/api/guests/{machine}");
@@ -692,6 +756,8 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     cfg.hub = (!becoming_hub).then(|| host.clone());
     cfg.ask = (!becoming_hub).then(|| uuid::Uuid::new_v4().to_string());
     cfg.route_once_approved = guest;
+    cfg.backup = None;
+    cfg.pair = None;
     cfg.save(&paths)?;
 
     if !becoming_hub {

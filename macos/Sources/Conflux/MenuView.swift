@@ -19,7 +19,7 @@ struct MenuView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 6)
             }
-            if (model.phase == .ready || model.phase == .waiting) && (model.showsUpdateCard || !model.guestsWaiting.isEmpty) {
+            if (model.phase == .ready || model.phase == .waiting) && (model.showsUpdateCard || !model.guestsWaiting.isEmpty || model.dashboard?.backup?.problem != nil) {
                 Spacer().frame(height: 10)
             } else {
                 Separator()
@@ -77,8 +77,8 @@ struct MenuView: View {
             Notice(
                 title: "Can't reach the hub",
                 detail: model.routing == true
-                    ? "The hub isn't answering. To keep working, turn off routing above, then restart your coding tools."
-                    : "The hub isn't answering."
+                    ? "The hub isn't answering. Open the dashboard to pick another hub. To keep working now, turn off routing above, then restart your coding tools."
+                    : "The hub isn't answering. Open the dashboard to pick another hub."
             )
         case .notApproved:
             if model.node?.access?.state == "pending" {
@@ -96,6 +96,7 @@ struct MenuView: View {
             }
         case .ready:
             Accounts()
+            BackupBanner()
             GuestBanner()
             UpdateBanner()
         }
@@ -407,6 +408,18 @@ enum Countdown {
         if days > 0 { return hours > 0 ? "\(days)d \(hours)h" : "\(days)d" }
         if hours > 0 { return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h" }
         return "\(max(1, minutes))m"
+    }
+}
+
+struct BackupBanner: View {
+    @EnvironmentObject var model: Model
+
+    var body: some View {
+        if let problem = model.dashboard?.backup?.problem {
+            Banner(icon: "exclamationmark.triangle", title: problem.title, detail: problem.detail) {
+                Button("Review") { model.openDashboard() }.glassButton()
+            }
+        }
     }
 }
 

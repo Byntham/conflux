@@ -416,6 +416,7 @@ pub struct Usage {
     history: Arc<RwLock<History>>,
     history_file: Option<Arc<HistoryFile>>,
     paused: AtomicBool,
+    resets_left_to_hub: AtomicBool,
     resets: Mutex<HashMap<String, Arc<tokio::sync::Mutex<PendingResets>>>>,
     http: reqwest::Client,
     ep: Endpoints,
@@ -461,6 +462,7 @@ impl Usage {
                 })
             }),
             paused: AtomicBool::new(false),
+            resets_left_to_hub: AtomicBool::new(false),
             resets: Mutex::default(),
             http,
             ep,
@@ -534,6 +536,10 @@ impl Usage {
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    pub fn leave_resets_to_hub(&self, leave: bool) {
+        self.resets_left_to_hub.store(leave, Ordering::SeqCst);
     }
 
     pub fn is_paused(&self) -> bool {
@@ -750,6 +756,7 @@ impl Usage {
             && settings.auto_reset
             && settings.enabled
             && !self.is_paused()
+            && !self.resets_left_to_hub.load(Ordering::SeqCst)
             && e.needs_login().is_none()
             && store.is_current(e)
     }

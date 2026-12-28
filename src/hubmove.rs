@@ -18,7 +18,7 @@ use crate::app::App;
 use crate::config::{Config, Paths, Role};
 use crate::guests::{self, GuestList};
 use crate::hubstate::HubState;
-use crate::{fsutil, proxy, update};
+use crate::{backup, fsutil, proxy, update};
 
 const MOVE_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMIT_ATTEMPTS: u32 = 30;
@@ -157,10 +157,10 @@ pub async fn resume_after(app: Arc<App>, id: String, mut wait: Duration) {
     }
 }
 
-struct Target {
-    link: u64,
-    hub: String,
-    address: IpAddr,
+pub struct Target {
+    pub link: u64,
+    pub hub: String,
+    pub address: IpAddr,
 }
 
 #[derive(Deserialize)]
@@ -170,7 +170,7 @@ pub struct MoveRequest {
     force: bool,
 }
 
-fn check_move(app: &App, req: &MoveRequest) -> Result<Target, (StatusCode, String)> {
+pub fn check_target(app: &App, name: &str, force: bool) -> Result<Target, (StatusCode, String)> {
     let refuse = |message: String| Err((StatusCode::CONFLICT, message));
     if app.hub_state.get() != HubState::Active {
         return refuse("the hub is not active".into());
@@ -178,7 +178,6 @@ fn check_move(app: &App, req: &MoveRequest) -> Result<Target, (StatusCode, Strin
     if app.lifecycle.is_draining() || app.updater.status().is_some_and(|s| s.in_progress()) {
         return refuse("the hub is updating. Try again when it finishes.".into());
     }
-    let name = &req.machine;
     let Some((machine, link)) = app.machines.find(name) else {
         return Err((StatusCode::NOT_FOUND, format!("no machine named {name}")));
     };
@@ -187,6 +186,9 @@ fn check_move(app: &App, req: &MoveRequest) -> Result<Target, (StatusCode, Strin
             StatusCode::FORBIDDEN,
             format!("{name} is a guest machine. Only your own machines can become the hub."),
         ));
+    }
+    if machine.role == "backup" {
+        return refuse(format!("{name} is already a backup hub"));
     }
     let Some((link, address)) = link else {
         return refuse(format!("{name} is offline"));
@@ -204,16 +206,21 @@ fn check_move(app: &App, req: &MoveRequest) -> Result<Target, (StatusCode, Strin
     let Some(hub) = machine.tailnet_name else {
         return refuse(format!("the hub does not know {name}'s tailnet name"));
     };
-    if machine.has_battery && !req.force {
+    if machine.has_battery && !force {
         return refuse(format!(
-            "{name} has a battery, so it may leave home and change IP. Pass force to make it the hub anyway."
+            "{name} has a battery, so it may leave home and change IP. Pass force to use it anyway."
         ));
     }
     Ok(Target { link, hub, address })
 }
 
 pub async fn start(State(app): State<Arc<App>>, Json(req): Json<MoveRequest>) -> Response {
-    let target = match check_move(&app, &req) {
+    match backup::hand_to_backup(&app, &req.machine) {
+        Some(Ok(hub)) => return Json(json!({ "status": "promoted", "hub": hub })).into_response(),
+        Some(Err(e)) => return e.into_response(),
+        None => {}
+    }
+    let target = match check_target(&app, &req.machine, req.force) {
         Ok(target) => target,
         Err((status, message)) => return fail(status, message),
     };
@@ -349,12 +356,15 @@ pub fn continue_move(app: &Arc<App>) {
     }
 }
 
-pub async fn serves_as_hub(http: &reqwest::Client, host: &str, port: u16, timeout: Duration) -> bool {
+pub async fn hub_status(http: &reqwest::Client, host: &str, port: u16, timeout: Duration) -> Option<Value> {
     let url = format!("http://{host}:{port}/conflux/api/status");
-    let Ok(resp) = http.get(url).timeout(timeout).send().await else {
-        return false;
-    };
-    resp.json::<Value>().await.is_ok_and(|v| v["role"] == "hub")
+    let resp = http.get(url).timeout(timeout).send().await.ok()?;
+    let status = resp.json::<Value>().await.ok()?;
+    (status["role"] == "hub").then_some(status)
+}
+
+pub async fn serves_as_hub(http: &reqwest::Client, host: &str, port: u16, timeout: Duration) -> bool {
+    hub_status(http, host, port, timeout).await.is_some()
 }
 
 async fn follow_new_hub(app: Arc<App>, hub: String) {
@@ -373,13 +383,14 @@ async fn follow_new_hub(app: Arc<App>, hub: String) {
     }
 }
 
-async fn become_node(app: &Arc<App>, hub: &str) -> Result<()> {
+pub async fn become_node(app: &Arc<App>, hub: &str) -> Result<()> {
     if app.lifecycle.is_draining() {
         return Ok(());
     }
     let mut cfg = Config::load(&app.paths)?;
     cfg.role = Role::Node;
     cfg.hub = Some(hub.to_string());
+    cfg.pair = None;
     cfg.save(&app.paths)?;
     fsutil::remove_durable(&hub_state_file(&app.paths))?;
     tracing::info!(hub, "the new hub is serving; this machine is now its node");
@@ -602,6 +613,7 @@ pub fn become_hub(paths: &Paths, dir: &Path, pending: &Pending) -> Result<()> {
     let mut cfg = Config::load(paths)?;
     cfg.role = Role::Hub;
     cfg.hub = None;
+    cfg.backup = None;
     cfg.save(paths)?;
     discard_incoming(dir)
 }

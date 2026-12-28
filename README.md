@@ -109,6 +109,8 @@ It finds your hub and links to it. If it lists more than one hub, or finds none,
 
 The machine now appears under Machines. Each coding tool uses the hub only if you added an account for its provider. Otherwise it keeps its own login. `conflux leave` restores the tools' settings.
 
+If one of your other machines also stays on, [make it the backup](docs/commands.md#backup-hub). Your machines then keep working when the hub is down.
+
 ### 4. Restart and check
 
 Restart your coding tools on every machine that runs them, including the hub. Send a message. It shows up on the dashboard under Activity → Recent requests. If it doesn't, see [Troubleshooting](docs/troubleshooting.md) or [open an issue](https://github.com/Byntham/conflux/issues).

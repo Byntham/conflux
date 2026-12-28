@@ -11,6 +11,7 @@ An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux
 - [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `keep-rolling`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
+- [Backup hub](#backup-hub): `hub backup`, `hub take-over`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
 - [Other](#other): `t3-key`
 
@@ -241,7 +242,34 @@ While a guest is not approved, conflux points its coding tools back at its own l
 
 The hub keeps its approvals in `guests.json` in its config folder. They move with the hub.
 
+## Backup hub
+
+A backup is another of your machines that stands in when the hub is down. It holds its own logins, so nothing has to copy tokens between machines.
+
+To set one up, open Machines on the dashboard, click the ⋯ button on the machine's row and pick Make backup. Then open the backup's dashboard and log in to each account once. The hub's dashboard lists the accounts the backup is still missing.
+
+- When the hub stops answering, your machines switch to the backup within about 20 seconds. Requests that were waiting on the hub fail with an error that the coding tools retry. When the hub returns, new requests go back to it.
+- `http://127.0.0.1:8317` on any of your machines opens the hub's dashboard, or the backup's while the hub is down. If neither answers, it opens a page that lists other hubs you can use and lets you make that machine the hub. On a phone, bookmark the backup's address too.
+- The hub copies account settings and guest approvals to the backup. You can't change them on the backup, and an account you remove from the hub stops being used on the backup.
+- Usage history stays on the machine that served the requests. T3 Code keeps using the hub's key, so it shows no limits while the hub is down.
+- The backup leaves automatic resets and keep-rolling to the hub.
+
+The two machines must run the same version when you set this up. Guests switch to the backup too.
+
+### `conflux hub backup <machine>`
+
+Run it on the hub. Makes `<machine>` the backup. `<machine>` is the name the dashboard shows. A hub has one backup at a time.
+
+- `--stop` stops using the machine as the backup. It becomes a node again, and its logins move to a `retired-*` folder under its data directory.
+- `--force` lets a machine with a battery be the backup. It can't stand in while it's asleep or away.
+
+### `conflux hub take-over`
+
+Run it on the backup when the hub isn't coming back soon. It makes the backup the hub for good, and you can change settings there again. The dashboard's "Make this the hub" button does the same. When the old hub returns, it sees that it was replaced and becomes the backup.
+
 ## Moving the hub
+
+If the machine is the backup, it already has its own logins. Moving the hub to it swaps the two: the backup becomes the hub, and the old hub becomes the backup. While you have a backup, you can't move the hub to another machine. The rest of this section covers a move without a backup.
 
 Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
 

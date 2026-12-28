@@ -95,6 +95,13 @@ pub enum Role {
     Waiting,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Pair {
+    pub peer: String,
+    pub name: String,
+    pub backup: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -104,6 +111,9 @@ pub struct Config {
     pub claude_code_only: bool,
     pub ask: Option<String>,
     pub route_once_approved: bool,
+    pub backup: Option<String>,
+    pub term: u64,
+    pub pair: Option<Pair>,
 }
 
 impl Default for Config {
@@ -115,6 +125,9 @@ impl Default for Config {
             claude_code_only: true,
             ask: None,
             route_once_approved: false,
+            backup: None,
+            term: 0,
+            pair: None,
         }
     }
 }

@@ -42,7 +42,7 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body:not(.loaded) main section { display: none; }
-  body.guest :is([data-guest], [data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-view="activity"], .machine-tools, #add-machine, #machine-setup) { display: none !important; }
+  body.guest :is([data-guest], [data-add], [data-act], [data-menu], [data-update], [data-update-all], [data-check-updates], [data-cancel-move], [data-take-over], [data-stop-backup], [data-view="activity"], .machine-tools, #add-machine, #machine-setup) { display: none !important; }
   html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--line-strong) transparent; }
   body { margin: 0; isolation: isolate; background: var(--bg); color: var(--fg); font: 420 15px/1.45 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
   .grain { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none;
@@ -119,7 +119,7 @@
   button { font: inherit; color: inherit; cursor: pointer; }
   .btn, select, .pool-toggle, .seg { border-radius: var(--r-ctl); border: 1px solid var(--card-line); background: var(--control); color: var(--fg); }
   .btn, select, .pool-toggle { height: 33px; padding: 0 11px; font: 550 14px var(--sans); white-space: nowrap; cursor: pointer; }
-  .btn, .pool-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .btn, .pool-toggle { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
   :is(.btn, select, .pool-toggle):is(:hover, [aria-expanded=true]):not(:disabled) { border-color: color-mix(in srgb, var(--fg) 23%, transparent); }
   .btn:hover, select:hover, .pool-toggle:hover, .pool-toggle[aria-expanded=true] { background-color: var(--hover); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
@@ -1114,11 +1114,33 @@ function renderAccountGroup(provider, accounts, columns, tracks) {
   </div>`;
 }
 
+const standsIn = (d) => d.backup?.role === "backup";
+
+function backupAlerts(d) {
+  const b = d.backup;
+  if (!b) return [];
+  const row = (title, detail, action) => `<div class="alert-row warn" role="status">${icon("alert")}<div class="alert-text"><div class="alert-title">${title}</div><div class="alert-detail">${detail}</div></div>${action}</div>`;
+  const name = masked(b.name);
+  const open = `<a class="btn" href="${esc(b.url)}">Open ${name}</a>`;
+  if (standsIn(d)) {
+    const rows = [b.online
+      ? row(`This is the backup of ${name}`, `${name} is online and serves your machines. Change settings there.`, open)
+      : row(`${name} is offline, so this backup is standing in`, `Your machines go back to ${name} on their own when it returns. If it isn't coming back, make this machine the hub.`, '<button class="btn primary" data-take-over>Make this the hub</button>')];
+    const missing = b.missing.map((a) => row(`${breakableEmail(mask(a.email || a.id))} isn't signed in here`, `${providerName(a.provider)} account. ${name} has it, but this backup needs its own login.`, `<button class="btn" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in</button>`));
+    return rows.concat(missing);
+  }
+  if (!b.online) return [row(`${name}, the backup, is offline`, "If this hub goes down now, nothing takes over.", `<button class="btn" data-stop-backup="${esc(b.name)}">Stop using it</button>`)];
+  if (!b.missing.length) return [];
+  const accounts = b.missing.map((a) => `${breakableEmail(mask(a.email || a.id))} (${esc(providerName(a.provider))})`).join(", ");
+  return [row(`The backup needs ${b.missing.length === 1 ? "a login" : `${b.missing.length} logins`}`, `${name} can't stand in for these until you log in there: ${accounts}`, open)];
+}
+
 function renderAlerts(d) {
   const rows = [];
   const moving = d.hub.state && d.hub.state.state === "moving";
-  $("hub-alert").hidden = !moving;
-  setHtml("hub-alert", moving ? `<div class="alert-row warn" role="status">${icon("alert")}<div class="alert-text"><div class="alert-title">The hub is moving${d.hub.state.hub ? ` to ${masked(d.hub.state.hub)}` : ""}</div><div class="alert-detail">Requests are paused until it finishes.</div></div><button class="btn" data-cancel-move>Cancel</button></div>` : "");
+  const backup = backupAlerts(d);
+  $("hub-alert").hidden = !moving && !backup.length;
+  setHtml("hub-alert", backup.join("") + (moving ? `<div class="alert-row warn" role="status">${icon("alert")}<div class="alert-text"><div class="alert-title">The hub is moving${d.hub.state.hub ? ` to ${masked(d.hub.state.hub)}` : ""}</div><div class="alert-detail">Requests are paused until it finishes.</div></div><button class="btn" data-cancel-move>Cancel</button></div>` : ""));
   for (const a of d.accounts.filter((x) => x.needs_login)) {
     rows.push(`<div class="alert-row">${icon("alert")}<div class="alert-text"><div class="alert-title">${breakableEmail(mask(a.email || a.id))} needs a new login</div><div class="alert-detail">${esc(accountKind(a))} account. ${masked(a.needs_login)}</div></div><button class="btn primary" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button></div>`);
   }
@@ -1339,7 +1361,9 @@ function updateCell(m, version) {
   return `${failed}<button class="btn small" data-update="${esc(m.hostname)}">${failed ? "Retry" : `Update to v${esc(version)}`}</button>`;
 }
 
-const roleBadge = (m) => m.role === "hub" ? '<span class="badge">Hub</span>' : m.guest ? '<span class="badge" data-tip="Signs in to Tailscale as another user. It can use the hub, but the hub does not change its settings or update it.">Guest</span>' : "";
+const isBackup = (m) => m.role === "backup" || (m.role === "hub" && standsIn(latest));
+
+const roleBadge = (m) => isBackup(m) ? '<span class="badge" data-tip="Stands in when the hub is down">Backup</span>' : m.role === "hub" ? '<span class="badge">Hub</span>' : m.guest ? '<span class="badge" data-tip="Signs in to Tailscale as another user. It can use the hub, but the hub does not change its settings or update it.">Guest</span>' : "";
 
 function routingCell(m, guest) {
   if (!m.online || wantsToJoin(m) || m.routing == null) return '<span class="muted">—</span>';
@@ -2306,12 +2330,13 @@ function setConnection(ok, message, refused = false) {
   $("top-dot").className = `dot ${ok ? "on" : "down"}`;
   const detail = message ? message[0].toUpperCase() + message.slice(1).replace(/\.$/, "") : "";
   const title = refused ? masked(detail) : "Can't reach the hub";
+  const spare = !refused && core?.backup?.role === "hub" ? core.backup : null;
   $("connection").hidden = ok || !latest;
   $("unavailable").hidden = ok || Boolean(latest);
   $("down-title").textContent = titleCase(currentView());
   setHtml("unavailable-title", title);
   $("unavailable-detail").textContent = refused ? "This page fills in once you're approved." : "Retrying every few seconds.";
-  setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">${title}</div><div class="alert-detail">${refused ? "" : `${masked(detail)}. `}Showing the last data received, retrying every few seconds.</div></div></div>`);
+  setHtml("connection", ok ? "" : `<div class="alert-row" role="alert">${icon("alert")}<div class="alert-text"><div class="alert-title">${title}</div><div class="alert-detail">${refused ? "" : `${masked(detail)}. `}Showing the last data received, retrying every few seconds.</div></div>${spare ? `<a class="btn primary" href="${esc(spare.url)}">Open the backup, ${masked(spare.name)}</a>` : ""}</div>`);
 }
 
 function currentView() {
@@ -2664,14 +2689,65 @@ function machineMenu(m) {
   const on = m.routing !== false;
   const item = `<button role="menuitem" data-routing="${esc(m.hostname)}" data-on="${!on}" ${m.routing === null ? "disabled" : ""}>${on ? "Turn routing off" : "Turn routing on"}</button>`;
   const routing = m.routing === null ? `${item}<div class="menu-note">Update ${esc(m.hostname)} to change its routing from here.</div>` : item;
-  const makeHub = m.role === "hub" || m.guest ? "" : `<hr><button role="menuitem" data-make-hub="${esc(m.hostname)}">Make hub</button>`;
-  return routing + makeHub;
+  const name = esc(m.hostname);
+  const paired = latest.backup;
+  const roles = [];
+  if (standsIn(latest)) {
+    if (m.role === "hub") roles.push('<button role="menuitem" data-take-over>Make this the hub</button>');
+  } else if (m.role === "backup") {
+    if (paired?.name === m.hostname) roles.push(`<button role="menuitem" data-make-hub="${name}">Make hub</button>`, `<button role="menuitem" data-stop-backup="${name}">Stop using as backup</button>`);
+  } else if (m.role !== "hub" && !m.guest && !paired) {
+    roles.push(`<button role="menuitem" data-make-hub="${name}">Make hub</button>`, `<button role="menuitem" data-make-backup="${name}">Make backup<span class="menu-sub">Stands in when the hub is down</span></button>`);
+  }
+  return routing + (roles.length ? `<hr>${roles.join("")}` : "");
+}
+
+function confirmMakeBackup(name) {
+  closeMenu();
+  const m = latest.machines.find((x) => x.hostname === name && !x.guest);
+  if (!m) return;
+  const battery = m.has_battery ? `<p>${esc(name)} has a battery. While it's asleep or away, it can't stand in.</p>` : "";
+  confirmDialog(`<h2>Make ${esc(name)} the backup?</h2><p>When this hub is down, your machines use ${esc(name)} until the hub returns. Settings and guest approvals copy over on their own. Usage history stays here.</p><p>Logins don't copy. After this, log in to each account once on ${esc(name)}'s dashboard.</p>${battery}`, m.has_battery ? "Make backup anyway" : "Make backup", async () => {
+    await api("POST", "/conflux/api/hub/backup", { machine: name, force: m.has_battery });
+    return `${name} is now the backup`;
+  });
+}
+
+function confirmStopBackup(name) {
+  closeMenu();
+  confirmDialog(`<h2>Stop using ${esc(name)} as the backup?</h2><p>If this hub goes down, nothing takes over. ${esc(name)} becomes a normal machine again and stops using its own logins.</p>`, "Stop using it", async () => {
+    await api("DELETE", "/conflux/api/hub/backup", { machine: name });
+    return `${name} is no longer the backup`;
+  });
+}
+
+function missingLogins(name) {
+  const { missing } = latest.backup;
+  if (!missing.length) return "";
+  const accounts = missing.map((a) => `${masked(a.email || a.id)} (${esc(providerName(a.provider))})`).join(", ");
+  return `<p>${name} isn't signed in to ${accounts}. Requests stop using ${missing.length === 1 ? "that account" : "those accounts"} until you log in there.</p>`;
+}
+
+function confirmTakeOver() {
+  closeMenu();
+  const old = esc(latest.backup.name);
+  confirmDialog(`<h2>Make this machine the hub?</h2><p>Your machines stay here for good, and you can change settings here again. When ${old} comes back, it becomes the backup.</p>${missingLogins("This machine")}`, "Make this the hub", async () => {
+    await api("POST", "/conflux/api/hub/take-over", {});
+    return "This machine is now the hub";
+  });
 }
 
 function confirmMakeHub(name) {
   closeMenu();
   const m = latest.machines.find((x) => x.hostname === name && !x.guest);
   if (!m) return;
+  if (m.role === "backup") {
+    const { url } = latest.backup;
+    return confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your machines switch to ${esc(name)} and use its logins. This machine becomes the backup and keeps its own logins. Usage history stays here.</p>${missingLogins(esc(name))}`, "Make hub", async () => {
+      await api("POST", "/conflux/api/hub/move", { machine: name });
+      location.href = url;
+    });
+  }
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. If it leaves home or changes its IP address, your other machines lose the hub.</p>` : "";
   confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the usage report on ${esc(name)} shows only what it has served as hub.</p>${battery}`, m.has_battery ? "Make hub anyway" : "Make hub", async () => {
     movingTo = (await api("POST", "/conflux/api/hub/move", { machine: name, force: m.has_battery })).hub;
@@ -3083,6 +3159,11 @@ document.addEventListener("click", (ev) => {
   if (routing) return whileDisabled(routing, setRouting);
   const makeHub = ev.target.closest("[data-make-hub]");
   if (makeHub) return confirmMakeHub(makeHub.dataset.makeHub);
+  const makeBackup = ev.target.closest("[data-make-backup]");
+  if (makeBackup) return confirmMakeBackup(makeBackup.dataset.makeBackup);
+  const stopBackup = ev.target.closest("[data-stop-backup]");
+  if (stopBackup) return confirmStopBackup(stopBackup.dataset.stopBackup);
+  if (ev.target.closest("[data-take-over]")) return confirmTakeOver();
   const cancel = ev.target.closest("[data-cancel-move]");
   if (cancel) return whileDisabled(cancel, cancelMove);
   const guest = ev.target.closest("[data-guest]");

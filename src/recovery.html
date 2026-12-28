@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>conflux: the hub is down</title>
+<style>
+  :root {
+    --bg: #faf8f1; --surface: #fffdf7; --raised: #f0eee6; --hover: #e9e7df; --line: #dfdfd6;
+    --fg: #252722; --muted: #555d57; --primary: #176b65; --primary-fg: #ffffff; --bad: #bb2a22;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #19191d; --surface: #1e1e23; --raised: #232328; --hover: #2b2b31; --line: #34343a;
+      --fg: #f4f2ee; --muted: #b1b0b9; --primary: #b5affe; --primary-fg: #19191d; --bad: #ff8378;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 620px; margin: 0 auto; padding: 48px 20px; }
+  h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.25; }
+  h2 { margin: 0 0 4px; font-size: 17px; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  section { margin-top: 20px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  button { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--fg); font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { background: var(--hover); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { border-color: transparent; background: var(--primary); color: var(--primary-fg); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .bad { color: var(--bad); }
+  code { font: 14px ui-monospace, Menlo, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Can't reach the hub</h1>
+  <p id="detail" role="status">Checking your machines.</p>
+  <p id="failure" class="bad" role="alert" hidden></p>
+  <section id="found" hidden>
+    <h2>Hubs that are running</h2>
+    <ul id="hubs"></ul>
+  </section>
+  <section>
+    <h2>Make <span class="here">this machine</span> the hub</h2>
+    <p>Use this if the hub isn't coming back soon. You log in to each account again here, and point your other machines at this one.</p>
+    <div class="actions">
+      <button id="become">Make this the hub</button>
+      <button id="confirm" class="primary" hidden>Yes, make this the hub</button>
+      <button id="cancel" hidden>Cancel</button>
+    </div>
+  </section>
+  <section>
+    <h2>Keep working without it</h2>
+    <p>Run <code>conflux off</code> on a machine to use its own logins. Run <code>conflux on</code> when the hub is back.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let busy = false;
+
+async function send(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const answer = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(answer.error || `HTTP ${res.status}`);
+}
+
+async function act(path, body, waiting) {
+  busy = true;
+  $("failure").hidden = true;
+  document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    await send(path, body);
+    $("detail").textContent = waiting;
+  } catch (e) {
+    $("failure").textContent = e.message;
+    $("failure").hidden = false;
+  }
+  busy = false;
+  document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+}
+
+function show(state) {
+  $("title").textContent = `Can't reach the hub, ${state.hub}`;
+  document.querySelectorAll(".here").forEach((e) => { e.textContent = state.machine; });
+  const also = state.backup ? ` The backup, ${state.backup}, isn't answering either.` : "";
+  $("detail").textContent = state.tailscale
+    ? `This page opens the dashboard on its own when a hub answers.${also}`
+    : "Tailscale isn't running on this machine. Start it first, because the hub may be fine.";
+  $("found").hidden = !state.hubs.length;
+  $("hubs").replaceChildren(...state.hubs.map((hub) => {
+    const item = document.createElement("li");
+    const name = document.createElement("strong");
+    const use = document.createElement("button");
+    name.textContent = hub.name;
+    use.textContent = "Use this hub";
+    use.className = "primary";
+    use.onclick = () => act("/conflux/node/use-hub", { address: hub.address }, `Switching to ${hub.name}.`);
+    item.append(name, use);
+    return item;
+  }));
+}
+
+function ask(asking) {
+  $("become").hidden = asking;
+  $("confirm").hidden = $("cancel").hidden = !asking;
+}
+$("become").onclick = () => ask(true);
+$("cancel").onclick = () => ask(false);
+$("confirm").onclick = () => { ask(false); act("/conflux/node/become-hub", {}, "Starting the hub here."); };
+
+async function check() {
+  if (busy) return;
+  try {
+    const page = await fetch("/", { redirect: "manual", cache: "no-store" });
+    const back = page.type === "opaqueredirect" || !(await page.text()).includes("/conflux/node/become-hub");
+    if (back) return location.reload();
+    const res = await fetch("/conflux/node/recovery", { cache: "no-store" });
+    if (res.ok && !busy) show(await res.json());
+  } catch {}
+}
+
+async function watch() {
+  await check();
+  setTimeout(watch, 4000);
+}
+watch();
+</script>
+</body>
+</html>

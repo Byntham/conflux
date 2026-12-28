@@ -198,6 +198,16 @@ impl TailnetSelf {
     }
 }
 
+pub fn name_of(status: &Value, host: &str) -> Option<String> {
+    let ip: IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
+    let peers = status["Peer"].as_object()?;
+    peers
+        .values()
+        .map(TailnetSelf::from_peer)
+        .find(|peer| peer.ips.contains(&ip))
+        .and_then(|peer| peer.short_name())
+}
+
 pub fn is_tailnet_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {

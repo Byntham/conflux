@@ -769,17 +769,17 @@ async fn only_tailnet_redirects_are_followed() {
     .save(&paths)
     .unwrap();
 
-    assert!(!n.node.follow_redirect("evil.example.com").await.unwrap());
-    assert!(!n.node.follow_redirect("8.8.8.8").await.unwrap());
+    assert!(!n.node.follow_redirect("evil.example.com", false).await.unwrap());
+    assert!(!n.node.follow_redirect("8.8.8.8", false).await.unwrap());
     for me in ["100.64.0.8", "[fd7a:115c:a1e0::8]"] {
         assert!(
-            !n.node.follow_redirect(me).await.unwrap(),
+            !n.node.follow_redirect(me, false).await.unwrap(),
             "a node never makes itself its own hub: {me}"
         );
     }
     assert_eq!(n.node.hub(), "127.0.0.1");
 
-    assert!(n.node.follow_redirect("100.64.0.9").await.unwrap());
+    assert!(n.node.follow_redirect("100.64.0.9", false).await.unwrap());
     assert_eq!(n.node.hub(), "100.64.0.9");
     assert_eq!(Config::load(&paths).unwrap().hub.as_deref(), Some("100.64.0.9"));
 }

@@ -183,13 +183,13 @@ pub async fn status(
         .filter(|m| m.access == Some(Access::Pending))
         .map(|m| json!({ "id": m.id, "hostname": m.hostname, "user": m.user }))
         .collect();
-    Json(json!({
-        "role": app.cfg.role,
-        "version": update::CURRENT,
-        "pid": std::process::id(),
-        "accounts": accounts,
-        "guests_waiting": waiting,
-    }))
+    let mut status = app.standing();
+    status["role"] = json!(app.cfg.role);
+    status["version"] = json!(update::CURRENT);
+    status["pid"] = json!(std::process::id());
+    status["accounts"] = json!(accounts);
+    status["guests_waiting"] = json!(waiting);
+    Json(status)
 }
 
 #[derive(Deserialize)]
@@ -483,6 +483,7 @@ pub async fn update_account(
     Path(id): Path<String>,
     Json(patch): Json<SettingsPatch>,
 ) -> ApiResult<Json<AccountView>> {
+    app.refuse_on_backup()?;
     let e = account(&app, &id)?;
     if patch.credit_mode.is_some() && !e.provider.has_credit_balance() {
         return Err(bad_request("use conflux credits only for Codex and Grok accounts"));
@@ -604,6 +605,7 @@ pub struct GuestDecision {
 }
 
 fn set_guest(app: &App, name: &str, approved: bool) -> ApiResult<Json<Value>> {
+    app.refuse_on_backup()?;
     let (id, guest) = find_guest(app, name)?;
     let hostname = guest.hostname.clone();
     app.guests
