@@ -22,7 +22,9 @@ pub fn system_tailscale() -> Tailscale {
 }
 
 fn run_tailscale(args: &[&str]) -> Option<Value> {
-    let out = TAILSCALE_COMMANDS
+    let chosen = std::env::var("CONFLUX_TAILSCALE").ok();
+    let commands = chosen.as_deref().map_or(TAILSCALE_COMMANDS.to_vec(), |cmd| vec![cmd]);
+    let out = commands
         .iter()
         .find_map(|cmd| Command::new(cmd).args(args).env("TAILSCALE_BE_CLI", "1").output().ok())?;
     if !out.status.success() {
