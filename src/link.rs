@@ -60,10 +60,10 @@ struct Found {
 }
 
 #[derive(Serialize)]
-struct FoundHub {
-    name: String,
-    address: IpAddr,
-    guest: bool,
+pub(crate) struct FoundHub {
+    pub(crate) name: String,
+    pub(crate) address: IpAddr,
+    pub(crate) guest: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
 }
@@ -321,6 +321,8 @@ pub fn become_waiting_unless_linked(paths: &Paths, service_installed: bool) -> R
     Config {
         role: Role::Waiting,
         hub: None,
+        backup: None,
+        pair: None,
         ..cfg
     }
     .save(paths)?;
@@ -571,21 +573,34 @@ async fn find_hubs(State(w): State<Arc<Waiting>>, ConnectInfo(from): ConnectInfo
     if !from.ip().is_loopback() {
         return refuse(StatusCode::FORBIDDEN, LOCAL_ONLY);
     }
-    let Some(peers) = w.online_peers().await else {
-        return no_tailscale();
-    };
+    match hubs_on_tailnet(&w.http, &w.tailscale, w.hub_port).await {
+        Some(hubs) => Json(json!({ "hubs": hubs })).into_response(),
+        None => no_tailscale(),
+    }
+}
+
+pub(crate) async fn hubs_on_tailnet(http: &reqwest::Client, tailscale: &Tailscale, port: u16) -> Option<Vec<FoundHub>> {
+    let status = tailnet::read_status(tailscale).await?;
+    let peers = tailnet::online_peers(&status);
     let probes = peers.iter().filter_map(|peer| {
         let address = address(peer)?;
-        let w = &w;
-        Some(async move { w.is_hub(&url_host(address)).await.then(|| FoundHub::new(peer, address)) })
+        Some(async move {
+            let status = hubmove::hub_status(http, &url_host(address), port, PROBE_TIMEOUT).await?;
+            Some((!status["backup_of"].is_null(), FoundHub::new(peer, address)))
+        })
     });
-    let mut hubs: Vec<FoundHub> = futures_util::future::join_all(probes)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
+    let found = futures_util::future::join_all(probes).await;
+    let (backups, mut hubs): (Vec<_>, Vec<_>) = found.into_iter().flatten().partition(|(backup, _)| *backup);
+    let needed = |spare: &FoundHub| {
+        !hubs
+            .iter()
+            .any(|(_, hub)| hub.guest == spare.guest && hub.owner == spare.owner)
+    };
+    let backups: Vec<_> = backups.into_iter().filter(|(_, spare)| needed(spare)).collect();
+    hubs.extend(backups);
+    let mut hubs: Vec<FoundHub> = hubs.into_iter().map(|(_, hub)| hub).collect();
     hubs.sort_by(|a, b| (a.guest, &a.name).cmp(&(b.guest, &b.name)));
-    Json(json!({ "hubs": hubs })).into_response()
+    Some(hubs)
 }
 
 async fn join_hub(

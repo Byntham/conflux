@@ -183,6 +183,7 @@ fn idle(app: &App, e: &Arc<AccountEntry>, snap: &Snapshot, lapsed: bool, now: Da
         || e.credentials().generation == 0
         || e.needs_login().is_some()
         || !app.accepting_requests()
+        || app.is_backup()
         || app.usage.is_paused()
         || app.router.blocked_account_wide(&e.id)
         || app.router.cooldowns(&e.id).iter().any(|c| c.scope == router::ACCOUNT)

@@ -184,6 +184,7 @@ pub async fn data(
         "accounts": accounts,
         "machines": machines,
         "add_machine": owner.then(|| add_machine(&name)),
+        "backup": owner.then(|| app.backup_view()).flatten(),
     });
     if asks.get("usage").is_some_and(|v| v == "1") {
         core["usage_written_at"] = json!(owner.then(|| app.requests.ledger().written_at()).flatten());

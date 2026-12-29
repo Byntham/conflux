@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use conflux::accounts::Provider;
 use conflux::app::App;
-use conflux::config::{Config, Endpoints, Paths};
+use conflux::config::{Config, Endpoints, Pair, Paths};
 use conflux::oauth::LoginTokens;
 use conflux::tailnet::Tailscale;
 use serde_json::{Value, json};
@@ -488,6 +488,29 @@ impl Harness {
     }
 
     pub async fn on_tailnet(listener: tokio::net::TcpListener, tailscale: Tailscale, ssh: &str) -> Self {
+        Self::configured(listener, tailscale, ssh, None, None).await
+    }
+
+    pub async fn paired(listener: tokio::net::TcpListener, pair: Pair) -> Self {
+        Self::paired_on(listener, Arc::new(|_| None), pair).await
+    }
+
+    pub async fn paired_on(listener: tokio::net::TcpListener, tailscale: Tailscale, pair: Pair) -> Self {
+        Self::configured(listener, tailscale, "false", Some(pair), None).await
+    }
+
+    pub async fn behind(front: u16, pair: Pair) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::configured(listener, Arc::new(|_| None), "false", Some(pair), Some(front)).await
+    }
+
+    async fn configured(
+        listener: tokio::net::TcpListener,
+        tailscale: Tailscale,
+        ssh: &str,
+        pair: Option<Pair>,
+        front: Option<u16>,
+    ) -> Self {
         let fake = Arc::new(Fake::default());
         let fake_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let fake_addr = fake_listener.local_addr().unwrap();
@@ -496,9 +519,10 @@ impl Harness {
 
         let dir = tempfile::tempdir().unwrap();
         let addr = listener.local_addr().unwrap();
-        let port = addr.port();
+        let port = front.unwrap_or(addr.port());
         let cfg = Config {
             port,
+            pair,
             ..Config::default()
         };
         let mut app = App::on_tailnet(

@@ -307,7 +307,7 @@ final class Model: ObservableObject {
                 return .systemRed
             }
             let enabled = accounts.filter(\.enabled)
-            if !enabled.isEmpty && readyCount == 0 { return .systemOrange }
+            if !enabled.isEmpty && readyCount == 0 || dashboard?.backup?.problem != nil { return .systemOrange }
             return guestsWaiting.isEmpty && !offersUpdate ? nil : .systemBlue
         case .waiting:
             if updateFailure != nil { return .systemRed }
@@ -327,7 +327,8 @@ final class Model: ObservableObject {
     }
 
     var guestsWaiting: [Machine] {
-        dashboard?.machines.filter { $0.access == "pending" } ?? []
+        guard let dashboard, dashboard.backup?.standsIn != true else { return [] }
+        return dashboard.machines.filter { $0.access == "pending" }
     }
 
     var isDown: Bool {
@@ -403,7 +404,8 @@ final class Model: ObservableObject {
     var roleLine: String {
         switch phase {
         case .ready:
-            return node == nil ? "This Mac is the hub" : ""
+            guard node == nil else { return "" }
+            return dashboard?.backup?.standsIn == true ? "This Mac is the backup" : "This Mac is the hub"
         case .hubUnreachable, .notApproved:
             return "Linked to a hub"
         case .notRunning:

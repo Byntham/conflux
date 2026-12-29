@@ -354,7 +354,7 @@ const updates = () => state.node?.guest_updates ?? state.dashboard ?? state.wait
 const machines = () => (updates()?.machines ?? []).filter(canUpdate);
 const isUpdating = m => !!m.update && m.update.state !== "failed";
 const updating = () => machines().some(m => m.online && isUpdating(m));
-const guestsWaiting = () => (state.dashboard ? state.dashboard.machines.filter(m => m.access === "pending") : []);
+const guestsWaiting = () => (state.dashboard && state.dashboard.backup?.role !== "backup" ? state.dashboard.machines.filter(m => m.access === "pending") : []);
 
 function isThisPC(machine) {
   if (state.node) return machine.hostname === state.node.hostname && !!machine.guest === !!state.node.guest;
@@ -478,6 +478,17 @@ function countdown(at, now) {
   return `${Math.max(1, minutes)}m`;
 }
 
+function backupProblem() {
+  const backup = state.dashboard?.backup;
+  if (!backup) return null;
+  const here = backup.role === "backup";
+  if (here && !backup.online) return { title: `${backup.name} is offline`, detail: "The backup hub is standing in." };
+  if (!backup.online) return { title: `The backup, ${backup.name}, is offline`, detail: "If the hub goes down now, nothing takes over." };
+  const count = backup.missing.length;
+  if (!count) return null;
+  return { title: `${here ? "This" : "The"} backup needs ${count === 1 ? "a login" : `${count} logins`}`, detail: `${here ? "It" : backup.name} can't stand in for ${count === 1 ? "that account" : "those accounts"} yet.` };
+}
+
 const readyCount = () => accounts().filter(a => canServe(accountState(a, state.now))).length;
 
 function attention() {
@@ -489,7 +500,7 @@ function attention() {
     case "ready": {
       if (accounts().some(a => isProblem(accountState(a, state.now))) || updateFailure()) return "red";
       const enabled = accounts().filter(a => a.enabled);
-      if (enabled.length && readyCount() === 0) return "orange";
+      if ((enabled.length && readyCount() === 0) || backupProblem()) return "orange";
       return guestsWaiting().length || offersUpdate() ? "blue" : null;
     }
     case "waiting":
@@ -531,7 +542,8 @@ function summary() {
 function roleLine() {
   switch (state.phase.kind) {
     case "ready":
-      return state.node ? "" : "This PC is the hub";
+      if (state.node) return "";
+      return state.dashboard.backup?.role === "backup" ? "This PC is the backup" : "This PC is the hub";
     case "hubUnreachable":
     case "notApproved":
       return "Linked to a hub";
@@ -710,8 +722,8 @@ function content() {
       return notice(
         "Can't reach the hub",
         state.local && state.local.routing === true
-          ? "The hub isn't answering. To keep working, turn off routing below, then restart your coding tools."
-          : "The hub isn't answering.",
+          ? "The hub isn't answering. Open the dashboard to pick another hub. To keep working now, turn off routing below, then restart your coding tools."
+          : "The hub isn't answering. Open the dashboard to pick another hub.",
       );
     case "notApproved": {
       const { state: access, owner } = state.node.access;
@@ -725,7 +737,7 @@ function content() {
       );
     }
     case "ready":
-      return poolsView() + guestBanner() + updateBanner();
+      return poolsView() + backupBanner() + guestBanner() + updateBanner();
   }
   return "";
 }
@@ -795,6 +807,11 @@ function banner(glyph, title, detail, actionsHtml) {
   return `<div class="banner"><span class="glyph" aria-hidden="true">${glyph}</span>
     <div class="text"><div>${esc(title)}</div><div class="detail caption muted">${esc(detail)}</div></div>
     <div class="actions">${actionsHtml}</div></div>`;
+}
+
+function backupBanner() {
+  const problem = backupProblem();
+  return problem ? banner("&#xE7BA;", problem.title, problem.detail, button("Review", "openDashboard")) : "";
 }
 
 function guestBanner() {
@@ -893,7 +910,7 @@ function reserveFooter(panel) {
 function render() {
   state.now = Date.now();
   const kind = state.phase.kind;
-  const tight = (kind === "ready" || kind === "waiting") && (updateBanner() || guestBanner());
+  const tight = (kind === "ready" || kind === "waiting") && (updateBanner() || guestBanner() || backupBanner());
   const panel = document.getElementById("panel");
   const bottom = footer();
   const html = content()

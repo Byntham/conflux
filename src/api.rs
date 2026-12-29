@@ -136,7 +136,7 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
         provider: e.provider.to_string(),
         email: c.email,
         plan: c.plan,
-        enabled: s.enabled,
+        enabled: app.store.in_use(e),
         allow_overage,
         serves_past_limit: allow_overage
             && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled)),
@@ -164,11 +164,15 @@ pub async fn status(
 ) -> Json<Value> {
     if !app.identify(from.ip()).await.is_owner() {
         let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-        return Json(json!({
+        let mut status = json!({
             "role": app.cfg.role,
             "version": update::CURRENT,
             "hub": dashboard::hub_name(&app, host),
-        }));
+        });
+        if app.is_backup() {
+            status["backup_of"] = app.standing()["backup_of"].take();
+        }
+        return Json(status);
     }
     let accounts: Vec<_> = app
         .store
@@ -180,16 +184,16 @@ pub async fn status(
     let waiting: Vec<_> = app
         .fleet()
         .into_iter()
-        .filter(|m| m.access == Some(Access::Pending))
+        .filter(|m| m.access == Some(Access::Pending) && !app.is_backup())
         .map(|m| json!({ "id": m.id, "hostname": m.hostname, "user": m.user }))
         .collect();
-    Json(json!({
-        "role": app.cfg.role,
-        "version": update::CURRENT,
-        "pid": std::process::id(),
-        "accounts": accounts,
-        "guests_waiting": waiting,
-    }))
+    let mut status = app.standing();
+    status["role"] = json!(app.cfg.role);
+    status["version"] = json!(update::CURRENT);
+    status["pid"] = json!(std::process::id());
+    status["accounts"] = json!(accounts);
+    status["guests_waiting"] = json!(waiting);
+    Json(status)
 }
 
 #[derive(Deserialize)]
@@ -483,6 +487,7 @@ pub async fn update_account(
     Path(id): Path<String>,
     Json(patch): Json<SettingsPatch>,
 ) -> ApiResult<Json<AccountView>> {
+    app.refuse_on_backup()?;
     let e = account(&app, &id)?;
     if patch.credit_mode.is_some() && !e.provider.has_credit_balance() {
         return Err(bad_request("use conflux credits only for Codex and Grok accounts"));
@@ -531,6 +536,7 @@ pub async fn remove_account(State(app): State<Arc<App>>, Path(id): Path<String>)
     let e = account(&app, &id)?;
     let _op = e.op_lock.lock().await;
     app.store.remove(&id)?;
+    app.restore_shared_settings(&id)?;
     app.router.clear(&id);
     Ok(Json(json!({ "removed": id })))
 }
@@ -604,6 +610,7 @@ pub struct GuestDecision {
 }
 
 fn set_guest(app: &App, name: &str, approved: bool) -> ApiResult<Json<Value>> {
+    app.refuse_on_backup()?;
     let (id, guest) = find_guest(app, name)?;
     let hostname = guest.hostname.clone();
     app.guests

@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod analytics;
 pub mod api;
 pub mod app;
+pub mod backup;
 pub mod cli;
 pub mod config;
 pub mod dashboard;

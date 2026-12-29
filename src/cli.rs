@@ -8,7 +8,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use crate::accounts::{CreditMode, Provider};
-use crate::config::{Config, Endpoints, Paths, Role};
+use crate::config::{Config, Endpoints, Pair, Paths, Role};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, TailnetSelf};
 use crate::usage::Snapshot;
@@ -202,7 +202,7 @@ pub enum Command {
     },
     #[command(about = "Print the URL and key that T3 Code needs to show your pooled usage")]
     T3Key,
-    #[command(about = "Move the hub to another machine")]
+    #[command(about = "Move the hub, or set up a backup for it")]
     Hub {
         #[command(subcommand)]
         action: HubAction,
@@ -267,6 +267,27 @@ pub enum HubAction {
         #[arg(long, help = "Allow a machine with a battery, such as a laptop, to become the hub")]
         force: bool,
     },
+    #[command(
+        about = "Choose a machine that stands in when the hub is down. Run it on the hub",
+        long_about = "Choose a machine that stands in when the hub is down. Run it on the hub.\n\n\
+                      Your machines switch to the backup when the hub stops answering, and switch back \
+                      when it returns. Account settings and guest approvals copy over. Logins do not, \
+                      so log in to each account once on the backup."
+    )]
+    Backup {
+        #[arg(help = "The machine to use, as the dashboard names it")]
+        machine: String,
+        #[arg(long, help = "Allow a machine with a battery, such as a laptop")]
+        force: bool,
+        #[arg(long, conflicts_with = "force", help = "Stop using the machine as the backup")]
+        stop: bool,
+    },
+    #[command(
+        about = "Make this backup the hub for good. Run it on the backup",
+        long_about = "Make this backup the hub for good. Run it on the backup.\n\n\
+                      Your machines stay here. When the old hub comes back, it becomes the backup."
+    )]
+    TakeOver,
     #[command(
         about = "Cancel a hub move that has not finished",
         long_about = "Cancel a hub move that has not finished, and put this hub back in service. Run it on the hub."
@@ -453,11 +474,47 @@ pub async fn run(cli: Cli) -> Result<()> {
             let v = daemon
                 .post("/conflux/api/hub/move", json!({ "machine": machine, "force": force }))
                 .await?;
+            if v["status"] == "promoted" {
+                println!("{machine} is now the hub. This machine becomes its backup.");
+                return Ok(());
+            }
             println!(
                 "Moving the hub to {}. Other machines follow within a minute.",
                 v["hub"].as_str().unwrap_or(&machine)
             );
             println!("To cancel before it finishes, run `conflux hub resume`.");
+            Ok(())
+        }
+        Command::Hub {
+            action: HubAction::Backup {
+                machine, stop: true, ..
+            },
+        } => {
+            let body = json!({ "machine": machine });
+            daemon
+                .call(reqwest::Method::DELETE, "/conflux/api/hub/backup", Some(body))
+                .await?;
+            println!("{machine} is no longer the backup.");
+            Ok(())
+        }
+        Command::Hub {
+            action: HubAction::Backup { machine, force, .. },
+        } => {
+            let v = daemon
+                .post("/conflux/api/hub/backup", json!({ "machine": machine, "force": force }))
+                .await?;
+            println!("{machine} is now the backup. Log in to each account once on its dashboard:");
+            println!("{}", v["url"].as_str().unwrap_or_default());
+            Ok(())
+        }
+        Command::Hub {
+            action: HubAction::TakeOver,
+        } => {
+            if cfg.role != Role::Hub {
+                bail!("this machine is not a backup. Run this on the backup.");
+            }
+            daemon.post("/conflux/api/hub/take-over", json!({})).await?;
+            println!("This machine is now the hub. The old hub becomes the backup as soon as it is online.");
             Ok(())
         }
         Command::Hub {
@@ -590,8 +647,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             LoginProvider::Muse => login_device(&daemon, "muse", "Meta").await,
         },
         Command::Status => {
-            print_access(&daemon.own_node(&cfg).await);
-            print_status(&daemon.get("/conflux/api/status").await?)
+            let node = daemon.own_node(&cfg).await;
+            print_access(&node);
+            let status = daemon.get("/conflux/api/status").await?;
+            if node["on_backup"] == true {
+                println!("The hub is down. This machine is using the backup hub.\n");
+            } else if let Some(hub) = status["backup_of"].as_str().filter(|_| cfg.role == Role::Hub) {
+                println!("This machine is the backup of {hub}.\n");
+            }
+            print_status(&status)
         }
         Command::Guest { action, machine } => {
             let path = format!("/conflux/api/guests/{machine}");
@@ -669,6 +733,33 @@ fn is_this_machine(hub: &str) -> bool {
         || t.ips.iter().any(|ip| ip.to_string() == hub)
 }
 
+async fn joins_a_backup(pair: &Pair, hub: &str, host: &str, port: u16) -> bool {
+    let named = host == pair.peer
+        || hub
+            .split('.')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&pair.name));
+    hubmove::hub_status(&direct_client(), host, port, Duration::from_secs(5))
+        .await
+        .map_or(named, |status| !status["backup_of"].is_null())
+}
+
+fn pair_after_join(cfg: &Config, becoming_hub: bool, joins_a_backup: bool) -> Result<Option<Pair>> {
+    match &cfg.pair {
+        Some(pair) if joins_a_backup && !pair.backup => bail!(
+            "this hub has a backup, and that machine is only standing by. \
+             Run `conflux hub move {}` to make the backup the hub.",
+            pair.name
+        ),
+        Some(pair) if becoming_hub && pair.backup => bail!(
+            "this machine is the backup of {}. Run `conflux hub take-over` to make it the hub.",
+            pair.name
+        ),
+        Some(pair) if becoming_hub => Ok(Some(pair.clone())),
+        _ => Ok(None),
+    }
+}
+
 async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force: bool) -> Result<()> {
     let state_file = hubmove::hub_state_file(&paths);
     match crate::hubstate::HubStateStore::load(&state_file)?.get() {
@@ -681,6 +772,11 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     let hub = &address.map_or_else(|| hub.to_string(), |ip| ip.to_string());
     let host = address.map_or_else(|| hub.clone(), link::url_host);
     let becoming_hub = is_this_machine(hub);
+    let joins_a_backup = match &cfg.pair {
+        Some(pair) if !becoming_hub && !pair.backup => joins_a_backup(pair, hub, &host, node::hub_port(cfg.port)).await,
+        _ => false,
+    };
+    cfg.pair = pair_after_join(&cfg, becoming_hub, joins_a_backup)?;
     if !becoming_hub && paths.has_accounts() && !force {
         bail!(
             "this machine holds logged-in accounts. Joining another hub would strand them. \
@@ -692,6 +788,7 @@ async fn join(mut cfg: Config, paths: Paths, hub: &str, no_service: bool, force:
     cfg.hub = (!becoming_hub).then(|| host.clone());
     cfg.ask = (!becoming_hub).then(|| uuid::Uuid::new_v4().to_string());
     cfg.route_once_approved = guest;
+    cfg.backup = None;
     cfg.save(&paths)?;
 
     if !becoming_hub {

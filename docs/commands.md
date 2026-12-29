@@ -11,6 +11,7 @@ An account ID looks like `claude-1a2b3c4d5e6f` or `codex-1a2b3c4d5e6f`. `conflux
 - [Accounts](#accounts): `status`, `login`, `usage`, `credits`, `reset`, `auto-reset`, `keep-rolling`, `enable`, `disable`, `overage`, `remove`
 - [This machine](#this-machine): `join`, `wait`, `off`, `on`, `leave`, `serve`, `tray`
 - [Every machine](#every-machine): `add`, `update`, `guest`
+- [Backup hub](#backup-hub): `hub backup`, `hub take-over`
 - [Moving the hub](#moving-the-hub): `hub move`, `hub resume`
 - [Other](#other): `t3-key`
 
@@ -241,7 +242,37 @@ While a guest is not approved, conflux points its coding tools back at its own l
 
 The hub keeps its approvals in `guests.json` in its config folder. They move with the hub.
 
+## Backup hub
+
+A backup is another of your machines that stands in when the hub is down. It holds its own logins, so nothing has to copy tokens between machines.
+
+To set one up, open Machines on the dashboard, click the ⋯ button on the machine's row and pick Make backup. Then open the backup's dashboard and log in to each account once. The hub's dashboard lists the accounts the backup is still missing.
+
+- When the hub stops answering, your machines switch to the backup within about 20 seconds. Requests that were waiting on the hub fail with an error that the coding tools retry. When the hub returns, new requests go back to it.
+- `http://127.0.0.1:8317` on any of your other machines opens the hub's dashboard, or the backup's while the hub is down. If neither answers, it opens a page that lists other hubs you can use and lets you make that machine the hub. On a phone, bookmark the backup's address too.
+- The hub copies account settings and guest approvals to the backup. You can't change them on the backup, and the backup doesn't use an account that the hub doesn't have.
+- Usage history stays on the machine that served the requests. T3 Code keeps using the hub's key, so it shows no limits while the hub is down.
+- Coding tools on the backup itself use the backup's own logins, even while the hub is up. Like everything on the backup, they can only use accounts that the hub has too. On that machine, `http://127.0.0.1:8317` opens the backup's own dashboard, which links to the hub's.
+- The backup leaves automatic resets and keep-rolling to the hub.
+
+The two machines must run the same version when you set this up. Update your other machines and guests too, because older versions don't switch to a backup. If a guest is on another tailnet, share the backup with it in Tailscale too, like you did for the hub.
+
+### `conflux hub backup <machine>`
+
+Run it on the hub. Makes `<machine>` the backup. `<machine>` is the name the dashboard shows. A hub has one backup at a time.
+
+- `--stop` stops using the machine as the backup. It becomes a node again, and its logins move to a `retired-*` folder under its data directory. If it's offline, it stops when it next reaches the hub. If you move the hub to another machine before then, run `conflux join <hub> --force` on it when it's back.
+- `--force` lets a machine with a battery be the backup. It can't stand in while it's asleep or away.
+
+### `conflux hub take-over`
+
+Run it on the backup when the hub isn't coming back soon. It makes the backup the hub for good, and you can change settings there again. The dashboard's "Make this the hub" button does the same. When the old hub returns, it sees that it was replaced and becomes the backup.
+
+If you had to set up the hub again from scratch, use this too. The backup ignores the empty hub until you make the backup the hub, and then your machines follow it. If the reinstalled hub has a new Tailscale address, run `conflux join <backup> --force` on it and on any machine you joined to it.
+
 ## Moving the hub
+
+If the machine is the backup, it already has its own logins. Moving the hub to it swaps the two: the backup becomes the hub, and the old hub becomes the backup. While you have a backup, you can't move the hub to another machine. The rest of this section covers a move without a backup.
 
 Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
 

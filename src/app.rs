@@ -17,6 +17,7 @@ use tower_http::compression::CompressionLayer;
 use crate::accounts::Store;
 use crate::analytics::{self, Ledger};
 use crate::api::{self, Logins};
+use crate::backup::{self, Backup};
 use crate::config::{Config, Endpoints, Paths};
 use crate::guests::{self, Access, ApprovedGuest, Guests};
 use crate::hubmove;
@@ -54,9 +55,10 @@ pub struct App {
     pub guests: Guests,
     pub tailnet: RwLock<TailnetSelf>,
     pub hostname: String,
-    use_tailnet_name: bool,
+    pub(crate) use_tailnet_name: bool,
     pub paths: Paths,
     pub hub_state: HubStateStore,
+    pub backup: Backup,
     pub ws_shutdown: tokio::sync::watch::Sender<bool>,
     pub management_key: String,
     pub api_call_http: reqwest::Client,
@@ -128,12 +130,16 @@ impl App {
             Some(paths.usage_history_file()),
         ));
         usage.set_paused(moving);
+        usage.leave_resets_to_hub(cfg.pair.as_ref().is_some_and(|p| p.backup));
+        let backup = Backup::new(&cfg, paths)?;
+        store.permit_only(backup.permitted_accounts());
         let router = Router::new(store.clone(), usage.clone());
         let prices = Arc::new(Prices::new(ep.prices.clone(), paths.prices_file()));
         let updater = Updater::new(&ep.releases);
         let hostname = std::env::var("CONFLUX_HOSTNAME").ok();
         Ok(Arc::new(Self {
             allowed_hosts: RwLock::new(access::local_hosts(cfg.port)),
+            backup,
             cfg,
             ep,
             store,
@@ -321,7 +327,11 @@ impl App {
             access: None,
             ask: String::new(),
         };
+        let is_backup = self.is_backup();
         let nodes = self.machines.list().into_iter().filter_map(|mut m| {
+            if is_backup && m.role == "backup" {
+                return None;
+            }
             if let Some(id) = m.id.as_deref().filter(|_| m.guest) {
                 let access = self.guests.access(id, &m.ask);
                 if access == Access::Denied {
@@ -396,6 +406,8 @@ impl App {
             .route("/conflux/api/accounts/{id}/reset", post(api::redeem_reset))
             .route("/conflux/api/hub/resume", post(hubmove::resume))
             .route("/conflux/api/hub/move", post(hubmove::start))
+            .route("/conflux/api/hub/backup", post(backup::choose).delete(backup::stop))
+            .route("/conflux/api/hub/take-over", post(backup::take_over))
             .route(
                 "/conflux/api/guests/{id}",
                 post(api::decide_guest).delete(api::remove_guest),
@@ -435,6 +447,7 @@ impl App {
             tokio::spawn(self.usage.clone().run_poller(self.store.clone())),
             tokio::spawn(crate::keeprolling::run(self.clone())),
             tokio::spawn(self.clone().route_accounts()),
+            tokio::spawn(backup::run(self.clone())),
             tokio::spawn(self.prices.clone().run(crate::pricing::download_client())),
         ]
     }

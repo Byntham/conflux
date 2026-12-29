@@ -19,7 +19,7 @@ conflux uses the same paths on Linux, macOS, and Windows. On Windows, `~` is you
 | `~/.local/share/conflux/usage-history.json` | Each account's past usage, for the dashboard's quota chart. Hub only. |
 | `~/.local/share/conflux/incoming/` | The accounts a new hub received, until the move finishes. |
 | `~/.local/share/conflux/prices.json` | Public API prices from LiteLLM, refreshed daily, for the Activity tab's cost estimate. Hub only. |
-| `~/.local/share/conflux/retired-*/` | The accounts an old hub kept after a hub move. Delete it once the move has worked. |
+| `~/.local/share/conflux/retired-*/` | The accounts an old hub kept after a hub move, or a machine kept after it stopped being the backup. Delete it once you don't need them. |
 | `~/.local/share/conflux/conflux.log`, `~/.local/share/conflux/conflux.log.old` | The service's logs. Windows only. |
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, conflux uses it in place of `~/.config` or `~/.local/share`.
@@ -48,6 +48,9 @@ claude_code_only = true
 | --- | --- | --- |
 | `role` | `"hub"` | `"hub"`, `"node"`, or `"waiting"`. Use `conflux join` or `conflux wait` to change it. |
 | `hub` | none | The hub's tailnet name or IP address, on a node. A node updates it on its own after a hub move. |
+| `backup` | none | The backup hub's address, on a node. The hub sets it. See [Backup hub](commands.md#backup-hub). |
+| `term` | `0` | Rises whenever a backup is chosen, dropped or takes over. The hub with the higher number is the current one, so a returning hub can tell it was replaced. Don't change it. |
+| `pair` | none | The backup, on a hub, or the hub, on a backup. Use `conflux hub backup` to change it. |
 | `port` | `8317` | The port conflux listens on. Port 80 does not work. A node expects the hub on the same port, so every machine must use the same value. After you change it, run `conflux on` on that machine so the coding tools use the new port, then restart their sessions. |
 | `claude_code_only` | `true` | When true, the hub refuses requests for Claude accounts that don't come from Claude Code. |
 
