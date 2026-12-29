@@ -124,7 +124,7 @@ pub fn login(provider: Provider, name: &str) -> LoginTokens {
     }
 }
 
-pub fn isolated_env(dir: &tempfile::TempDir) -> [(&'static str, std::path::PathBuf); 7] {
+pub fn isolated_env(dir: &tempfile::TempDir) -> [(&'static str, std::path::PathBuf); 8] {
     let home = dir.path();
     [
         ("CONFLUX_HOME", home.into()),
@@ -134,6 +134,7 @@ pub fn isolated_env(dir: &tempfile::TempDir) -> [(&'static str, std::path::PathB
         ("CODEX_HOME", home.join("codex")),
         ("GROK_HOME", home.join("grok")),
         ("XDG_CONFIG_HOME", home.into()),
+        ("CONFLUX_TAILSCALE", "false".into()),
     ]
 }
 
@@ -483,7 +484,7 @@ impl Harness {
     }
 
     pub async fn on(listener: tokio::net::TcpListener) -> Self {
-        Self::on_tailnet(listener, conflux::tailnet::system_tailscale(), "false").await
+        Self::on_tailnet(listener, Arc::new(|_| None), "false").await
     }
 
     pub async fn on_tailnet(listener: tokio::net::TcpListener, tailscale: Tailscale, ssh: &str) -> Self {
