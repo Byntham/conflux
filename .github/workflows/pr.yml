@@ -28,3 +28,28 @@ jobs:
 
           if version("HEAD") != version("HEAD^1"):
               raise SystemExit("Use the Release workflow to change the package version.")
+
+  tests-added:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: tests-added-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          count() { git grep -hE '^ *#\[(tokio::)?test[](]' "$1" -- '*.rs' | wc -l; }
+          added=$(( $(count HEAD) - $(count HEAD^1) ))
+          if [ "$added" -ge 3 ]; then
+            gh pr comment "$PR" --edit-last --create-if-none --body "Tests added: $added. Keep only those that clear the bar in AGENTS.md."
+          else
+            gh pr comment "$PR" --delete-last --yes || true
+          fi
