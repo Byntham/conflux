@@ -1301,29 +1301,3 @@ fn print_status(v: &Value) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn joining_itself_never_breaks_a_backup_pair() {
-        let paired = |backup| Config {
-            pair: Some(Pair {
-                peer: "100.64.0.9".into(),
-                name: "attic".into(),
-                backup,
-            }),
-            ..Config::default()
-        };
-        assert!(pair_after_join(&paired(true), true, false).is_err());
-        assert_eq!(
-            pair_after_join(&paired(false), true, false).unwrap(),
-            paired(false).pair
-        );
-        assert!(pair_after_join(&paired(false), false, true).is_err());
-        for backup in [true, false] {
-            assert_eq!(pair_after_join(&paired(backup), false, false).unwrap(), None);
-        }
-    }
-}

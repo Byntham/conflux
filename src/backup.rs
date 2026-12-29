@@ -373,7 +373,7 @@ impl App {
         Ok(hub)
     }
 
-    pub async fn lead_a_hub_that_started_over(&self, pair: &Pair) -> Result<()> {
+    async fn lead_a_hub_that_started_over(&self, pair: &Pair) -> Result<()> {
         let port = node::hub_port(self.cfg.port);
         let Some(peer) = hubmove::hub_status(&self.control_http, &pair.peer, port, PROBE_TIMEOUT).await else {
             return Ok(());

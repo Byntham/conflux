@@ -492,7 +492,7 @@ impl Harness {
     }
 
     pub async fn paired(listener: tokio::net::TcpListener, pair: Pair) -> Self {
-        Self::paired_on(listener, conflux::tailnet::system_tailscale(), pair).await
+        Self::paired_on(listener, Arc::new(|_| None), pair).await
     }
 
     pub async fn paired_on(listener: tokio::net::TcpListener, tailscale: Tailscale, pair: Pair) -> Self {
@@ -501,11 +501,10 @@ impl Harness {
 
     pub async fn behind(front: u16, pair: Pair) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let tailscale = conflux::tailnet::system_tailscale();
-        Self::configured(listener, tailscale, "false", Some(pair), Some(front)).await
+        Self::configured(listener, Arc::new(|_| None), "false", Some(pair), Some(front)).await
     }
 
-    pub async fn configured(
+    async fn configured(
         listener: tokio::net::TcpListener,
         tailscale: Tailscale,
         ssh: &str,
