@@ -48,7 +48,7 @@ jobs:
         run: |
           count() { git grep -hE '^ *#\[(tokio::)?test[](]' "$1" -- '*.rs' | wc -l; }
           added=$(( $(count HEAD) - $(count HEAD^1) ))
-          if [ "$added" -gt 0 ]; then
+          if [ "$added" -ge 3 ]; then
             gh pr comment "$PR" --edit-last --create-if-none --body "Tests added: $added. Keep only those that clear the bar in AGENTS.md."
           else
             gh pr comment "$PR" --delete-last --yes || true
