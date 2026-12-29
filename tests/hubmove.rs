@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::routing::get;
-use common::{Harness, Socket, Tailnet, codex_socket, eventually, login};
+use common::{Harness, LIMIT, Socket, Tailnet, codex_socket, eventually, login};
 use conflux::accounts::{Provider, Receipt, RefreshState};
 use conflux::app::App;
 use conflux::config::{Config, Endpoints, Paths, Role};
@@ -111,7 +111,7 @@ async fn start_move(h: &Harness, machine: &str, force: bool) -> reqwest::Respons
 
 async fn become_hub_command(ws: &mut Socket) -> Value {
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let frame = tokio::time::timeout(LIMIT, ws.next())
             .await
             .expect("the hub sends a command")
             .unwrap()
@@ -246,7 +246,7 @@ async fn the_hub_refuses_a_target_that_cannot_take_over_without_touching_state()
 
     assert_eq!(start_move(&h, "laptop", true).await.status(), 200);
     become_hub_command(&mut laptop).await;
-    let next = tokio::time::timeout(Duration::from_secs(5), async {
+    let next = tokio::time::timeout(LIMIT, async {
         loop {
             match codex.next().await {
                 Some(Ok(Message::Text(_))) => continue,
@@ -431,7 +431,7 @@ async fn a_running_stream_survives_the_old_hub_becoming_a_node() {
     let mut stream = h.claude(json!({})).send().await.unwrap();
     assert!(stream.chunk().await.unwrap().is_some());
 
-    let (_ws, bundle) = tokio::time::timeout(Duration::from_secs(5), moving(&h))
+    let (_ws, bundle) = tokio::time::timeout(LIMIT, moving(&h))
         .await
         .expect("a move does not wait for running streams");
     serve_new_hub(h.port).await;
@@ -448,6 +448,7 @@ async fn a_running_stream_survives_the_old_hub_becoming_a_node() {
     assert!(stream.chunk().await.unwrap().is_some());
     drop(stream);
     eventually(|| h.fake.stream_dropped.load(Ordering::SeqCst).then_some(())).await;
+    #[expect(clippy::disallowed_methods, reason = "nothing must happen after the stream ends")]
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         !p.accounts_dir().exists(),
@@ -678,7 +679,7 @@ async fn codex_turn(h: &Harness) -> Socket {
 }
 
 async fn turn_completes(codex: &mut Socket) -> bool {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(LIMIT, async {
         while let Some(Ok(Message::Text(text))) = codex.next().await {
             if text.as_str().contains("response.completed") {
                 return true;
@@ -731,7 +732,6 @@ async fn a_retired_hub_retries_after_a_failed_role_change() {
     eventually(|| (probes.load(Ordering::SeqCst) == 2).then_some(())).await;
 
     std::fs::remove_dir(p.config_file()).unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
     eventually(|| h.app.lifecycle.is_draining().then_some(())).await;
     assert_eq!(Config::load(&p).unwrap().role, Role::Node);
 }
@@ -797,7 +797,7 @@ async fn resume_reports_a_failed_save_and_the_hub_still_comes_back() {
     let h = hub().await;
     let (_node, _refresh, resume) = resume_during_a_refresh(&h).await;
     let state_file = stop_saving_the_hub_state(&h);
-    let answer = tokio::time::timeout(Duration::from_secs(10), resume).await;
+    let answer = tokio::time::timeout(LIMIT, resume).await;
     let answer = answer.expect("resume answers").unwrap().unwrap();
     assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(answer.text().await.unwrap().contains("when it can save its state"));
@@ -814,6 +814,10 @@ async fn a_move_that_timed_out_keeps_trying_to_resume_the_hub() {
     let (_ws, bundle) = moving(&h).await;
     let state_file = stop_saving_the_hub_state(&h);
     let resuming = tokio::spawn(hubmove::resume_after(h.app.clone(), bundle.id, Duration::ZERO));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the hub must still be moving after several tries"
+    )]
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(matches!(h.app.hub_state.get(), HubState::Moving { .. }));
     std::fs::remove_dir_all(&state_file).unwrap();

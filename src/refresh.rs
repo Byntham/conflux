@@ -331,3 +331,36 @@ fn outcome_name(o: &RefreshOutcome) -> &'static str {
         RefreshOutcome::Unknown(_) => "unknown",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::tests::sample_creds;
+
+    #[test]
+    fn accounts_refresh_only_when_due() {
+        let now = Utc::now();
+        let hours = chrono::Duration::hours;
+        let retry = |at| RefreshState::RetryAt { at, retries: 0 };
+        for (provider, state, expires_in, due) in [
+            (Provider::Claude, RefreshState::Normal, 2, false),
+            (Provider::Claude, RefreshState::Normal, 0, true),
+            (Provider::Codex, RefreshState::Normal, 97, false),
+            (Provider::Codex, RefreshState::Normal, 95, true),
+            (Provider::Claude, retry(now + hours(1)), 0, false),
+            (Provider::Claude, retry(now), 0, true),
+            (Provider::Claude, RefreshState::Rejected("revoked".into()), 0, false),
+            (Provider::Claude, RefreshState::Unknown, 0, false),
+            (Provider::Muse, RefreshState::Unknown, 0, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::load(dir.path()).unwrap();
+            let mut creds = sample_creds(provider, "u", 1);
+            creds.grant.expires_at = now + hours(expires_in);
+            let e = store.entry_for_login(provider, "u").unwrap();
+            e.apply_unsaved(creds);
+            e.set_refresh_state(state.clone());
+            assert_eq!(Refresher::due(&e, now), due, "{provider:?} {state:?} {expires_in}h");
+        }
+    }
+}

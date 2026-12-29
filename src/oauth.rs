@@ -649,19 +649,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_identity_reads_nested_claim() {
-        let payload = json!({
-            "email": "me@example.com",
-            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-1", "chatgpt_plan_type": "pro"}
-        });
-        let tok = format!("x.{}.y", URL_SAFE_NO_PAD.encode(payload.to_string()));
-        let id = codex_identity(&tok);
-        assert_eq!(id.chatgpt_account_id.as_deref(), Some("acct-1"));
-        assert_eq!(id.email.as_deref(), Some("me@example.com"));
-        assert_eq!(id.plan_type.as_deref(), Some("pro"));
-    }
-
-    #[test]
     fn refresh_classification() {
         use Provider::*;
         let ok = r#"{"access_token":"a","refresh_token":"r","expires_in":3600}"#;

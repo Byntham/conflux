@@ -144,6 +144,10 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
     let turn = json!({"type": "response.create", "model": "gpt-6.1-sol", "input": []}).to_string();
     let mut tags = Vec::new();
     while h.app.machines.list().len() < MACHINES.len() || Utc::now().second() > 45 {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the tag may change with the minute, so start early in one"
+        )]
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     for round in 0..4 {
@@ -165,6 +169,10 @@ async fn the_hub_sends_its_clients_no_more_than_the_limits() {
         for (socket, name) in machines.iter_mut().zip(MACHINES) {
             socket.send(report(name)).await.unwrap();
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the rounds must span seconds to catch a timestamp in the tag"
+        )]
         tokio::time::sleep(Duration::from_millis(600)).await;
         tags.push(tag(&h).await);
     }
