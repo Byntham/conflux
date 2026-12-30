@@ -74,7 +74,12 @@ pub async fn extend(
     Ok(if added { StatusCode::OK } else { StatusCode::CONFLICT })
 }
 
-pub async fn keep_copying(ledger: Arc<Ledger>, http: reqwest::Client, hub: String) {
+pub async fn keep_copying(ledger: Arc<Ledger>, hub: String) {
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(ANSWER_LIMIT)
+        .build()
+        .expect("build activity client");
     let mut hub_has = None;
     let mut last_error = None;
     loop {
@@ -99,7 +104,7 @@ async fn copy(
     hub_has: &mut Option<(HeaderValue, Sizes)>,
 ) -> Result<()> {
     let url = format!("{hub}/conflux/api/activity");
-    let mut asked = http.get(&url).timeout(ANSWER_LIMIT);
+    let mut asked = http.get(&url);
     if let Some((tag, _)) = hub_has {
         asked = asked.header(header::IF_NONE_MATCH, tag.clone());
     }
@@ -118,7 +123,7 @@ async fn copy(
     };
     let ours = on(ledger, |l| Ok(l.sizes()?)).await?;
     let pulled = pull(ledger, http, &url, theirs, &ours).await;
-    push(ledger, http, &url, theirs, &ours).await.and(pulled)
+    pulled.and(push(ledger, http, &url, theirs, &ours).await)
 }
 
 async fn pull(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &Sizes, ours: &Sizes) -> Result<()> {
@@ -126,7 +131,7 @@ async fn pull(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &
         let mut held = ours.get(file).copied().unwrap_or(0);
         while held < size {
             let asked = http.get(format!("{url}/{file}?from={held}"));
-            let rows = asked.timeout(ANSWER_LIMIT).send().await?.error_for_status()?;
+            let rows = asked.send().await?.error_for_status()?;
             let rows = rows.bytes().await?;
             let (name, from, added) = (file.clone(), held, rows.len() as u64);
             if added == 0 || !on(ledger, move |l| l.extend(&name, from, &rows)).await? {
@@ -151,7 +156,7 @@ async fn push(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &
                 from,
                 rows: STANDARD.encode(&rows),
             };
-            let sent = http.post(format!("{url}/{file}")).json(&part).timeout(ANSWER_LIMIT);
+            let sent = http.post(format!("{url}/{file}")).json(&part);
             let answer = sent.send().await?;
             if answer.status() == StatusCode::CONFLICT {
                 break;

@@ -203,11 +203,11 @@ impl Ledger {
         self.prune(Utc::now());
         let mut sizes = BTreeMap::new();
         for (day, writer) in self.days()? {
-            let Some(writer) = unless_missing(writer.map_or_else(|| self.name_writer(day), Ok))? else {
+            let Ok(writer) = writer.map_or_else(|| self.name_writer(day), Ok) else {
                 continue;
             };
             let name = file_name(day, Some(writer));
-            if let Some(found) = unless_missing(std::fs::metadata(self.dir.join(&name)))? {
+            if let Ok(found) = std::fs::metadata(self.dir.join(&name)) {
                 sizes.insert(name, found.len());
             }
         }

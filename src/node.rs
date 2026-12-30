@@ -584,11 +584,7 @@ impl Node {
             connected: true,
             last_error: None,
         };
-        let copying = activity::keep_copying(
-            self.ledger.clone(),
-            crate::oauth::control_client(),
-            self.base_at("http", &link::url_host(address)),
-        );
+        let copying = activity::keep_copying(self.ledger.clone(), self.base_at("http", &link::url_host(address)));
         tokio::pin!(copying);
         let mut status = self.updater.watch_status();
         let mut report_due = tokio::time::interval(REPORT_EVERY);

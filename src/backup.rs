@@ -395,7 +395,6 @@ impl App {
         hub.send(self.report_as_backup(false)).await?;
         let copying = activity::keep_copying(
             self.requests.ledger(),
-            self.control_http.clone(),
             format!("http://{}:{}", pair.peer, node::hub_port(self.cfg.port)),
         );
         tokio::pin!(copying);
