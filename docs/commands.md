@@ -274,7 +274,7 @@ If you had to set up the hub again from scratch, use this too. The backup ignore
 
 If the machine is the backup, it already has its own logins. Moving the hub to it swaps the two: the backup becomes the hub, and the old hub becomes the backup. While you have a backup, you can't move the hub to another machine. The rest of this section covers a move without a backup.
 
-Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. The usage on the Activity tab stays complete too, because all your machines [keep a copy](configuration.md#files). Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
+Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. The Activity tab keeps your past usage too, because your machines [copy it from each other](configuration.md#files). A new machine needs a moment for its first copy. Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
 
 ```sh
 conflux hub move <machine>

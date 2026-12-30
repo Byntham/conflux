@@ -12,7 +12,7 @@ use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::analytics::Ledger;
+use crate::analytics::{Ledger, still_shared};
 use crate::api::ApiError;
 use crate::app::App;
 use crate::dashboard;
@@ -117,7 +117,7 @@ async fn copy(
         return Ok(());
     };
     let ours = on(ledger, |l| Ok(l.sizes()?)).await?;
-    for (file, &size) in theirs.iter() {
+    for (file, &size) in theirs.iter().filter(|(file, _)| still_shared(file)) {
         let mut held = ours.get(file).copied().unwrap_or(0);
         while held < size {
             let asked = http.get(format!("{url}/{file}?from={held}"));
@@ -130,18 +130,21 @@ async fn copy(
             held += added;
         }
     }
-    for (file, &size) in &ours {
+    for (file, &size) in ours.iter().filter(|(file, _)| still_shared(file)) {
         let mut held = theirs.get(file).copied().unwrap_or(0);
         while held < size {
             let (name, from) = (file.clone(), held);
             let rows = on(ledger, move |l| Ok(l.part(&name, from)?)).await?;
+            if rows.is_empty() {
+                break;
+            }
             let part = Part {
                 from,
                 rows: STANDARD.encode(&rows),
             };
             let sent = http.post(format!("{url}/{file}")).json(&part).timeout(ANSWER_LIMIT);
             let answer = sent.send().await?;
-            if rows.is_empty() || answer.status() == StatusCode::CONFLICT {
+            if answer.status() == StatusCode::CONFLICT {
                 break;
             }
             answer.error_for_status()?;

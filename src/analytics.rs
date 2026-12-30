@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::accounts::Provider;
@@ -23,7 +24,7 @@ use crate::requests::{RequestRecord, TokenUsage};
 
 const KEEP_DAYS: i64 = 92;
 const MAX_BUCKETS: usize = 400;
-const PART_BYTES: u64 = 512 * 1024;
+const PART_BYTES: u64 = 128 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Row {
@@ -80,6 +81,10 @@ fn parse_name(name: &str) -> Option<(NaiveDate, Option<Uuid>)> {
 
 fn oldest_kept(now: DateTime<Utc>) -> NaiveDate {
     (now - Duration::days(KEEP_DAYS)).date_naive()
+}
+
+pub fn still_shared(name: &str) -> bool {
+    parse_name(name).is_some_and(|(day, _)| day > oldest_kept(Utc::now()))
 }
 
 fn unless_missing<T>(found: std::io::Result<T>) -> std::io::Result<Option<T>> {
@@ -183,21 +188,28 @@ impl Ledger {
         Ok(rows)
     }
 
+    fn name_writer(&self, day: NaiveDate) -> std::io::Result<Uuid> {
+        let unnamed = self.dir.join(file_name(day, None));
+        let mut first_row = Vec::new();
+        BufReader::new(std::fs::File::open(&unnamed)?).read_until(b'\n', &mut first_row)?;
+        let writer = Uuid::from_slice(&Sha256::digest(&first_row)[..16]).expect("16 bytes");
+        std::fs::rename(unnamed, self.dir.join(file_name(day, Some(writer))))?;
+        Ok(writer)
+    }
+
     pub fn sizes(&self) -> std::io::Result<BTreeMap<String, u64>> {
         let oldest = oldest_kept(Utc::now());
         let mut sizes = BTreeMap::new();
         for (day, writer) in self.days()? {
             if day < oldest {
+                let _ = std::fs::remove_file(self.dir.join(file_name(day, writer)));
                 continue;
             }
-            let name = file_name(day, Some(writer.unwrap_or_else(Uuid::new_v4)));
-            let path = self.dir.join(&name);
-            if writer.is_none()
-                && unless_missing(std::fs::rename(self.dir.join(file_name(day, None)), &path))?.is_none()
-            {
+            let Some(writer) = unless_missing(writer.map_or_else(|| self.name_writer(day), Ok))? else {
                 continue;
-            }
-            if let Some(found) = unless_missing(std::fs::metadata(&path))? {
+            };
+            let name = file_name(day, Some(writer));
+            if let Some(found) = unless_missing(std::fs::metadata(self.dir.join(&name)))? {
                 sizes.insert(name, found.len());
             }
         }
@@ -224,12 +236,9 @@ impl Ledger {
         let one_copier = fsutil::open_lock_file(&self.dir.join(".lock"))?;
         one_copier.lock()?;
         let path = self.dir.join(name);
-        let held = unless_missing(std::fs::metadata(&path))?.map(|m| m.len());
-        if held.unwrap_or(0) != from {
+        let held = unless_missing(std::fs::metadata(&path))?.map_or(0, |m| m.len());
+        if held != from {
             return Ok(false);
-        }
-        if held.is_none() {
-            self.prune(now);
         }
         fsutil::open_private_append(&path)?.write_all(part)?;
         self.written_at.store(now.timestamp_millis(), Ordering::Relaxed);

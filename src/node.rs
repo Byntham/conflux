@@ -586,7 +586,7 @@ impl Node {
         };
         let copying = activity::keep_copying(
             self.ledger.clone(),
-            self.http.clone(),
+            crate::oauth::control_client(),
             self.base_at("http", &link::url_host(address)),
         );
         tokio::pin!(copying);
