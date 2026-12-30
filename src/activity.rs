@@ -122,48 +122,62 @@ async fn copy(
         return Ok(());
     };
     let ours = on(ledger, |l| Ok(l.sizes()?)).await?;
-    let pulled = pull(ledger, http, &url, theirs, &ours).await;
-    pulled.and(push(ledger, http, &url, theirs, &ours).await)
+    let mut result = Ok(());
+    for (file, &size) in theirs.iter().filter(|(file, _)| still_shared(file)) {
+        let held = ours.get(file).copied().unwrap_or(0);
+        result = result.and(pull(ledger, http, &url, file, held, size).await);
+    }
+    for (file, &size) in ours.iter().filter(|(file, _)| still_shared(file)) {
+        let held = theirs.get(file).copied().unwrap_or(0);
+        result = result.and(push(ledger, http, &url, file, held, size).await);
+    }
+    result
 }
 
-async fn pull(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &Sizes, ours: &Sizes) -> Result<()> {
-    for (file, &size) in theirs.iter().filter(|(file, _)| still_shared(file)) {
-        let mut held = ours.get(file).copied().unwrap_or(0);
-        while held < size {
-            let asked = http.get(format!("{url}/{file}?from={held}"));
-            let rows = asked.send().await?.error_for_status()?;
-            let rows = rows.bytes().await?;
-            let (name, from, added) = (file.clone(), held, rows.len() as u64);
-            if added == 0 || !on(ledger, move |l| l.extend(&name, from, &rows)).await? {
-                break;
-            }
-            held += added;
+async fn pull(
+    ledger: &Arc<Ledger>,
+    http: &reqwest::Client,
+    url: &str,
+    file: &str,
+    mut held: u64,
+    size: u64,
+) -> Result<()> {
+    while held < size {
+        let asked = http.get(format!("{url}/{file}?from={held}"));
+        let rows = asked.send().await?.error_for_status()?.bytes().await?;
+        let (name, from, added) = (file.to_string(), held, rows.len() as u64);
+        if added == 0 || !on(ledger, move |l| l.extend(&name, from, &rows)).await? {
+            break;
         }
+        held += added;
     }
     Ok(())
 }
 
-async fn push(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &Sizes, ours: &Sizes) -> Result<()> {
-    for (file, &size) in ours.iter().filter(|(file, _)| still_shared(file)) {
-        let mut held = theirs.get(file).copied().unwrap_or(0);
-        while held < size {
-            let (name, from) = (file.clone(), held);
-            let rows = on(ledger, move |l| Ok(l.part(&name, from)?)).await?;
-            if rows.is_empty() {
-                break;
-            }
-            let part = Part {
-                from,
-                rows: STANDARD.encode(&rows),
-            };
-            let sent = http.post(format!("{url}/{file}")).json(&part);
-            let answer = sent.send().await?;
-            if answer.status() == StatusCode::CONFLICT {
-                break;
-            }
-            answer.error_for_status()?;
-            held += rows.len() as u64;
+async fn push(
+    ledger: &Arc<Ledger>,
+    http: &reqwest::Client,
+    url: &str,
+    file: &str,
+    mut held: u64,
+    size: u64,
+) -> Result<()> {
+    while held < size {
+        let (name, from) = (file.to_string(), held);
+        let rows = on(ledger, move |l| Ok(l.part(&name, from)?)).await?;
+        if rows.is_empty() {
+            break;
         }
+        let part = Part {
+            from,
+            rows: STANDARD.encode(&rows),
+        };
+        let answer = http.post(format!("{url}/{file}")).json(&part).send().await?;
+        if answer.status() == StatusCode::CONFLICT {
+            break;
+        }
+        answer.error_for_status()?;
+        held += rows.len() as u64;
     }
     Ok(())
 }
