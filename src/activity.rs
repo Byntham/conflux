@@ -117,6 +117,11 @@ async fn copy(
         return Ok(());
     };
     let ours = on(ledger, |l| Ok(l.sizes()?)).await?;
+    let pulled = pull(ledger, http, &url, theirs, &ours).await;
+    push(ledger, http, &url, theirs, &ours).await.and(pulled)
+}
+
+async fn pull(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &Sizes, ours: &Sizes) -> Result<()> {
     for (file, &size) in theirs.iter().filter(|(file, _)| still_shared(file)) {
         let mut held = ours.get(file).copied().unwrap_or(0);
         while held < size {
@@ -130,6 +135,10 @@ async fn copy(
             held += added;
         }
     }
+    Ok(())
+}
+
+async fn push(ledger: &Arc<Ledger>, http: &reqwest::Client, url: &str, theirs: &Sizes, ours: &Sizes) -> Result<()> {
     for (file, &size) in ours.iter().filter(|(file, _)| still_shared(file)) {
         let mut held = theirs.get(file).copied().unwrap_or(0);
         while held < size {

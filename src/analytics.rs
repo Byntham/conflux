@@ -108,13 +108,15 @@ fn ends_mid_line(path: &Path) -> std::io::Result<bool> {
 
 impl Ledger {
     pub fn open(dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self {
+        let ledger = Self {
             dir,
             own: Uuid::new_v4(),
             writing: Mutex::new(()),
             last_error: Mutex::new(None),
             written_at: AtomicI64::new(0),
-        })
+        };
+        ledger.prune(Utc::now());
+        Arc::new(ledger)
     }
 
     pub fn written_at(&self) -> Option<i64> {
@@ -198,13 +200,9 @@ impl Ledger {
     }
 
     pub fn sizes(&self) -> std::io::Result<BTreeMap<String, u64>> {
-        let oldest = oldest_kept(Utc::now());
+        self.prune(Utc::now());
         let mut sizes = BTreeMap::new();
         for (day, writer) in self.days()? {
-            if day < oldest {
-                let _ = std::fs::remove_file(self.dir.join(file_name(day, writer)));
-                continue;
-            }
             let Some(writer) = unless_missing(writer.map_or_else(|| self.name_writer(day), Ok))? else {
                 continue;
             };
