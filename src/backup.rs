@@ -21,7 +21,7 @@ use crate::config::{Config, Pair, Paths};
 use crate::guests::GuestList;
 use crate::hubstate::HubState;
 use crate::node::{HUB_SILENCE_LIMIT, PING_EVERY};
-use crate::{fsutil, hubmove, link, node, setup, update};
+use crate::{activity, fsutil, hubmove, link, node, setup, update};
 
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -393,6 +393,12 @@ impl App {
         let mut hub = self.connect_to(pair).await?;
         let mut wants_to_lead = self.backup.wants_to_lead.subscribe();
         hub.send(self.report_as_backup(false)).await?;
+        let copying = activity::keep_copying(
+            self.requests.ledger(),
+            self.control_http.clone(),
+            format!("http://{}:{}", pair.peer, node::hub_port(self.cfg.port)),
+        );
+        tokio::pin!(copying);
         let mut report_due = tokio::time::interval(REPORT_EVERY);
         report_due.reset();
         let mut ping_due = tokio::time::interval(PING_EVERY);
@@ -401,6 +407,7 @@ impl App {
         loop {
             tokio::select! {
                 () = &mut quiet => bail!("the hub went quiet"),
+                () = &mut copying => {}
                 _ = report_due.tick() => hub.send(self.report_as_backup(false)).await?,
                 Ok(()) = wants_to_lead.changed() => hub.send(self.report_as_backup(true)).await?,
                 _ = ping_due.tick() => hub.send(Message::Ping(Vec::new().into())).await?,

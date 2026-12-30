@@ -21,6 +21,7 @@ use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
 use crate::access::{self, Verdict, refuse};
+use crate::analytics::Ledger;
 use crate::api::UpdateRequest;
 use crate::config::{Config, Endpoints, Pair, Paths, Role};
 use crate::lifecycle::{InFlight, Lifecycle};
@@ -28,7 +29,7 @@ use crate::setup::{self, ClientPaths};
 use crate::tailnet::{Caller, TailnetSelf, Tailscale};
 use crate::update::{self, Updater};
 use crate::ws::TurnTracker;
-use crate::{guests, hubmove, link, proxy, tailnet, ws};
+use crate::{activity, guests, hubmove, link, proxy, tailnet, ws};
 
 pub const NODE_HEADER: &str = "x-conflux-node";
 const REPORT_EVERY: Duration = Duration::from_secs(20);
@@ -63,6 +64,7 @@ pub struct Node {
     last_heard: Mutex<Instant>,
     pub failover_after: Duration,
     paths: Paths,
+    ledger: Arc<Ledger>,
     http: reqwest::Client,
     hostname: RwLock<String>,
     use_tailnet_name: bool,
@@ -161,6 +163,7 @@ impl Node {
             hub_suspected: Notify::new(),
             last_heard: Mutex::new(Instant::now()),
             failover_after: FAILOVER_AFTER,
+            ledger: Ledger::open(paths.analytics_dir()),
             paths,
             http: crate::app::proxy_client(),
             use_tailnet_name: hostname.is_none(),
@@ -581,6 +584,12 @@ impl Node {
             connected: true,
             last_error: None,
         };
+        let copying = activity::keep_copying(
+            self.ledger.clone(),
+            self.http.clone(),
+            self.base_at("http", &link::url_host(address)),
+        );
+        tokio::pin!(copying);
         let mut status = self.updater.watch_status();
         let mut report_due = tokio::time::interval(REPORT_EVERY);
         report_due.reset();
@@ -590,6 +599,7 @@ impl Node {
         loop {
             tokio::select! {
                 () = &mut quiet => bail!("the hub went quiet"),
+                () = &mut copying, if !guest => {}
                 _ = report_due.tick() => hub.send(self.report(via_backup)).await?,
                 _ = ping_due.tick() => hub.send(Message::Ping(Vec::new().into())).await?,
                 changed = status.changed() => {

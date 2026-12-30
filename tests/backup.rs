@@ -7,6 +7,7 @@ use std::time::Duration;
 use chrono::Utc;
 use common::{Harness, LIMIT, Reply, Socket, Tailnet, ask, claude, eventually, fetch, hub_on, poll_until, whois};
 use conflux::accounts::Provider;
+use conflux::analytics::Ledger;
 use conflux::app::App;
 use conflux::backup;
 use conflux::config::{Config, Pair, Paths, Role};
@@ -143,6 +144,12 @@ async fn requests_reach(side: &Harness, base: &str) {
         side.hits_for("at-a") > before
     };
     assert!(poll_until(reached, |reached| *reached).await);
+}
+
+async fn count_a_request(side: &Harness, base: &str) {
+    let answer = json!({"usage": {"input_tokens": 3, "output_tokens": 4}}).to_string();
+    side.reply("at-a", Reply::Json(200, vec![], answer));
+    fetch(claude(&side.http, base, json!({"model": "claude-x"}))).await;
 }
 
 async fn share_an_account(hub: &Harness, backup: &Harness) {
@@ -350,9 +357,13 @@ async fn machines_follow_the_backup_through_an_outage_and_a_take_over() {
     let (node, base, dir) = machine_of(line.port, Some("[::1]")).await;
     eventually(|| hub.app.machines.find("laptop").filter(|(m, _)| m.online)).await;
     requests_reach(&hub, &base).await;
+    let recorded = |side: &Harness, rows: usize| (side.ledger().len() == rows).then_some(());
+    count_a_request(&hub, &base).await;
+    eventually(|| recorded(&backup, 1)).await;
 
     line.down(Wire::Cut).await;
     requests_reach(&backup, &base).await;
+    count_a_request(&backup, &base).await;
     assert!(node.on_backup());
     assert_eq!(node.hub(), "127.0.0.1");
     eventually(|| backup.app.machines.find("laptop").filter(|(m, _)| m.online)).await;
@@ -360,6 +371,15 @@ async fn machines_follow_the_backup_through_an_outage_and_a_take_over() {
     line.restore().await;
     requests_reach(&hub, &base).await;
     assert!(!node.on_backup());
+    eventually(|| recorded(&hub, 2)).await;
+    let copies = Ledger::open(Paths::under(dir.path()).analytics_dir());
+    let copied = || {
+        copies
+            .read(Utc::now() - chrono::Duration::hours(1), Utc::now())
+            .unwrap()
+    };
+    eventually(|| (copied().len() == 2).then_some(())).await;
+    assert_eq!(backup.ledger().len(), 2, "each request is counted once");
 
     line.down(Wire::Cut).await;
     requests_reach(&backup, &base).await;

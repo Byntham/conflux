@@ -2,7 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::accounts::Provider;
 use crate::app::App;
@@ -22,6 +23,7 @@ use crate::requests::{RequestRecord, TokenUsage};
 
 const KEEP_DAYS: i64 = 92;
 const MAX_BUCKETS: usize = 400;
+const PART_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Row {
@@ -53,16 +55,42 @@ impl From<&RequestRecord> for Row {
 
 pub struct Ledger {
     dir: PathBuf,
+    own: Uuid,
     writing: Mutex<()>,
     last_error: Mutex<Option<String>>,
     written_at: AtomicI64,
 }
 
-fn day_file(dir: &std::path::Path, day: NaiveDate) -> PathBuf {
-    dir.join(format!("{}.jsonl", day.format("%Y-%m-%d")))
+fn file_name(day: NaiveDate, writer: Option<Uuid>) -> String {
+    match writer {
+        Some(writer) => format!("{day}.{writer}.jsonl"),
+        None => format!("{day}.jsonl"),
+    }
 }
 
-fn ends_mid_line(path: &std::path::Path) -> std::io::Result<bool> {
+fn parse_name(name: &str) -> Option<(NaiveDate, Option<Uuid>)> {
+    let stem = name.strip_suffix(".jsonl")?;
+    let (day, writer) = match stem.split_once('.') {
+        Some((day, writer)) => (day, Some(Uuid::parse_str(writer).ok()?)),
+        None => (stem, None),
+    };
+    let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    (file_name(day, writer) == name).then_some((day, writer))
+}
+
+fn oldest_kept(now: DateTime<Utc>) -> NaiveDate {
+    (now - Duration::days(KEEP_DAYS)).date_naive()
+}
+
+fn unless_missing<T>(found: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn ends_mid_line(path: &Path) -> std::io::Result<bool> {
     let mut file = std::fs::File::open(path)?;
     if file.metadata()?.len() == 0 {
         return Ok(false);
@@ -77,6 +105,7 @@ impl Ledger {
     pub fn open(dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             dir,
+            own: Uuid::new_v4(),
             writing: Mutex::new(()),
             last_error: Mutex::new(None),
             written_at: AtomicI64::new(0),
@@ -101,7 +130,7 @@ impl Ledger {
     fn try_append(&self, row: &Row) -> anyhow::Result<()> {
         let mut line = serde_json::to_vec(row)?;
         line.push(b'\n');
-        let path = day_file(&self.dir, row.at.date_naive());
+        let path = self.dir.join(file_name(row.at.date_naive(), Some(self.own)));
         let _writing = self.writing.lock().unwrap();
         if !path.exists() {
             fsutil::ensure_private_dir(&self.dir)?;
@@ -114,52 +143,97 @@ impl Ledger {
         Ok(())
     }
 
+    fn days(&self) -> std::io::Result<Vec<(NaiveDate, Option<Uuid>)>> {
+        let mut days = Vec::new();
+        for entry in unless_missing(std::fs::read_dir(&self.dir))?.into_iter().flatten() {
+            days.extend(entry?.file_name().to_str().and_then(parse_name));
+        }
+        Ok(days)
+    }
+
     fn prune(&self, now: DateTime<Utc>) {
-        let oldest = (now - Duration::days(KEEP_DAYS)).date_naive();
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let day = name
-                .to_str()
-                .and_then(|n| n.strip_suffix(".jsonl"))
-                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-            if day.is_some_and(|d| d < oldest) {
-                let _ = std::fs::remove_file(entry.path());
+        let oldest = oldest_kept(now);
+        for (day, writer) in self.days().unwrap_or_default() {
+            if day < oldest {
+                let _ = std::fs::remove_file(self.dir.join(file_name(day, writer)));
             }
         }
     }
 
     pub fn read(&self, since: DateTime<Utc>, until: DateTime<Utc>) -> std::io::Result<Vec<Row>> {
-        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-        match std::fs::metadata(&self.dir) {
-            Err(e) if missing(&e) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-            Ok(m) if !m.is_dir() => {
-                return Err(std::io::Error::other(format!("{} is not a folder", self.dir.display())));
-            }
-            Ok(_) => {}
-        }
+        let asked = since.date_naive()..=until.date_naive();
         let mut rows = Vec::new();
-        let last = until.date_naive();
-        for day in since.date_naive().iter_days().take_while(|day| *day <= last) {
-            match std::fs::File::open(day_file(&self.dir, day)) {
-                Ok(file) => {
-                    for line in BufReader::new(file).split(b'\n') {
-                        if let Ok(r) = serde_json::from_slice::<Row>(&line?)
-                            && r.at >= since
-                            && r.at <= until
-                        {
-                            rows.push(r);
-                        }
-                    }
+        for (day, writer) in self.days()? {
+            if !asked.contains(&day) {
+                continue;
+            }
+            let Some(file) = unless_missing(std::fs::File::open(self.dir.join(file_name(day, writer))))? else {
+                continue;
+            };
+            for line in BufReader::new(file).split(b'\n') {
+                if let Ok(r) = serde_json::from_slice::<Row>(&line?)
+                    && r.at >= since
+                    && r.at <= until
+                {
+                    rows.push(r);
                 }
-                Err(e) if missing(&e) => {}
-                Err(e) => return Err(e),
             }
         }
+        rows.sort_by_key(|r| r.at);
         Ok(rows)
+    }
+
+    pub fn sizes(&self) -> std::io::Result<BTreeMap<String, u64>> {
+        let oldest = oldest_kept(Utc::now());
+        let mut sizes = BTreeMap::new();
+        for (day, writer) in self.days()? {
+            if day < oldest {
+                continue;
+            }
+            let name = file_name(day, Some(writer.unwrap_or_else(Uuid::new_v4)));
+            let path = self.dir.join(&name);
+            if writer.is_none()
+                && unless_missing(std::fs::rename(self.dir.join(file_name(day, None)), &path))?.is_none()
+            {
+                continue;
+            }
+            if let Some(found) = unless_missing(std::fs::metadata(&path))? {
+                sizes.insert(name, found.len());
+            }
+        }
+        Ok(sizes)
+    }
+
+    pub fn part(&self, name: &str, from: u64) -> std::io::Result<Vec<u8>> {
+        if !matches!(parse_name(name), Some((_, Some(_)))) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let mut file = std::fs::File::open(self.dir.join(name))?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut part = Vec::new();
+        file.take(PART_BYTES).read_to_end(&mut part)?;
+        Ok(part)
+    }
+
+    pub fn extend(&self, name: &str, from: u64, part: &[u8]) -> anyhow::Result<bool> {
+        let now = Utc::now();
+        match parse_name(name) {
+            Some((day, Some(writer))) if day >= oldest_kept(now) && writer != self.own => {}
+            _ => return Ok(false),
+        }
+        let one_copier = fsutil::open_lock_file(&self.dir.join(".lock"))?;
+        one_copier.lock()?;
+        let path = self.dir.join(name);
+        let held = unless_missing(std::fs::metadata(&path))?.map(|m| m.len());
+        if held.unwrap_or(0) != from {
+            return Ok(false);
+        }
+        if held.is_none() {
+            self.prune(now);
+        }
+        fsutil::open_private_append(&path)?.write_all(part)?;
+        self.written_at.store(now.timestamp_millis(), Ordering::Relaxed);
+        Ok(true)
     }
 }
 
@@ -422,7 +496,10 @@ mod tests {
             usage: TokenUsage::default(),
         };
         ledger.append(&row("first"));
-        let path = day_file(&ledger.dir, at.date_naive());
+        let path = dir
+            .path()
+            .join("analytics")
+            .join(file_name(at.date_naive(), Some(ledger.own)));
         let mut file = fsutil::open_private_append(&path).unwrap();
         file.write_all(br#"{"at":"2026-01-0"#).unwrap();
         ledger.append(&row("second"));

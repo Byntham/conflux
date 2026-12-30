@@ -1901,7 +1901,6 @@ async fn dashboard_shows_accounts_requests_and_tokens() {
         h.http.get(url).send().await.unwrap().status()
     };
     let today = analytics.join(format!("{}.jsonl", chrono::Utc::now().format("%Y-%m-%d")));
-    std::fs::remove_file(&today).unwrap();
     std::fs::create_dir(&today).unwrap();
     assert_eq!(status().await, 500, "a day file that cannot be read is an error");
     std::fs::remove_dir_all(&analytics).unwrap();

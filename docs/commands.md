@@ -251,7 +251,7 @@ To set one up, open Machines on the dashboard, click the ⋯ button on the machi
 - When the hub stops answering, your machines switch to the backup within about 20 seconds. Requests that were waiting on the hub fail with an error that the coding tools retry. When the hub returns, new requests go back to it.
 - `http://127.0.0.1:8317` on any of your other machines opens the hub's dashboard, or the backup's while the hub is down. If neither answers, it opens a page that lists other hubs you can use and lets you make that machine the hub. On a phone, bookmark the backup's address too.
 - The hub copies account settings and guest approvals to the backup. You can't change them on the backup, and the backup doesn't use an account that the hub doesn't have.
-- Usage history stays on the machine that served the requests. T3 Code keeps using the hub's key, so it shows no limits while the hub is down.
+- The quota chart's history stays on the machine that recorded it. T3 Code keeps using the hub's key, so it shows no limits while the hub is down.
 - Coding tools on the backup itself use the backup's own logins, even while the hub is up. Like everything on the backup, they can only use accounts that the hub has too. On that machine, `http://127.0.0.1:8317` opens the backup's own dashboard, which links to the hub's.
 - The backup leaves automatic resets and keep-rolling to the hub.
 
@@ -274,7 +274,7 @@ If you had to set up the hub again from scratch, use this too. The backup ignore
 
 If the machine is the backup, it already has its own logins. Moving the hub to it swaps the two: the backup becomes the hub, and the old hub becomes the backup. While you have a backup, you can't move the hub to another machine. The rest of this section covers a move without a backup.
 
-Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
+Your logins, guest approvals, and [dashboard files](customize.md) move with the hub, and your nodes follow on their own. The usage on the Activity tab stays complete too, because all your machines [keep a copy](configuration.md#files). Any node of yours that is online and on the hub's version can become the hub. Start the move on the dashboard: open Machines, click the ⋯ button on the machine's row, and pick Make hub. Or run this on the hub:
 
 ```sh
 conflux hub move <machine>

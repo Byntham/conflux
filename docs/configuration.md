@@ -15,7 +15,7 @@ conflux uses the same paths on Linux, macOS, and Windows. On Windows, `~` is you
 | `~/.config/conflux/management-key` | The key that `conflux t3-key` prints. Hub only. |
 | `~/.config/conflux/dashboard.css`, `~/.config/conflux/dashboard.html` | Optional changes to the dashboard's look or the whole page. Hub only. See [Customize the dashboard](customize.md). |
 | `~/.local/share/conflux/accounts/` | One set of files per account, with its OAuth tokens in plain text. Hub only. |
-| `~/.local/share/conflux/analytics/` | One file per day of the requests the hub served, with each request's machine, account email, model, and token counts, for the Activity tab. Kept for at least 90 days. Hub only. |
+| `~/.local/share/conflux/analytics/` | The requests your hubs served, with each request's machine, account email, model, and token counts, for the Activity tab. Each hub writes its own file per day. While your machines are connected to the hub, they copy each other's files, so the tab shows your total usage whichever machine is the hub. Guests get no copies. Kept for at least 90 days. |
 | `~/.local/share/conflux/usage-history.json` | Each account's past usage, for the dashboard's quota chart. Hub only. |
 | `~/.local/share/conflux/incoming/` | The accounts a new hub received, until the move finishes. |
 | `~/.local/share/conflux/prices.json` | Public API prices from LiteLLM, refreshed daily, for the Activity tab's cost estimate. Hub only. |

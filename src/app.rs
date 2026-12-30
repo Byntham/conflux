@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use tower_http::compression::CompressionLayer;
 
 use crate::accounts::Store;
+use crate::activity;
 use crate::analytics::{self, Ledger};
 use crate::api::{self, Logins};
 use crate::backup::{self, Backup};
@@ -385,6 +386,11 @@ impl App {
             ));
         let owner_only = axum::Router::new()
             .route("/conflux/api/usage", get(analytics::usage))
+            .route("/conflux/api/activity", get(activity::sizes))
+            .route(
+                "/conflux/api/activity/{file}",
+                get(activity::part).post(activity::extend),
+            )
             .route("/conflux/api/dashboard/requests", get(dashboard::requests))
             .route("/conflux/api/update", post(api::update))
             .route("/conflux/api/update/check", post(api::check_update))
