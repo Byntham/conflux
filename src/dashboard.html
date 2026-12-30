@@ -2713,7 +2713,7 @@ function confirmMakeBackup(name) {
   const m = latest.machines.find((x) => x.hostname === name && !x.guest);
   if (!m) return;
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. While it's asleep or away, it can't stand in.</p>` : "";
-  confirmDialog(`<h2>Make ${esc(name)} the backup?</h2><p>When this hub is down, your machines use ${esc(name)} until the hub returns. Settings and guest approvals copy over on their own. Usage history stays here.</p><p>Logins don't copy. After this, log in to each account once on ${esc(name)}'s dashboard. Coding tools on ${esc(name)} itself use those logins from then on, even while this hub is up.</p>${battery}`, m.has_battery ? "Make backup anyway" : "Make backup", async () => {
+  confirmDialog(`<h2>Make ${esc(name)} the backup?</h2><p>When this hub is down, your machines use ${esc(name)} until the hub returns. Settings and guest approvals copy over on their own.</p><p>Logins don't copy. After this, log in to each account once on ${esc(name)}'s dashboard. Coding tools on ${esc(name)} itself use those logins from then on, even while this hub is up.</p>${battery}`, m.has_battery ? "Make backup anyway" : "Make backup", async () => {
     await api("POST", "/conflux/api/hub/backup", { machine: name, force: m.has_battery });
     return `${name} is now the backup`;
   });
@@ -2750,13 +2750,13 @@ function confirmMakeHub(name) {
   if (!m) return;
   if (m.role === "backup") {
     const { url } = latest.backup;
-    return confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your machines switch to ${esc(name)} and use its logins. This machine becomes the backup and keeps its own logins. Usage history stays here.</p>${missingLogins(esc(name))}`, "Make hub", async () => {
+    return confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your machines switch to ${esc(name)} and use its logins. This machine becomes the backup and keeps its own logins.</p>${missingLogins(esc(name))}`, "Make hub", async () => {
       await api("POST", "/conflux/api/hub/move", { machine: name });
       location.href = url;
     });
   }
   const battery = m.has_battery ? `<p>${esc(name)} has a battery. If it leaves home or changes its IP address, your other machines lose the hub.</p>` : "";
-  confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect. Each machine keeps its own usage history in its data folder, so the usage report on ${esc(name)} shows only what it has served as hub.</p>${battery}`, m.has_battery ? "Make hub anyway" : "Make hub", async () => {
+  confirmDialog(`<h2>Make ${esc(name)} the hub?</h2><p>Your accounts move to ${esc(name)}, and this machine becomes its node. Requests pause for a few seconds. Codex sessions reconnect.</p>${battery}`, m.has_battery ? "Make hub anyway" : "Make hub", async () => {
     movingTo = (await api("POST", "/conflux/api/hub/move", { machine: name, force: m.has_battery })).hub;
     return `Moving the hub to ${name}`;
   });

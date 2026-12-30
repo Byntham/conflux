@@ -122,7 +122,7 @@ async fn admitted(app: &App, from: SocketAddr) -> Result<Caller, ApiError> {
     }
 }
 
-fn unless_already_seen(asked: &HeaderMap, body: &Value) -> Response {
+pub fn unless_already_seen(asked: &HeaderMap, body: &Value) -> Response {
     let text = body.to_string();
     let tag = content_tag(&text);
     unless_tag_seen(
