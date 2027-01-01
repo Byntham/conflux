@@ -1132,9 +1132,7 @@ function backupAlerts(d) {
     return rows.concat(missing);
   }
   if (!b.online) return [row(`${name}, the backup, is offline`, "If this hub goes down now, nothing takes over.", `<button class="btn" data-stop-backup="${esc(b.name)}">Stop using it</button>`)];
-  if (!b.missing.length) return [];
-  const accounts = b.missing.map((a) => `${breakableEmail(mask(a.email || a.id))} (${esc(providerName(a.provider))})`).join(", ");
-  return [row(`The backup needs ${b.missing.length === 1 ? "a login" : `${b.missing.length} logins`}`, `${name} can't stand in for these until you log in there: ${accounts}`, open)];
+  return [];
 }
 
 function renderAlerts(d) {
@@ -1367,6 +1365,14 @@ const isBackup = (m) => m.role === "backup" || (m.role === "hub" && standsIn(lat
 
 const roleBadge = (m) => isBackup(m) ? '<span class="badge" data-tip="Stands in when the hub is down">Backup</span>' : m.role === "hub" ? '<span class="badge">Hub</span>' : m.guest ? '<span class="badge" data-tip="Signs in to Tailscale as another user. It can use the hub, but the hub does not change its settings or update it.">Guest</span>' : "";
 
+function missingLoginsPill(m) {
+  const b = latest.backup;
+  if (!b || standsIn(latest) || m.role !== "backup" || !m.online || !b.missing.length) return "";
+  const count = b.missing.length;
+  const accounts = b.missing.map((a) => `${mask(a.email || a.id)} (${providerName(a.provider)})`).join(", ");
+  return `<a class="pill" href="${esc(b.url)}" data-tip="${esc(`Can't stand in for ${accounts}. Log in on ${b.name}.`)}">${count} ${count === 1 ? "login" : "logins"} missing</a>`;
+}
+
 function routingCell(m, guest) {
   if (!m.online || wantsToJoin(m) || m.routing == null) return '<span class="muted">—</span>';
   if (m.routing) return "On";
@@ -1410,7 +1416,7 @@ function renderMachines(d) {
   setHtml("machine-list", machines.map((m) => `
     <li class="machine-row${m.online ? "" : " offline"}"${m === target ? ` id="machine-issue" tabindex="-1" data-focus="issue-${esc(m.id || m.hostname)}"` : ""}>
       <div>
-        <span class="machine-name"><span class="host">${esc(m.hostname)}</span>${roleBadge(m)}</span>
+        <span class="machine-name"><span class="host">${esc(m.hostname)}</span>${roleBadge(m)}${missingLoginsPill(m)}</span>
         ${m.guest ? `<div class="cell-sub">${m.user ? breakableEmail(mask(m.user)) : "Tagged machine"}</div>` : ""}
         <div class="cell-sub">v${esc(m.version)}${m.online ? "" : `, last seen ${esc(ago(m.last_seen))}`}</div>
       </div>

@@ -8,14 +8,9 @@ struct Dashboard: Decodable {
 }
 
 struct Backup: Decodable {
-    struct Missing: Decodable {
-        let id: String
-    }
-
     let name: String
     let role: String
     let online: Bool
-    let missing: [Missing]
 
     var standsIn: Bool { role == "backup" }
 
@@ -26,11 +21,7 @@ struct Backup: Decodable {
         if !online {
             return ("The backup, \(name), is offline", "If the hub goes down now, nothing takes over.")
         }
-        if missing.isEmpty { return nil }
-        let logins = missing.count == 1 ? "a login" : "\(missing.count) logins"
-        let accounts = missing.count == 1 ? "that account" : "those accounts"
-        let machine = standsIn ? "It" : name
-        return ("\(standsIn ? "This" : "The") backup needs \(logins)", "\(machine) can't stand in for \(accounts) yet.")
+        return nil
     }
 }
 

@@ -246,7 +246,7 @@ The hub keeps its approvals in `guests.json` in its config folder. They move wit
 
 A backup is another of your machines that stands in when the hub is down. It holds its own logins, so nothing has to copy tokens between machines.
 
-To set one up, open Machines on the dashboard, click the ⋯ button on the machine's row and pick Make backup. Then open the backup's dashboard and log in to each account once. The hub's dashboard lists the accounts the backup is still missing.
+To set one up, open Machines on the dashboard, click the ⋯ button on the machine's row and pick Make backup. Then open the backup's dashboard and log in to each account once. On the hub's dashboard, the backup's row in Machines shows how many logins it's still missing.
 
 - When the hub stops answering, your machines switch to the backup within about 20 seconds. Requests that were waiting on the hub fail with an error that the coding tools retry. When the hub returns, new requests go back to it.
 - `http://127.0.0.1:8317` on any of your other machines opens the hub's dashboard, or the backup's while the hub is down. If neither answers, it opens a page that lists other hubs you can use and lets you make that machine the hub. On a phone, bookmark the backup's address too.
