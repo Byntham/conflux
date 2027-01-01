@@ -4,7 +4,7 @@ mod common;
 
 use std::process::Stdio;
 
-use common::{Harness, LIMIT, Reply, Socket, poll_until};
+use common::{Harness, LIMIT, Reply, Socket, eventually, poll_until};
 use conflux::accounts::Provider;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ struct Browser {
     session: Option<String>,
     calls: u64,
     errors: Vec<String>,
-    _process: Child,
+    process: Child,
     _profile: tempfile::TempDir,
 }
 
@@ -27,6 +27,8 @@ impl Browser {
         let profile = tempfile::tempdir().unwrap();
         let mut process = Command::new(&chrome)
             .args(["--headless=new", "--remote-debugging-port=0", "--no-first-run"])
+            .args(["--disable-background-networking", "--disable-component-update"])
+            .env("TMPDIR", profile.path())
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -51,7 +53,7 @@ impl Browser {
             session: None,
             calls: 0,
             errors: Vec::new(),
-            _process: process,
+            process,
             _profile: profile,
         };
         let tab = browser
@@ -96,8 +98,16 @@ impl Browser {
         }
     }
 
-    async fn shows(&mut self, page: &str, url: &str, selector: &str, expected: &[&str]) {
-        self.call("Page.navigate", json!({ "url": url })).await;
+    async fn run(&mut self, script: &str) {
+        let ran = self.call("Runtime.evaluate", json!({ "expression": script })).await;
+        assert!(
+            ran["exceptionDetails"].is_null(),
+            "{script}: {}",
+            ran["exceptionDetails"]
+        );
+    }
+
+    async fn shows(&mut self, step: &str, selector: &str, expected: &[&str]) {
         let read = json!({ "expression": format!("document.querySelector({selector:?})?.innerText ?? ''") });
         let (shown, _) = poll_until(
             async || {
@@ -108,13 +118,19 @@ impl Browser {
             |(text, failed)| *failed || expected.iter().all(|e| text.contains(e)),
         )
         .await;
-        assert!(self.errors.is_empty(), "{page} {url}: {:#?}", self.errors);
+        assert!(self.errors.is_empty(), "{step}: {:#?}", self.errors);
         for text in expected {
-            assert!(
-                shown.contains(text),
-                "{page} {url} never showed {text:?}, only:\n{shown}"
-            );
+            assert!(shown.contains(text), "{step} never showed {text:?}, only:\n{shown}");
         }
+    }
+
+    async fn close(mut self) {
+        self.run("0").await;
+        assert!(self.errors.is_empty(), "before closing: {:#?}", self.errors);
+        self.session = None;
+        self.call("Browser.close", json!({})).await;
+        let closed = tokio::time::timeout(LIMIT, self.process.wait()).await;
+        closed.expect("Chrome closes in time").unwrap();
     }
 }
 
@@ -128,6 +144,8 @@ async fn hub_with_a_spent_account() -> Harness {
         let account = hub.app.store.get(&id).unwrap();
         hub.app.usage.poll(&account).await.unwrap();
     }
+    let answer = json!({ "usage": { "input_tokens": 1000, "output_tokens": 500 } });
+    hub.reply("at-ready", Reply::Json(200, vec![], answer.to_string()));
     let turn = hub
         .claude(json!({ "model": "claude-sonnet-5-5" }))
         .send()
@@ -135,6 +153,7 @@ async fn hub_with_a_spent_account() -> Harness {
         .unwrap();
     assert_eq!(turn.status(), 200);
     turn.bytes().await.unwrap();
+    eventually(|| (!hub.ledger().is_empty()).then_some(())).await;
     hub
 }
 
@@ -145,12 +164,22 @@ async fn every_dashboard_view_renders() {
     for (view, expected) in [
         ("#overview", ["1 of 2", "Out of quota"]),
         ("#activity", ["Recent requests", "claude-sonnet-5-5"]),
-        ("#usage", ["Close report", "claude-sonnet-5-5"]),
+        ("#usage", ["Close report", "Processed tokens"]),
         ("#machines", ["Machines", "hub-under-test"]),
     ] {
         let url = format!("{}/{view}", hub.base);
-        browser.shows("dashboard.html", &url, "main", &expected).await;
+        browser.call("Page.navigate", json!({ "url": url })).await;
+        browser.shows(view, "main", &expected).await;
     }
+    browser
+        .run("document.querySelector('[data-view=overview]').click()")
+        .await;
+    browser.shows("overview link", "#accounts", &["Out of quota"]).await;
+    browser
+        .run("document.querySelector('#accounts [data-menu]').click()")
+        .await;
+    browser.shows("account menu", "#menu", &["Check usage now"]).await;
+    browser.close().await;
 }
 
 #[tokio::test]
@@ -161,6 +190,7 @@ async fn the_tray_page_renders_the_hubs_accounts() {
         "window.ipc = {{ postMessage(text) {{
             const {{ id, op, path }} = JSON.parse(text);
             const answers = {{
+                routing: {{ ok: false, output: 'no permission' }},
                 local: {{ role: 'hub', routing: true, serviceInstalled: true }},
                 get: path === '/conflux/api/dashboard' ? {{ status: 200, body: {dashboard:?} }} : {{ status: 404, body: '' }},
             }};
@@ -174,6 +204,15 @@ async fn the_tray_page_renders_the_hubs_accounts() {
         .call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": windows }))
         .await;
     let url = format!("file://{}", page.display());
+    browser.call("Page.navigate", json!({ "url": url })).await;
     let expected = ["Claude", "Next refill", "This PC is the hub", "1 of 2 ready"];
-    browser.shows("tray.html", &url, "#panel", &expected).await;
+    browser.shows("tray page", "#panel", &expected).await;
+    browser.run("conflux.tick(); conflux.shown()").await;
+    browser
+        .run("document.querySelector('[data-action=toggleRouting]').click()")
+        .await;
+    browser
+        .shows("refused routing change", "#panel", &["no permission"])
+        .await;
+    browser.close().await;
 }
