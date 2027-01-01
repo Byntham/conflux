@@ -639,7 +639,7 @@ pub fn env_warnings() -> Vec<String> {
     .filter(|k| {
         let default = crate::config::home_dir().ok().map(|h| h.join(".config"));
         std::env::var(k)
-            .is_ok_and(|v| !v.is_empty() && !(**k == "XDG_CONFIG_HOME" && default == Some(PathBuf::from(&v))))
+            .is_ok_and(|v| !(v.is_empty() || **k == "XDG_CONFIG_HOME" && default == Some(PathBuf::from(&v))))
     })
     .map(|k| format!("{k} is set in your shell. It can override or bypass the config conflux wrote."))
     .collect()
