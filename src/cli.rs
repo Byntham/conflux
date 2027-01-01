@@ -579,9 +579,16 @@ pub async fn run(cli: Cli) -> Result<()> {
                 Role::Waiting => bail!("this machine is waiting to be linked to a hub. Run this on the hub."),
             }
             let key = crate::management::load_or_create_key(&paths.management_key_file())?;
-            println!("In T3 Code, open Settings > Providers > Usage providers > Add hub.");
-            println!("URL: http://{}:{}", hub_address(), cfg.port);
+            println!("In T3 Code, open Settings > Providers > Usage sources > Add source > CLIProxyAPI hub.");
+            println!("URL: http://127.0.0.1:{}", cfg.port);
             println!("Management key: {key}");
+            let hub = hub_address();
+            if hub != "127.0.0.1" {
+                println!(
+                    "If T3 Code runs on a machine that is not linked to this hub, use http://{hub}:{} instead.",
+                    cfg.port
+                );
+            }
             Ok(())
         }
         Command::Off => {

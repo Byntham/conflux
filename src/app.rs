@@ -63,6 +63,7 @@ pub struct App {
     pub ws_shutdown: tokio::sync::watch::Sender<bool>,
     pub management_key: String,
     pub api_call_http: reqwest::Client,
+    pub model_lists: management::ModelLists,
     pub requests: Arc<RequestLog>,
     pub prices: Arc<Prices>,
     pub lifecycle: Arc<Lifecycle>,
@@ -160,6 +161,7 @@ impl App {
             ws_shutdown: tokio::sync::watch::channel(moving).0,
             management_key: management::load_or_create_key(&paths.management_key_file())?,
             api_call_http: management::api_call_client(),
+            model_lists: Default::default(),
             requests: Arc::new(RequestLog::new(Ledger::open(paths.analytics_dir()))),
             prices,
             lifecycle,
@@ -378,6 +380,7 @@ impl App {
     pub fn routes(self: &Arc<Self>) -> axum::Router {
         let t3 = axum::Router::new()
             .route("/v0/management/auth-files", get(management::auth_files))
+            .route("/v0/management/auth-files/models", get(management::auth_file_models))
             .route("/v0/management/api-call", post(management::api_call))
             .route("/v0/management/reset-quota", post(management::reset_quota))
             .layer(axum::middleware::from_fn_with_state(

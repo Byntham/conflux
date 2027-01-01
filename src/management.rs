@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use axum::Json;
-use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode};
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rand::RngCore;
@@ -18,9 +18,15 @@ use crate::accounts::{AccountEntry, Provider};
 use crate::app::App;
 use crate::config::Endpoints;
 use crate::fsutil;
+use crate::proxy;
 
 const TOKEN_PLACEHOLDER: &str = "$TOKEN$";
 const MAX_RESPONSE: usize = 1024 * 1024;
+const MAX_MODEL_LIST: usize = 16 * 1024 * 1024;
+const NEWER_THAN_ANY_CODEX: &str = "99.99.99";
+const REFRESH_MODELS_AFTER: Duration = Duration::from_secs(5 * 60);
+
+pub type ModelLists = Mutex<HashMap<String, (Instant, Vec<String>)>>;
 
 pub fn load_or_create_key(file: &Path) -> Result<String> {
     match std::fs::read_to_string(file) {
@@ -121,6 +127,84 @@ pub async fn auth_files(State(app): State<Arc<App>>) -> Json<Value> {
         })
         .collect();
     Json(json!({ "files": files }))
+}
+
+#[derive(Deserialize)]
+pub struct ModelsOf {
+    name: String,
+}
+
+pub async fn auth_file_models(State(app): State<Arc<App>>, Query(of): Query<ModelsOf>) -> Response {
+    let Some(account) = live_account(&app, &of.name) else {
+        return refuse(StatusCode::NOT_FOUND, "account not found");
+    };
+    if !matches!(account.provider, Provider::Claude | Provider::Codex) {
+        return refuse(StatusCode::NOT_FOUND, "conflux does not list this provider's models");
+    }
+    let known = app.model_lists.lock().unwrap().get(&account.id).cloned();
+    let stale = known
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed() >= REFRESH_MODELS_AFTER);
+    let refresh_outliving_this_request = stale.then(|| tokio::spawn(refresh_models(app, account)));
+    let models = match (known, refresh_outliving_this_request) {
+        (Some((_, models)), _) => Some(models),
+        (None, Some(refresh)) => refresh.await.ok().flatten(),
+        (None, None) => None,
+    };
+    let Some(models) = models else {
+        return refuse(StatusCode::BAD_GATEWAY, "the provider's models could not be read");
+    };
+    let models: Vec<Value> = models.iter().map(|id| json!({ "id": id })).collect();
+    Json(json!({ "models": models })).into_response()
+}
+
+async fn refresh_models(app: Arc<App>, account: Arc<AccountEntry>) -> Option<Vec<String>> {
+    match fetch_models(&app, &account).await {
+        Ok(models) => {
+            let fetched = (Instant::now(), models.clone());
+            app.model_lists.lock().unwrap().insert(account.id.clone(), fetched);
+            Some(models)
+        }
+        Err(e) => {
+            tracing::warn!(account = %account.id, "could not list models: {e:#}");
+            None
+        }
+    }
+}
+
+async fn fetch_models(app: &App, account: &AccountEntry) -> Result<Vec<String>> {
+    let mut headers = HeaderMap::new();
+    proxy::apply_account_auth(account.provider, account, &mut headers);
+    let (url, user_agent, list, id) = match account.provider {
+        Provider::Claude => {
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+            let url = format!("{}/v1/models?limit=1000", app.ep.anthropic_api);
+            (url, "claude-cli/2.1.273 (external, cli)", "data", "id")
+        }
+        Provider::Codex => {
+            headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+            let url = format!("{}/models?client_version={NEWER_THAN_ANY_CODEX}", app.ep.codex_api);
+            (url, "codex_cli_rs/0.200.0", "models", "slug")
+        }
+        Provider::Grok | Provider::Muse => bail!("no model list"),
+    };
+    headers.insert("user-agent", HeaderValue::from_static(user_agent));
+    let resp = app.api_call_http.get(url).headers(headers).send().await?;
+    let resp = resp.error_for_status()?;
+    let body: Value = serde_json::from_slice(&read_capped(resp, MAX_MODEL_LIST).await?)?;
+    let mut models = Vec::new();
+    for model in body[list].as_array().into_iter().flatten() {
+        let Some(id) = model[id].as_str() else { continue };
+        models.extend(without_date(id).map(str::to_string));
+        models.push(id.to_string());
+    }
+    ensure!(!models.is_empty(), "the provider listed no models");
+    Ok(models)
+}
+
+fn without_date(id: &str) -> Option<&str> {
+    let (name, date) = id.rsplit_once('-')?;
+    (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).then_some(name)
 }
 
 fn allowed_call(ep: &Endpoints, method: &str, url: &str) -> Option<(Provider, Method, String)> {

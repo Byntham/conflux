@@ -91,6 +91,51 @@ async fn auth_files_match_what_t3_decodes() {
 }
 
 #[tokio::test]
+async fn t3_reads_each_accounts_models_and_never_an_empty_list() {
+    let h = Harness::new().await;
+    let claude = h.add(Provider::Claude, "a").await;
+    let codex = h.add(Provider::Codex, "c").await;
+    let read = async |id: &str| {
+        let r = h
+            .http
+            .get(format!("{}/v0/management/auth-files/models?name={id}", h.base))
+            .header("authorization", key(&h))
+            .send()
+            .await
+            .unwrap();
+        (r.status(), r.json::<Value>().await.unwrap())
+    };
+    let prompt = "x".repeat(2 * 1024 * 1024);
+    for (id, token, path, models, listed) in [
+        (
+            &claude,
+            "at-a",
+            "/v1/models",
+            json!({"data": [{"id": "model-1-20251001"}]}),
+            json!([{"id": "model-1"}, {"id": "model-1-20251001"}]),
+        ),
+        (
+            &codex,
+            "at-c",
+            "/backend-api/codex/models",
+            json!({"models": [{"slug": "model-1", "base_instructions": prompt}]}),
+            json!([{"id": "model-1"}]),
+        ),
+    ] {
+        h.reply(token, Reply::Json(200, vec![], r#"{"data": [], "models": []}"#.into()));
+        assert_eq!(
+            read(id).await.0,
+            StatusCode::BAD_GATEWAY,
+            "T3 takes an empty list to mean that the account serves no model"
+        );
+        h.reply(token, Reply::Json(200, vec![], models.to_string()));
+        assert_eq!(read(id).await, (StatusCode::OK, json!({"models": listed})));
+        let hit = h.fake.hits.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(hit, (path.to_string(), token.to_string()));
+    }
+}
+
+#[tokio::test]
 async fn api_call_substitutes_the_token_and_wraps_status() {
     let h = Harness::new().await;
     let id = h.add(Provider::Claude, "a").await;
