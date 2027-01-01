@@ -929,25 +929,8 @@ function accountCooldown(a) {
   return a.cooldowns.find((c) => c.scope === "account");
 }
 
-function atPlanLimit(a) {
-  const now = Date.now();
-  const fresh = a.usage.updated_at && now - new Date(a.usage.updated_at) < STALE_USAGE_MS;
-  if (!fresh && a.provider !== "codex" && a.provider !== "grok") return false;
-  return a.usage.overage_in_use || a.usage.windows.some((w) => !w.model_scope && w.used_pct >= 100 && (w.resets_at ? new Date(w.resets_at) > now : fresh));
-}
-
-const quotaExhausted = (a) => !a.serves_past_limit && atPlanLimit(a);
-
-function isReady(a) {
-  return a.enabled && !a.needs_login && !a.billing_blocked && !accountCooldown(a) && !quotaExhausted(a);
-}
-
-function severity(a) {
-  if (a.needs_login) return 0;
-  if (a.billing_blocked) return 1;
-  if (!a.enabled) return 4;
-  return accountCooldown(a) || quotaExhausted(a) ? 2 : 3;
-}
+const isReady = (a) => ["ready", "credits_only", "models_cooling"].includes(a.state);
+const severity = (a) => ({ needs_login: 0, billing_blocked: 1, cooling: 2, out_of_quota: 2, disabled: 4 }[a.state] ?? 3);
 
 const accountKind = (a) => [providerName(a.provider), titleCase(a.plan)].filter(Boolean).join(" ");
 
@@ -957,15 +940,20 @@ function breakableEmail(v) {
 }
 
 function statusPill(a) {
-  if (a.needs_login) return '<span class="pill bad">Needs login</span>';
-  if (a.billing_blocked) return '<span class="pill bad">Billing blocked</span>';
-  if (!a.enabled) return '<span class="pill">Disabled</span>';
-  const cooling = accountCooldown(a);
-  if (cooling) return `<span class="pill warn" title="${masked(cooling.reason)}">Cooling ${esc(until(cooling.until))}</span>`;
-  if (quotaExhausted(a)) return '<span class="pill warn">Out of quota</span>';
   const n = a.cooldowns.length;
-  if (n) return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
-  return a.allow_overage && atPlanLimit(a) ? '<span class="pill" title="Requests here spend credits, not plan quota.">Credits only</span>' : "";
+  switch (a.state) {
+    case "disabled": return '<span class="pill">Disabled</span>';
+    case "needs_login": return '<span class="pill bad">Needs login</span>';
+    case "billing_blocked": return '<span class="pill bad">Billing blocked</span>';
+    case "cooling": {
+      const cooling = accountCooldown(a);
+      return `<span class="pill warn" title="${masked(cooling.reason)}">Cooling ${esc(until(cooling.until))}</span>`;
+    }
+    case "out_of_quota": return '<span class="pill warn">Out of quota</span>';
+    case "models_cooling": return `<span class="pill warn">${n} ${n === 1 ? "model" : "models"} cooling</span>`;
+    case "credits_only": return '<span class="pill" title="Requests here spend credits, not plan quota.">Credits only</span>';
+  }
+  return "";
 }
 
 function windowTimeLeft(w) {
@@ -1141,22 +1129,16 @@ function renderAlerts(d) {
   const backup = backupAlerts(d);
   $("hub-alert").hidden = !moving && !backup.length;
   setHtml("hub-alert", backup.join("") + (moving ? `<div class="alert-row warn" role="status">${icon("alert")}<div class="alert-text"><div class="alert-title">The hub is moving${d.hub.state.hub ? ` to ${masked(d.hub.state.hub)}` : ""}</div><div class="alert-detail">Requests are paused until it finishes.</div></div><button class="btn" data-cancel-move>Cancel</button></div>` : ""));
-  for (const a of d.accounts.filter((x) => x.needs_login)) {
+  for (const a of d.accounts.filter((x) => x.state === "needs_login")) {
     rows.push(`<div class="alert-row">${icon("alert")}<div class="alert-text"><div class="alert-title">${breakableEmail(mask(a.email || a.id))} needs a new login</div><div class="alert-detail">${esc(accountKind(a))} account. ${masked(a.needs_login)}</div></div><button class="btn primary" data-add="${esc(a.provider)}" data-email="${esc(a.email || "")}">Log in again</button></div>`);
   }
-  for (const a of d.accounts.filter((x) => x.billing_blocked)) {
+  for (const a of d.accounts.filter((x) => x.state === "billing_blocked")) {
     rows.push(`<div class="alert-row">${icon("alert")}<div class="alert-text"><div class="alert-title">${breakableEmail(mask(a.email || a.id))} is billing blocked</div><div class="alert-detail">${esc(accountKind(a))} account. The hub skips it until a usage check shows quota again.</div></div><button class="btn primary" data-act="usage" data-id="${esc(a.id)}">Check usage now</button></div>`);
   }
   for (const p of PROVIDERS) {
     const mine = d.accounts.filter((a) => a.provider === p && a.enabled);
     if (!mine.length || mine.some(isReady) || mine.every((a) => a.needs_login || a.billing_blocked)) continue;
-    const readyAt = (a) => {
-      const cooling = accountCooldown(a);
-      const blocking = a.usage.windows.filter((w) => !w.model_scope && w.used_pct >= 100 && (!w.resets_at || Date.parse(w.resets_at) > Date.now()));
-      const reset = !quotaExhausted(a) ? 0 : a.usage.overage_in_use || !blocking.length || blocking.some((w) => !w.resets_at) ? Infinity : Math.max(...blocking.map((w) => Date.parse(w.resets_at)));
-      return Math.max(cooling ? Date.parse(cooling.until) : 0, reset);
-    };
-    const soonest = Math.min(...mine.filter((a) => !a.needs_login && !a.billing_blocked).map(readyAt));
+    const soonest = Math.min(...mine.map((a) => (a.frees_up_at ? Date.parse(a.frees_up_at) : Infinity)));
     rows.push(`<div class="alert-row">${icon("alert")}<div class="alert-text"><div class="alert-title">${providerName(p)} has no ready account</div><div class="alert-detail">${providerName(p)} requests fail until one is ready.${Number.isFinite(soonest) && soonest > Date.now() ? ` The soonest frees up in ${esc(until(soonest))}.` : ""}</div></div></div>`);
   }
   $("alerts").hidden = !rows.length;

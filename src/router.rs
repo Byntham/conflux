@@ -76,6 +76,28 @@ fn has_room_since(snap: &Snapshot, since: DateTime<Utc>, now: DateTime<Utc>) -> 
         && !snap.exhausted(now)
 }
 
+pub fn frees_up_at(
+    snap: &Snapshot,
+    provider: Provider,
+    overage: bool,
+    cooldowns: &[&Cooldown],
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let windows = if snap.out_of_plan_quota(provider, now) && !overage {
+        snap.shared_windows()
+            .filter(|w| w.used_pct >= 100.0)
+            .map(|w| w.resets_at)
+            .collect::<Option<Vec<_>>>()
+    } else {
+        Some(Vec::new())
+    };
+    let unauthorized = cooldowns.iter().any(|c| c.reason == UNAUTHORIZED);
+    let cooled_until = cooldowns.iter().map(|c| c.until).max();
+    windows
+        .filter(|_| !unauthorized)
+        .and_then(|w| w.into_iter().chain(cooled_until).max())
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
@@ -167,29 +189,14 @@ impl Router {
                     !lifted
                 });
             }
-            let fresh = snap.is_fresh(now);
-            let exhausted = (fresh || e.provider.has_credit_balance()) && snap.exhausted(now);
-            let windows = if exhausted && !overage {
-                snap.shared_windows()
-                    .filter(|w| w.used_pct >= 100.0)
-                    .map(|w| w.resets_at)
-                    .collect::<Option<Vec<_>>>()
-            } else {
-                Some(Vec::new())
-            };
             let cooldowns: Vec<_> = Self::cooling(&st, &e.id, model, now).collect();
-            let unauthorized = cooldowns.iter().any(|c| c.reason == UNAUTHORIZED);
-            let cooled_until = cooldowns.iter().map(|c| c.until).max();
-            let reset = windows
-                .filter(|_| !unauthorized)
-                .and_then(|w| w.into_iter().chain(cooled_until).max());
-            if let Some(r) = reset {
+            if let Some(r) = frees_up_at(&snap, e.provider, overage, &cooldowns, now) {
                 soonest = Some(soonest.map_or(r, |s| s.min(r)));
             }
             if !cooldowns.is_empty() || tried.contains(&e.id) {
                 continue;
             }
-            if exhausted || (fresh && snap.overage_in_use) {
+            if snap.at_plan_limit(e.provider, now) {
                 if !overage {
                     continue;
                 }

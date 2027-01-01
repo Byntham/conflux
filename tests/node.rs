@@ -863,16 +863,25 @@ async fn guests_learn_that_an_account_past_its_limit_still_serves() {
     hub.app.guests.set("n2", approved).unwrap();
     tailnet.calls_from(&hub, whois(2, &[]));
 
-    for (used, extra_usage, serves) in [(20, true, false), (100, false, false), (100, true, true)] {
+    for (used, extra_usage, serves, for_owner, for_guest) in [
+        (20, true, false, "ready", "ready"),
+        (100, false, false, "out_of_quota", "out_of_quota"),
+        (100, true, true, "credits_only", "ready"),
+    ] {
         let usage = json!({
             "extra_usage": {"is_enabled": extra_usage},
             "five_hour": {"utilization": used, "resets_at": "2099-01-01T00:00:00Z"}
         });
         hub.reply("at-a", Reply::Json(200, vec![], usage.to_string()));
         hub.app.usage.poll(&entry).await.unwrap();
+        tailnet.calls_from(&hub, whois(1, &[]));
+        let owner_sees = hub.get("/conflux/api/status").await["accounts"][0]["state"].clone();
+        assert_eq!(owner_sees, for_owner, "{used}% used, extra usage {extra_usage}");
+        tailnet.calls_from(&hub, whois(2, &[]));
         let dashboard = hub.get("/conflux/api/dashboard").await;
         let seen = &dashboard["accounts"][0];
         assert_eq!(dashboard["guest"], true);
+        assert_eq!(seen["state"], for_guest, "{used}% used, extra usage {extra_usage}");
         assert_eq!(
             seen["serves_past_limit"] == true,
             serves,

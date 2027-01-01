@@ -10,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::api::{ApiError, account_view};
+use crate::api::{AccountState, ApiError, account_view};
 use crate::app::App;
 use crate::tailnet::Caller;
 use crate::update;
@@ -167,6 +167,9 @@ pub async fn data(
             account.auto_reset = None;
             account.keep_rolling = None;
             account.allow_overage = false;
+            if account.state == AccountState::CreditsOnly {
+                account.state = AccountState::Ready;
+            }
         }
         let own = match &caller {
             Caller::Peer(identity) => Some(&identity.node),

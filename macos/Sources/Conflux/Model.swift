@@ -49,24 +49,30 @@ extension Account {
             .sorted { ($0.durationSecs ?? 0) < ($1.durationSecs ?? 0) }
     }
 
-    func quotaFull(now: Date) -> Bool {
-        let fresh = usage.updatedAt.map { now.timeIntervalSince($0) < 30 * 60 } ?? false
-        if !fresh && provider != "codex" && provider != "grok" { return false }
-        if servesPastLimit == true { return false }
-        if allowOverage && (usage.overageInUse || usage.extraUsage?.enabled != false) { return false }
-        return usage.overageInUse || usage.windows.contains { window in
-            window.modelScope == nil && window.usedPct >= 100 && (window.resetsAt.map { $0 > now } ?? fresh)
-        }
+    private var accountCooldown: Cooldown? {
+        cooldowns.first { $0.scope == "account" }
     }
 
-    func state(now: Date) -> AccountState {
-        if !enabled { return .disabled }
-        if needsLogin != nil { return .needsLogin }
-        if billingBlocked != nil { return .billingBlocked }
-        if let cooldown = cooldowns.first(where: { $0.scope == "account" }) { return .cooling(until: cooldown.until) }
-        if quotaFull(now: now) { return .quotaFull }
-        if !cooldowns.isEmpty { return .modelsCooling(cooldowns.count) }
-        return .ready
+    private var stateFromOlderHub: String {
+        if !enabled { return "disabled" }
+        if needsLogin != nil { return "needs_login" }
+        if billingBlocked != nil { return "billing_blocked" }
+        if accountCooldown != nil { return "cooling" }
+        let full = sharedWindows.contains { $0.usedPct >= 100 && ($0.resetsAt ?? .distantFuture) > Date() }
+        if full && !allowOverage && servesPastLimit != true { return "out_of_quota" }
+        return cooldowns.isEmpty ? "ready" : "models_cooling"
+    }
+
+    var status: AccountState {
+        switch state ?? stateFromOlderHub {
+        case "disabled": return .disabled
+        case "needs_login": return .needsLogin
+        case "billing_blocked": return .billingBlocked
+        case "cooling": return accountCooldown.map { .cooling(until: $0.until) } ?? .ready
+        case "out_of_quota": return .quotaFull
+        case "models_cooling": return .modelsCooling(cooldowns.count)
+        default: return .ready
+        }
     }
 }
 
@@ -295,7 +301,7 @@ final class Model: ObservableObject {
     }
 
     var readyCount: Int {
-        accounts.filter { $0.state(now: now).canServe }.count
+        accounts.filter(\.status.canServe).count
     }
 
     var attention: NSColor? {
@@ -303,7 +309,7 @@ final class Model: ObservableObject {
         case .notRunning, .hubUnreachable, .problem:
             return .systemRed
         case .ready:
-            if accounts.contains(where: { $0.state(now: now).isProblem }) || updateFailure != nil {
+            if accounts.contains(where: \.status.isProblem) || updateFailure != nil {
                 return .systemRed
             }
             let enabled = accounts.filter(\.enabled)
@@ -318,7 +324,7 @@ final class Model: ObservableObject {
     }
 
     var problemSummary: String? {
-        let problems = accounts.filter { $0.state(now: now).isProblem }
+        let problems = accounts.filter(\.status.isProblem)
         if problems.isEmpty { return updateFailure == nil ? nil : "Update failed" }
         if problems.allSatisfy({ $0.needsLogin != nil }) {
             return problems.count == 1 ? "1 needs login" : "\(problems.count) need login"

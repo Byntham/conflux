@@ -51,6 +51,7 @@ struct FoundHub: Decodable, Identifiable {
 struct Account: Decodable {
     let provider: String
     let enabled: Bool
+    let state: String?
     let allowOverage: Bool
     let servesPastLimit: Bool?
     let needsLogin: String?
@@ -65,14 +66,7 @@ struct Cooldown: Decodable {
 }
 
 struct Usage: Decodable {
-    struct ExtraUsage: Decodable {
-        let enabled: Bool
-    }
-
     let windows: [UsageWindow]
-    let overageInUse: Bool
-    let extraUsage: ExtraUsage?
-    let updatedAt: Date?
 }
 
 struct UsageWindow: Decodable {

@@ -18,7 +18,7 @@ use crate::hubstate::HubState;
 use crate::machines;
 use crate::oauth::{self, DeviceCode, DeviceToken, Pkce};
 use crate::usage::{ResetOutcome, Snapshot};
-use crate::{dashboard, setup, update};
+use crate::{dashboard, router, setup, update};
 
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
 const FAILED_POLL_PAUSE: Duration = Duration::from_secs(5);
@@ -90,10 +90,26 @@ fn bad_request(message: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message.into())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    Disabled,
+    NeedsLogin,
+    BillingBlocked,
+    Cooling,
+    OutOfQuota,
+    ModelsCooling,
+    CreditsOnly,
+    Ready,
+}
+
 #[derive(Serialize)]
 pub struct AccountView {
     pub id: String,
     pub provider: String,
+    pub state: AccountState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frees_up_at: Option<chrono::DateTime<chrono::Utc>>,
     pub email: Option<String>,
     pub plan: Option<String>,
     pub enabled: bool,
@@ -110,7 +126,7 @@ pub struct AccountView {
     pub refresh: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub billing_blocked: Option<String>,
-    pub cooldowns: Vec<crate::router::Cooldown>,
+    pub cooldowns: Vec<router::Cooldown>,
     pub usage: Snapshot,
 }
 
@@ -131,19 +147,49 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
     let s = e.settings();
     let usage = app.usage.get(&e.id);
     let allow_overage = usage.allows_overage(e.provider, &s);
+    let serves_past_limit =
+        allow_overage && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled));
+    let enabled = app.store.in_use(e);
+    let needs_login = e.needs_login();
+    let billing_blocked = app.router.billing_blocked(&e.id);
+    let cooldowns = app.router.cooldowns(&e.id);
+    let account_wide: Vec<_> = cooldowns.iter().filter(|c| c.scope == router::ACCOUNT).collect();
+    let now = chrono::Utc::now();
+    let at_limit = usage.at_plan_limit(e.provider, now);
+    let state = if !enabled {
+        AccountState::Disabled
+    } else if needs_login.is_some() {
+        AccountState::NeedsLogin
+    } else if billing_blocked.is_some() {
+        AccountState::BillingBlocked
+    } else if !account_wide.is_empty() {
+        AccountState::Cooling
+    } else if at_limit && !serves_past_limit {
+        AccountState::OutOfQuota
+    } else if !cooldowns.is_empty() {
+        AccountState::ModelsCooling
+    } else if at_limit {
+        AccountState::CreditsOnly
+    } else {
+        AccountState::Ready
+    };
+    let frees_up_at = matches!(state, AccountState::Cooling | AccountState::OutOfQuota)
+        .then(|| router::frees_up_at(&usage, e.provider, serves_past_limit, &account_wide, now))
+        .flatten();
     AccountView {
         id: e.id.clone(),
         provider: e.provider.to_string(),
+        state,
+        frees_up_at,
         email: c.email,
         plan: c.plan,
-        enabled: app.store.in_use(e),
+        enabled,
         allow_overage,
-        serves_past_limit: allow_overage
-            && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled)),
+        serves_past_limit,
         credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
         auto_reset: (e.provider == Provider::Codex).then_some(s.auto_reset),
         keep_rolling: crate::keeprolling::supported(e.provider).then_some(s.keep_rolling),
-        needs_login: e.needs_login(),
+        needs_login,
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
             RefreshState::RetryAt { at, .. } => format!("retry at {at}"),
@@ -151,8 +197,8 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
             RefreshState::Rejected(r) => format!("rejected: {r}"),
         },
         expires_at: c.grant.expires_at,
-        billing_blocked: app.router.billing_blocked(&e.id),
-        cooldowns: app.router.cooldowns(&e.id),
+        billing_blocked,
+        cooldowns,
         usage: to_the_minute(usage),
     }
 }
