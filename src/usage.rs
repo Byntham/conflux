@@ -210,6 +210,14 @@ impl Snapshot {
         self.shared_windows()
             .any(|w| w.used_pct >= 100.0 && w.resets_at.map_or_else(|| self.is_fresh(now), |r| r > now))
     }
+
+    pub fn out_of_plan_quota(&self, provider: Provider, now: DateTime<Utc>) -> bool {
+        (self.is_fresh(now) || provider.has_credit_balance()) && self.exhausted(now)
+    }
+
+    pub fn at_plan_limit(&self, provider: Provider, now: DateTime<Utc>) -> bool {
+        self.out_of_plan_quota(provider, now) || (self.is_fresh(now) && self.overage_in_use)
+    }
 }
 
 pub fn parse_reset(raw: &str) -> Option<DateTime<Utc>> {

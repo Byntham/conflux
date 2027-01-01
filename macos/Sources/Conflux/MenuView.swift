@@ -293,7 +293,7 @@ struct PoolRow: View {
     }
 
     @ViewBuilder private var status: some View {
-        let states = pool.accounts.map { $0.state(now: now) }
+        let states = pool.accounts.map(\.status)
         let cooling = states.compactMap(\.coolingUntil)
         if states.allSatisfy({ $0 == states[0] }) {
             StatePill(state: states[0], now: now)

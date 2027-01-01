@@ -7,7 +7,7 @@ use chrono::{SecondsFormat, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
-use crate::accounts::{CreditMode, Provider};
+use crate::accounts::CreditMode;
 use crate::config::{Config, Endpoints, Pair, Paths, Role};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, TailnetSelf};
@@ -1159,20 +1159,16 @@ fn print_access(node: &Value) {
 }
 
 fn out_of_quota(account: &Value) -> Option<String> {
-    let provider: Provider = serde_json::from_value(account["provider"].clone()).ok()?;
-    let usage: Snapshot = serde_json::from_value(account["usage"].clone()).ok()?;
-    let now = Utc::now();
-    let fresh = usage.is_fresh(now);
-    let limited = usage.exhausted(now) && (fresh || provider.has_credit_balance());
-    if account["allow_overage"] == true || !(limited || fresh && usage.overage_in_use) {
+    if account["state"] != "out_of_quota" {
         return None;
     }
+    let usage: Snapshot = serde_json::from_value(account["usage"].clone()).ok()?;
     let resets: Option<Vec<_>> = usage
         .shared_windows()
         .filter(|w| w.used_pct >= 100.0)
         .map(|w| w.resets_at)
         .collect();
-    let until = resets.and_then(|r| r.into_iter().max()).filter(|r| *r > now);
+    let until = resets.and_then(|r| r.into_iter().max()).filter(|r| *r > Utc::now());
     Some(until.map_or_else(
         || "out of quota".into(),
         |r| format!("out of quota until {}", r.to_rfc3339_opts(SecondsFormat::Secs, true)),
@@ -1243,12 +1239,7 @@ fn print_status(v: &Value) -> Result<()> {
                 c["until"].as_str().unwrap_or("")
             ));
         }
-        let cooling = a["cooldowns"]
-            .as_array()
-            .is_some_and(|c| c.iter().any(|c| c["scope"] == "account"));
-        if !cooling {
-            status.extend(out_of_quota(a));
-        }
+        status.extend(out_of_quota(a));
         if let Some(mode) = a["credit_mode"].as_str() {
             let balance = a["usage"]["credits"]["balance"].as_f64();
             if mode != "off" || balance.is_some_and(|b| b > 0.0) {

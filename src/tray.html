@@ -381,32 +381,25 @@ function updateFailure() {
 
 const upToDate = () => state.checkedForUpdates && !updating() && !machines().some(m => m.outdated);
 
-function accountState(account, now) {
-  if (!account.enabled) return { kind: "disabled" };
-  if (account.needs_login != null) return { kind: "needsLogin" };
-  if (account.billing_blocked != null) return { kind: "billingBlocked" };
+function accountState(account) {
   const cooldown = account.cooldowns.find(c => c.scope === "account");
-  if (cooldown) return { kind: "cooling", until: time(cooldown.until) };
-  if (quotaFull(account, now)) return { kind: "quotaFull" };
-  if (account.cooldowns.length) return { kind: "modelsCooling", count: account.cooldowns.length };
-  return { kind: "ready" };
+  const kind = account.state ?? stateFromOlderHub(account, cooldown);
+  if (kind === "cooling") return { kind, until: time(cooldown.until) };
+  if (kind === "models_cooling") return { kind, count: account.cooldowns.length };
+  return { kind: kind === "credits_only" ? "ready" : kind };
 }
 
-const canServe = s => s.kind === "ready" || s.kind === "modelsCooling";
-const isProblem = s => s.kind === "needsLogin" || s.kind === "billingBlocked";
+function stateFromOlderHub(account, cooldown) {
+  if (!account.enabled) return "disabled";
+  if (account.needs_login != null) return "needs_login";
+  if (account.billing_blocked != null) return "billing_blocked";
+  if (cooldown) return "cooling";
+  return account.cooldowns.length ? "models_cooling" : "ready";
+}
+
+const canServe = s => s.kind === "ready" || s.kind === "models_cooling";
+const isProblem = s => s.kind === "needs_login" || s.kind === "billing_blocked";
 const sameState = (a, b) => a.kind === b.kind && a.until === b.until && a.count === b.count;
-
-function quotaFull(account, now) {
-  const updated = time(account.usage.updated_at);
-  const fresh = updated != null && now - updated < 30 * 60 * 1000;
-  if (!fresh && account.provider !== "codex" && account.provider !== "grok") return false;
-  if (account.serves_past_limit) return false;
-  if (account.allow_overage && (account.usage.overage_in_use || account.usage.extra_usage?.enabled !== false)) return false;
-  return account.usage.overage_in_use || account.usage.windows.some(w => {
-    const resets = time(w.resets_at);
-    return w.model_scope == null && w.used_pct >= 100 && (resets == null ? fresh : resets > now);
-  });
-}
 
 const sharedWindows = account => account.usage.windows
   .filter(w => w.model_scope == null)
@@ -487,7 +480,7 @@ function backupProblem() {
   return null;
 }
 
-const readyCount = () => accounts().filter(a => canServe(accountState(a, state.now))).length;
+const readyCount = () => accounts().filter(a => canServe(accountState(a))).length;
 
 function attention() {
   switch (state.phase.kind) {
@@ -496,7 +489,7 @@ function attention() {
     case "problem":
       return "red";
     case "ready": {
-      if (accounts().some(a => isProblem(accountState(a, state.now))) || updateFailure()) return "red";
+      if (accounts().some(a => isProblem(accountState(a))) || updateFailure()) return "red";
       const enabled = accounts().filter(a => a.enabled);
       if ((enabled.length && readyCount() === 0) || backupProblem()) return "orange";
       return guestsWaiting().length || offersUpdate() ? "blue" : null;
@@ -510,7 +503,7 @@ function attention() {
 }
 
 function problemSummary() {
-  const problems = accounts().filter(a => isProblem(accountState(a, state.now)));
+  const problems = accounts().filter(a => isProblem(accountState(a)));
   if (!problems.length) return updateFailure() ? "Update failed" : null;
   if (problems.every(a => a.needs_login != null)) return problems.length === 1 ? "1 needs login" : `${problems.length} need login`;
   return problems.length === 1 ? "1 needs attention" : `${problems.length} need attention`;
@@ -765,7 +758,7 @@ function poolsView() {
 }
 
 function poolStatus(pool, now) {
-  const states = pool.accounts.map(a => accountState(a, now));
+  const states = pool.accounts.map(accountState);
   const cooling = states.filter(s => s.kind === "cooling").map(s => s.until);
   if (states.every(s => sameState(s, states[0]))) return statePill(states[0], now);
   if (cooling.length && cooling.length === states.length) return statePill({ kind: "cooling", until: Math.min(...cooling) }, now);
@@ -778,11 +771,11 @@ function poolStatus(pool, now) {
 function statePill(s, now) {
   switch (s.kind) {
     case "ready": return `<span class="state"><span class="dot" style="background: var(--ok)"></span>Ready</span>`;
-    case "needsLogin": return `<span class="pill bad">Needs login</span>`;
-    case "billingBlocked": return `<span class="pill bad">Billing blocked</span>`;
+    case "needs_login": return `<span class="pill bad">Needs login</span>`;
+    case "billing_blocked": return `<span class="pill bad">Billing blocked</span>`;
     case "cooling": return `<span class="pill warn">Cooling ${countdown(s.until, now)}</span>`;
-    case "quotaFull": return `<span class="pill warn">Out of quota</span>`;
-    case "modelsCooling": return `<span class="pill warn">${s.count} ${s.count === 1 ? "model" : "models"} cooling</span>`;
+    case "out_of_quota": return `<span class="pill warn">Out of quota</span>`;
+    case "models_cooling": return `<span class="pill warn">${s.count} ${s.count === 1 ? "model" : "models"} cooling</span>`;
   }
   return "";
 }

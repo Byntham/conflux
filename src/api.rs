@@ -90,10 +90,24 @@ fn bad_request(message: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message.into())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    Disabled,
+    NeedsLogin,
+    BillingBlocked,
+    Cooling,
+    OutOfQuota,
+    ModelsCooling,
+    CreditsOnly,
+    Ready,
+}
+
 #[derive(Serialize)]
 pub struct AccountView {
     pub id: String,
     pub provider: String,
+    pub state: AccountState,
     pub email: Option<String>,
     pub plan: Option<String>,
     pub enabled: bool,
@@ -131,19 +145,43 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
     let s = e.settings();
     let usage = app.usage.get(&e.id);
     let allow_overage = usage.allows_overage(e.provider, &s);
+    let serves_past_limit =
+        allow_overage && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled));
+    let enabled = app.store.in_use(e);
+    let needs_login = e.needs_login();
+    let billing_blocked = app.router.billing_blocked(&e.id);
+    let cooldowns = app.router.cooldowns(&e.id);
+    let at_limit = usage.at_plan_limit(e.provider, chrono::Utc::now());
+    let state = if !enabled {
+        AccountState::Disabled
+    } else if needs_login.is_some() {
+        AccountState::NeedsLogin
+    } else if billing_blocked.is_some() {
+        AccountState::BillingBlocked
+    } else if cooldowns.iter().any(|c| c.scope == crate::router::ACCOUNT) {
+        AccountState::Cooling
+    } else if at_limit && !serves_past_limit {
+        AccountState::OutOfQuota
+    } else if !cooldowns.is_empty() {
+        AccountState::ModelsCooling
+    } else if at_limit {
+        AccountState::CreditsOnly
+    } else {
+        AccountState::Ready
+    };
     AccountView {
         id: e.id.clone(),
         provider: e.provider.to_string(),
+        state,
         email: c.email,
         plan: c.plan,
-        enabled: app.store.in_use(e),
+        enabled,
         allow_overage,
-        serves_past_limit: allow_overage
-            && (usage.overage_in_use || usage.extra_usage.as_ref().is_none_or(|x| x.enabled)),
+        serves_past_limit,
         credit_mode: e.provider.has_credit_balance().then_some(s.credit_mode),
         auto_reset: (e.provider == Provider::Codex).then_some(s.auto_reset),
         keep_rolling: crate::keeprolling::supported(e.provider).then_some(s.keep_rolling),
-        needs_login: e.needs_login(),
+        needs_login,
         refresh: match e.refresh_state() {
             RefreshState::Normal => "ok".into(),
             RefreshState::RetryAt { at, .. } => format!("retry at {at}"),
@@ -151,8 +189,8 @@ pub fn account_view(app: &App, e: &AccountEntry) -> AccountView {
             RefreshState::Rejected(r) => format!("rejected: {r}"),
         },
         expires_at: c.grant.expires_at,
-        billing_blocked: app.router.billing_blocked(&e.id),
-        cooldowns: app.router.cooldowns(&e.id),
+        billing_blocked,
+        cooldowns,
         usage: to_the_minute(usage),
     }
 }

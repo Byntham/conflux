@@ -167,9 +167,7 @@ impl Router {
                     !lifted
                 });
             }
-            let fresh = snap.is_fresh(now);
-            let exhausted = (fresh || e.provider.has_credit_balance()) && snap.exhausted(now);
-            let windows = if exhausted && !overage {
+            let windows = if snap.out_of_plan_quota(e.provider, now) && !overage {
                 snap.shared_windows()
                     .filter(|w| w.used_pct >= 100.0)
                     .map(|w| w.resets_at)
@@ -189,7 +187,7 @@ impl Router {
             if !cooldowns.is_empty() || tried.contains(&e.id) {
                 continue;
             }
-            if exhausted || (fresh && snap.overage_in_use) {
+            if snap.at_plan_limit(e.provider, now) {
                 if !overage {
                     continue;
                 }
