@@ -1138,14 +1138,7 @@ function renderAlerts(d) {
   for (const p of PROVIDERS) {
     const mine = d.accounts.filter((a) => a.provider === p && a.enabled);
     if (!mine.length || mine.some(isReady) || mine.every((a) => a.needs_login || a.billing_blocked)) continue;
-    const readyAt = (a) => {
-      const cooling = accountCooldown(a);
-      const blocking = a.serves_past_limit ? [] : a.usage.windows.filter((w) => !w.model_scope && w.used_pct >= 100 && (!w.resets_at || Date.parse(w.resets_at) > Date.now()));
-      const unknown = a.state === "out_of_quota" && (a.usage.overage_in_use || !blocking.length);
-      const reset = unknown || blocking.some((w) => !w.resets_at) ? Infinity : Math.max(0, ...blocking.map((w) => Date.parse(w.resets_at)));
-      return Math.max(cooling ? Date.parse(cooling.until) : 0, reset);
-    };
-    const soonest = Math.min(...mine.filter((a) => !a.needs_login && !a.billing_blocked).map(readyAt));
+    const soonest = Math.min(...mine.map((a) => (a.frees_up_at ? Date.parse(a.frees_up_at) : Infinity)));
     rows.push(`<div class="alert-row">${icon("alert")}<div class="alert-text"><div class="alert-title">${providerName(p)} has no ready account</div><div class="alert-detail">${providerName(p)} requests fail until one is ready.${Number.isFinite(soonest) && soonest > Date.now() ? ` The soonest frees up in ${esc(until(soonest))}.` : ""}</div></div></div>`);
   }
   $("alerts").hidden = !rows.length;

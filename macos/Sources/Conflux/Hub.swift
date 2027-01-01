@@ -52,6 +52,8 @@ struct Account: Decodable {
     let provider: String
     let enabled: Bool
     let state: String?
+    let allowOverage: Bool
+    let servesPastLimit: Bool?
     let needsLogin: String?
     let billingBlocked: String?
     let cooldowns: [Cooldown]

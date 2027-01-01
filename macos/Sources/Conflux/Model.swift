@@ -58,6 +58,8 @@ extension Account {
         if needsLogin != nil { return "needs_login" }
         if billingBlocked != nil { return "billing_blocked" }
         if accountCooldown != nil { return "cooling" }
+        let full = sharedWindows.contains { $0.usedPct >= 100 && ($0.resetsAt ?? .distantFuture) > Date() }
+        if full && !allowOverage && servesPastLimit != true { return "out_of_quota" }
         return cooldowns.isEmpty ? "ready" : "models_cooling"
     }
 

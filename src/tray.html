@@ -394,6 +394,8 @@ function stateFromOlderHub(account, cooldown) {
   if (account.needs_login != null) return "needs_login";
   if (account.billing_blocked != null) return "billing_blocked";
   if (cooldown) return "cooling";
+  const full = sharedWindows(account).some(w => w.used_pct >= 100 && (time(w.resets_at) ?? Infinity) > Date.now());
+  if (full && !account.allow_overage && !account.serves_past_limit) return "out_of_quota";
   return account.cooldowns.length ? "models_cooling" : "ready";
 }
 

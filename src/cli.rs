@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
@@ -11,7 +11,6 @@ use crate::accounts::CreditMode;
 use crate::config::{Config, Endpoints, Pair, Paths, Role};
 use crate::setup::{self, ClientPaths};
 use crate::tailnet::{self, TailnetSelf};
-use crate::usage::Snapshot;
 use crate::{app, hubmove, link, node, service, supervisor};
 
 #[derive(Parser)]
@@ -1162,13 +1161,7 @@ fn out_of_quota(account: &Value) -> Option<String> {
     if account["state"] != "out_of_quota" {
         return None;
     }
-    let usage: Snapshot = serde_json::from_value(account["usage"].clone()).ok()?;
-    let resets: Option<Vec<_>> = usage
-        .shared_windows()
-        .filter(|w| w.used_pct >= 100.0)
-        .map(|w| w.resets_at)
-        .collect();
-    let until = resets.and_then(|r| r.into_iter().max()).filter(|r| *r > Utc::now());
+    let until: Option<DateTime<Utc>> = serde_json::from_value(account["frees_up_at"].clone()).ok();
     Some(until.map_or_else(
         || "out of quota".into(),
         |r| format!("out of quota until {}", r.to_rfc3339_opts(SecondsFormat::Secs, true)),
