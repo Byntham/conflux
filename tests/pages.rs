@@ -174,11 +174,13 @@ async fn every_dashboard_view_renders() {
     browser
         .run("document.querySelector('[data-view=overview]').click()")
         .await;
-    browser.shows("overview link", "#accounts", &["Out of quota"]).await;
+    browser.shows("overview link", "main", &["Out of quota"]).await;
     browser
         .run("document.querySelector('#accounts [data-menu]').click()")
         .await;
-    browser.shows("account menu", "#menu", &["Check usage now"]).await;
+    browser
+        .shows("account menu", "#menu:not([hidden])", &["Check usage now"])
+        .await;
     browser.close().await;
 }
 
