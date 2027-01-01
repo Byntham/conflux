@@ -308,4 +308,6 @@ Run it on the hub to cancel a move that has not finished. The hub goes back to s
 
 ### `conflux t3-key`
 
-Run it on the hub. It prints a URL and a management key. Add them in [T3 Code](https://t3.codes) under Settings > Providers > Usage providers to see your pooled limits there. Running it again prints the same key.
+Run it on the hub. It prints a URL and a management key. Add them in [T3 Code](https://t3.codes) under Settings > Providers > Usage sources as a CLIProxyAPI hub to see your pooled limits there. Running it again prints the same key.
+
+Use the `http://127.0.0.1:<port>` URL when T3 Code runs on the hub or on a machine linked to it. T3 Code then knows that its Codex and Claude requests go through this hub. After one account reaches its limit, T3 Code can start subagents on that model again as soon as it sees another account with room. With any other URL, T3 Code only shows the limits. If you added the hub to T3 Code before with its Tailscale address, change that URL and enter the same key again.
