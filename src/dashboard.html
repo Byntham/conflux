@@ -417,8 +417,6 @@
   .pool-stat.warn .pool-value { color: var(--warn); }
   .pool-stat.bad .pool-value { color: var(--bad); }
   .pool-label .estimate { text-decoration: underline dotted; text-underline-offset: 3px; }
-  .pool-label .pool-fable { display: inline-block; width: 9px; height: 9px; margin-right: 6px; }
-  .pool-lane i.pool-fable { border-radius: 50%; background: var(--series); box-shadow: 0 0 0 1px var(--fg); }
   .pool-toggle { color: var(--fg-2); }
   .pool-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
   .pool-brief { margin-top: 12px; padding-inline: 16px; border-radius: var(--r-card); border: 1px solid var(--card-line); background: var(--card-bg); }
@@ -1553,8 +1551,7 @@ function fableWindow(a) {
 function buildPool(provider, d, now) {
   const accounts = d.accounts.filter((a) => a.provider === provider);
   const members = accounts.filter((a) => a.enabled && !a.needs_login && !a.billing_blocked && poolWindow(a));
-  const scope = members.some(fableWindow) ? "Fable" : null;
-  const pool = { provider, accounts, size: members.length, scope, past: [], future: [], refills: [], now: 0, nowScoped: 0 };
+  const pool = { provider, accounts, size: members.length, fable: null, past: [], future: [], refills: [], now: 0 };
   if (!members.length) return pool;
   const hoursAway = (iso) => (iso ? (new Date(iso) - now) / HOUR_MS : Infinity);
   const usedNow = (w) => (hoursAway(w.resets_at) <= 0 ? 0 : w.used_pct);
@@ -1577,24 +1574,19 @@ function buildPool(provider, d, now) {
       id: a.id,
       name: a.email || a.id,
       all: corners(all),
-      scoped: scoped && corners(scoped),
       samples: { all, scoped },
       state: { allLeft: 100 - usedNow(w), allReset: reset(w), allEvery: every(w), scopeLeft: sw ? 100 - usedNow(sw) : 100, scopeReset: reset(sw || w), scopeEvery: every(sw || w) },
     };
   });
   const cap = members.length * 100;
   const sample = (t) => {
-    let all = 0, scoped = 0, counted = 0, known = true;
+    let all = 0, counted = 0;
     for (const s of series) {
       if (t < s.all[0].t) continue;
-      const allLeft = 100 - usedAt(s.all, t);
-      if (s.scoped && t < s.scoped[0].t) known = false;
-      const scopeLeft = s.scoped ? 100 - usedAt(s.scoped, t) : 100;
-      all += allLeft;
-      scoped += Math.min(allLeft, scopeLeft * FABLE_SHARE_OF_WEEKLY);
+      all += 100 - usedAt(s.all, t);
       counted++;
     }
-    return { t, v: all / counted, s: known ? scoped / counted : null };
+    return { t, v: all / counted };
   };
   const start = Math.max(-POOL_BACK_H, Math.min(...series.map((s) => s.all[0].t)));
   const times = new Set([start, 0]);
@@ -1626,11 +1618,7 @@ function buildPool(provider, d, now) {
   const burnAll = burn("all");
   const burnScope = Math.min(burn("scoped") ?? 0, (burnAll ?? 0) / FABLE_SHARE_OF_WEEKLY);
   pool.burn = burnAll === null ? null : burnAll / members.length;
-  const total = (t) => {
-    let all = 0, scoped = 0;
-    for (const { state } of series) { all += state.allLeft; scoped += Math.min(state.allLeft, state.scopeLeft * FABLE_SHARE_OF_WEEKLY); }
-    return { t, v: (all / cap) * 100, s: (scoped / cap) * 100 };
-  };
+  const total = (t) => ({ t, v: (series.reduce((sum, s) => sum + s.state.allLeft, 0) / cap) * 100 });
   const byRouter = [...series].sort((p, q) => p.state.allReset - q.state.allReset || (p.id < q.id ? -1 : 1));
   const drain = (hours) => {
     let all = (burnAll || 0) * hours, scoped = burnScope * hours;
@@ -1652,7 +1640,8 @@ function buildPool(provider, d, now) {
   pool.nextRefill = [...due].sort((p, q) => p[0] - q[0]).map(([t, used]) => ({ at: now + t * HOUR_MS, gain: used / series.length })).find((r) => r.gain >= 0.5);
   pool.future = [total(0)];
   pool.now = pool.future[0].v;
-  pool.nowScoped = pool.future[0].s;
+  const fable = series.filter((s) => s.samples.scoped);
+  if (fable.length) pool.fable = fable.reduce((sum, s) => sum + s.state.scopeLeft, 0) / fable.length;
   let t = 0;
   while (t < POOL_AHEAD_H) {
     const next = Math.min(POOL_AHEAD_H, t + POOL_SIM_STEP_H, ...series.flatMap((s) => [s.state.allReset, s.state.scopeReset]));
@@ -1667,7 +1656,7 @@ function buildPool(provider, d, now) {
     byRouter.sort((p, q) => p.state.allReset - q.state.allReset || (p.id < q.id ? -1 : 1));
     const after = total(t);
     pool.future.push(before);
-    if (after.v !== before.v || after.s !== before.s) pool.future.push(after);
+    if (after.v !== before.v) pool.future.push(after);
     if (after.v - before.v > 0.5) pool.refills.push({ t, gain: after.v - before.v, to: after.v, who, past: false });
   }
   return pool;
@@ -1688,7 +1677,7 @@ function poolStats(p) {
   if (!p.size) return `${stats.join("")}<div class="pool-none">${off ? (p.accounts.length === 1 ? `Its only account is disabled.${guest ? "" : " Enable it from the account's menu."}` : `All its accounts are disabled.${guest ? "" : " Enable one from its menu."}`) : "No usable account reports quota"}</div>`;
   stats.push(poolStat(`Burn`, p.burn === null ? "No data yet" : `${p.burn < 10 ? p.burn.toFixed(1) : Math.round(p.burn)}%/h`));
   if (p.nextRefill) stats.push(poolStat(`<span class="estimate" tabindex="0" data-focus="refill-${esc(p.provider)}" data-tip="${REFILL_TIP}">Next refill<span class="sr-only">. ${REFILL_TIP}</span></span>`, `+${pct(p.nextRefill.gain)} ${resetCountdown(p.nextRefill.at)}`, p.now <= POOL_EMPTY ? "warn" : ""));
-  if (p.scope) stats.push(poolStat(`<i class="pool-fable"></i>Can be ${esc(p.scope)}`, pctLeft(p.nowScoped), p.nowScoped <= POOL_EMPTY ? "warn" : ""));
+  if (p.fable !== null) stats.push(poolStat("Fable", `${pctLeft(p.fable)} left`, p.fable <= POOL_EMPTY ? "warn" : ""));
   return stats.join("");
 }
 
@@ -1721,7 +1710,7 @@ function poolPlot(lane, width) {
   const rows = Math.round((h - 10) / dx);
   const dy = (h - 10) / rows;
   const base = y(0);
-  const dots = { empty: "", past: "", future: "", edge: "", scope: "", now: "" };
+  const dots = { empty: "", past: "", future: "", edge: "", now: "" };
   for (let i = -half; i <= half; i++) {
     const x = (width / 2 + i * dx).toFixed(2);
     const t = i / half * POOL_AHEAD_H;
@@ -1732,11 +1721,6 @@ function poolPlot(lane, width) {
     if (top < 0) continue;
     dots[i === 0 ? "now" : i < 0 ? "past" : "future"] += column(top);
     if (i > 0) dots.edge += column(top, top);
-    const scoped = p.scope && poolValueAt(p, t, "s");
-    if (scoped > POOL_EMPTY && i !== 0) {
-      const cap = Math.round((scoped / 100) * rows);
-      dots.scope += column(cap, cap);
-    }
   }
   const ticks = width < 320 ? [-7, 0, 7] : [-7, -3, 0, 3, 7];
   const axis = ticks.map((day) => {
@@ -1750,7 +1734,6 @@ function poolPlot(lane, width) {
       <g fill="none" stroke="var(--series)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 ${dy}">
         <path d="${dots.empty}" stroke="var(--line-strong)" stroke-width="2"/>
         <path d="${dots.past}"/><path d="${dots.future}" opacity=".47"/><path d="${dots.edge}"/>
-        <path d="${dots.scope}" stroke="var(--fg)" stroke-width="1.6" opacity=".8"/>
         <path d="${dots.now}" stroke="var(--fg)"/>
       </g>
       <circle class="now" cx="${width / 2}" cy="${y(p.now)}" r="4.1"/>
@@ -1820,16 +1803,15 @@ function renderPools(d) {
   if (poolPointer) drawPoolTip();
 }
 
-function poolValueAt(pool, t, k = "v") {
+function poolValueAt(pool, t) {
   const pts = t >= 0 ? pool.future : pool.past;
   if (!pts.length || t < pts[0].t) return null;
   let prev = pts[0];
   for (const pt of pts) {
-    if (pt.t > t && (prev[k] === null || pt[k] === null)) return prev.t === t ? prev[k] : null;
-    if (pt.t > t) return prev.t === pt.t ? pt[k] : prev[k] + ((pt[k] - prev[k]) * (t - prev.t)) / (pt.t - prev.t);
+    if (pt.t > t) return prev.t === pt.t ? pt.v : prev.v + ((pt.v - prev.v) * (t - prev.t)) / (pt.t - prev.t);
     prev = pt;
   }
-  return prev[k];
+  return prev.v;
 }
 
 function nearestRefill(refills, gap, limit) {
@@ -1889,14 +1871,12 @@ function drawPoolTip() {
     probes[i].setAttribute("visibility", v === null ? "hidden" : "visible");
     const tip = tips[i];
     tip.hidden = false;
-    const scoped = p.scope ? `<div><i class="pool-fable"></i><span>Can be ${esc(p.scope)}</span><span>${left(poolValueAt(p, tt, "s"))}</span></div>` : "";
     const why = near && lane === hovered ? `<p>${near.who.length > 2 ? `${near.who.length} accounts reset` : `${masked(near.who.join(", ") || "An account")} ${near.past || near.who.length > 1 ? "reset" : "resets"}`}</p>` : "";
     tip.className = `pool-tip pool-${p.provider}${lane.stalled ? " stalled" : ""}`;
-    const sv = p.scope ? poolValueAt(p, tt, "s") : null;
     const stamp = lane === hovered ? `<time>${esc(time)}</time>` : "";
     tip.innerHTML = narrow
-      ? `${stamp}<div><i></i><span>${left(v)}</span></div>${p.scope ? `<div><i class="pool-fable"></i><span>${esc(p.scope)} ${sv === null ? "no data" : esc(pctLeft(sv))}</span></div>` : ""}${why}`
-      : `${stamp}<div><i></i><span>${esc(providerName(p.provider))}</span><span>${left(v)}</span></div>${scoped}${why}`;
+      ? `${stamp}<div><i></i><span>${left(v)}</span></div>${why}`
+      : `${stamp}<div><i></i><span>${esc(providerName(p.provider))}</span><span>${left(v)}</span></div>${why}`;
     const roomR = width - cx - 12, roomL = cx - 12;
     if (narrow) tip.style.maxWidth = `${Math.min(160, Math.max(roomL, roomR))}px`;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
